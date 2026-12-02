@@ -15,6 +15,8 @@ import sys
 import tempfile
 import zipfile
 
+from app_icon import prepare_app_icon
+
 SPOTIFY_VERSION = "9.2.2"
 SPOTIFY_BUILD = "920202587"
 FIRST_BUILD = (0, 1, 0)
@@ -108,9 +110,10 @@ def lock_output(directory):
         yield
 
 
-def stamp_archive(staged, packaged, bundle, version):
+def stamp_archive(staged, packaged, bundle, version, work, minimum_ios):
     expected = {}
     with zipfile.ZipFile(staged) as source, zipfile.ZipFile(packaged, "w") as target:
+        icon_metadata, icon_files = prepare_app_icon(source, bundle, work, minimum_ios)
         for entry in source.infolist():
             metadata = copy.copy(entry)
             if is_bundle_info(entry.filename, bundle):
@@ -123,21 +126,39 @@ def stamp_archive(staged, packaged, bundle, version):
                     LyssnaSpotifyVersion=spotify_version,
                     LyssnaSpotifyBundleVersion=spotify_build,
                 )
+                if entry.filename == f"{bundle}/Info.plist":
+                    info.pop("CFBundleIconName", None)
+                    info.pop("CFBundleAlternateIcons", None)
+                    info.update(icon_metadata)
                 expected[entry.filename] = (spotify_version, spotify_build)
                 target.writestr(metadata, plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False), compress_type=zipfile.ZIP_DEFLATED)
             else:
                 if not entry.is_dir():
                     metadata.compress_type = zipfile.ZIP_DEFLATED
-                with source.open(entry) as contents, target.open(metadata, "w") as output:
+                replacement = icon_files.get(entry.filename)
+                contents = replacement.open("rb") if replacement else source.open(entry)
+                with contents, target.open(metadata, "w") as output:
                     shutil.copyfileobj(contents, output, length=1024 * 1024)
-    return expected
+        for name in sorted(icon_files.keys() - set(source.namelist())):
+            target.write(icon_files[name], name, compress_type=zipfile.ZIP_DEFLATED)
+    return expected, icon_metadata, icon_files
 
 
-def validate_output(packaged, library, minimum_ios, version, expected):
+def validate_output(packaged, library, minimum_ios, version, expected, icon_metadata, icon_files):
     with zipfile.ZipFile(packaged) as archive:
         bundle, info = app_info(archive)
         if info.get("MinimumOSVersion") != minimum_ios or info.get("UIDeviceFamily") != [1, 2]:
             raise ValueError("Expected a universal iPhone and iPad package.")
+        watch_roots = tuple(f"{bundle}/{name}" for name in ("Watch", "WatchKit", "com.apple.WatchPlaceholder"))
+        if any(name.rstrip("/") in watch_roots or name.startswith(tuple(f"{root}/" for root in watch_roots))
+               for name in archive.namelist()):
+            raise ValueError("The Spotify Watch companion still exists in the IPA.")
+        if any(info.get(key) != value for key, value in icon_metadata.items()):
+            raise ValueError("Lyssna icon declarations did not verify.")
+        for name, path in icon_files.items():
+            with archive.open(name) as entry, path.open("rb") as branded:
+                if hashlib.file_digest(entry, "sha256").digest() != hashlib.file_digest(branded, "sha256").digest():
+                    raise ValueError(f"The packaged Lyssna icon resource did not verify: {name}.")
         if expected.get(f"{bundle}/Info.plist") != (SPOTIFY_VERSION, SPOTIFY_BUILD):
             raise ValueError("Expected the original Spotify version and build.")
         for name, spotify in expected.items():
@@ -154,15 +175,17 @@ def validate_output(packaged, library, minimum_ios, version, expected):
 
 def build(source, output, library, cyan, minimum_ios, bundle, version):
     with tempfile.TemporaryDirectory(prefix="lyssna-ipa-") as directory:
-        staged = pathlib.Path(directory) / "injected.ipa"
-        packaged = pathlib.Path(directory) / "completed.ipa"
+        work = pathlib.Path(directory)
+        staged = work / "injected.ipa"
+        packaged = work / "completed.ipa"
         subprocess.run(
             [cyan, "-i", str(source), "-o", str(staged), "-f", library,
-             "-n", "Lyssna", "-m", minimum_ios, "-g", "-c", "0"],
+             "-n", "Lyssna", "-m", minimum_ios, "--no-watch", "-g", "-c", "0"],
             check=True,
         )
-        expected = stamp_archive(staged, packaged, bundle, version)
-        validate_output(packaged, library, minimum_ios, version, expected)
+        verified_inputs = stamp_archive(staged, packaged, bundle, version, work, minimum_ios)
+        validate_output(packaged, library, minimum_ios, version, *verified_inputs)
+        print("Verified the Lyssna icons and removal of the Watch companion.", flush=True)
         # Keep intermediates off shared storage. The destination only sees
         # the new IPA name once the validated archive has been copied.
         descriptor, temporary = tempfile.mkstemp(prefix=".lyssna-", suffix=".partial", dir=output.parent)
