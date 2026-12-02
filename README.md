@@ -4,6 +4,7 @@ Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from 
 
 - Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
 - Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, animation, and pinned credits. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
+- Floating captions follow word timing and can show translations and romanization under the current line.
 - Translate missing lines into the device language where Apple Translation is available. Lyric pulse follows lyric timestamps.
 - Import TTML, XML, LRC, and Lyssna for Windows lyric JSON for one load, one session, or persistent use. Bulk load with manual track matching or transfer compatible preferences and saved lyrics with Lyssna for Desktop.
 - Time lines, words, and syllables in TTML Creator. Edit individual cue boundaries, seek to a cue, and resume timing from saved drafts. Open local audio for waveform and spectrogram views, review drafts, save for playback, or export TTML.

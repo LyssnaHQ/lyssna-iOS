@@ -485,12 +485,16 @@ struct LyricPanel<Handle: View>: View {
     @ObservedObject var preferences: LyssnaPreferences
     var onOpen: () -> Void
     @ViewBuilder var handle: () -> Handle
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var settings: LyssnaSettings { preferences.values }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
             handle()
             HStack(spacing: 9) {
-                if preferences.values.showArtwork {
+                if settings.showArtwork {
                     CoverArt(song: session.playback.song, radius: 7).frame(width: 33, height: 33)
                 }
                 VStack(alignment: .leading, spacing: 2) {
@@ -504,18 +508,8 @@ struct LyricPanel<Handle: View>: View {
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open lyrics")
             }
-            TimelineView(.animation(minimumInterval: 1 / 12, paused: !session.playback.playing)) { _ in
-                let time = session.playback.elapsed - session.offset - (session.document?.offset ?? 0)
-                let lines = session.document?.lines ?? []
-                let line = lines.last { !$0.backing && $0.start <= time } ?? lines.first
-                Text(line.map { preferences.values.wordCase.apply($0.text) }
-                     ?? (session.document?.instrumental == true ? "Instrumental" : "No lyrics"))
-                    .font(.system(.title3, design: preferences.values.font.design, weight: .bold))
-                    .foregroundStyle(LyssnaColor.mint)
-                    .lineLimit(3)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .frame(minHeight: 54, alignment: .leading)
-            }
+            caption
+                .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.document {
                 HStack(spacing: 8) {
                     Text(document.source.title).font(.caption2).foregroundStyle(.secondary)
@@ -530,8 +524,74 @@ struct LyricPanel<Handle: View>: View {
         }
         .padding(.horizontal, 15)
         .padding(.bottom, 14)
-        .glassSurface(preferences.values.glass, radius: 25)
+        .glassSurface(settings.glass, radius: 25)
         .foregroundStyle(LyssnaColor.paper)
+    }
+
+    @ViewBuilder private var caption: some View {
+        switch session.state {
+        case .loading:
+            ProgressView("Looking up lyrics").font(.callout)
+        case .noSong:
+            Text("Play a song to see lyrics").font(.callout)
+        case .unavailable, .failed:
+            Text("Lyrics unavailable").font(.callout)
+        case .ready:
+            if let document = session.document {
+                if document.instrumental {
+                    Text("Instrumental").font(.callout)
+                } else {
+                    let display = settings.estimateWords
+                        ? document.estimatingWords(duration: session.playback.song?.duration ?? 0) : document
+                    TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 12 : 1 / 24,
+                                            paused: phase != .active || !session.playback.playing)) { _ in
+                        let time = session.playback.elapsed - session.offset - document.offset
+                        if let line = currentLine(in: display, time: time) {
+                            captionLine(line, time: time, timed: display.timing != .text)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func currentLine(in document: LyricDocument, time: TimeInterval) -> LyricLine? {
+        let lines = document.lines
+        if document.timing == .text { return lines.first { !$0.backing } ?? lines.first }
+        return lines.last { !$0.backing && $0.contains(time) }
+            ?? lines.last { !$0.backing && $0.start <= time }
+            ?? lines.first { !$0.backing }
+            ?? lines.last { $0.contains(time) }
+            ?? lines.first
+    }
+
+    private func captionLine(_ line: LyricLine, time: TimeInterval, timed: Bool) -> some View {
+        let text = settings.wordCase.apply(line.text)
+        let font = Font.system(.title3, design: settings.font.design, weight: .bold)
+        let tint = LyssnaColor.singer(line.singer)
+        return VStack(alignment: .leading, spacing: 4) {
+            if timed, !line.words.isEmpty {
+                if #available(iOS 18.0, *) {
+                    VStack {
+                        TimedLine(words: line.words, time: line.contains(time) ? time : nil, font: font, accent: tint,
+                                  alignment: .leading, highlight: settings.effects.contains(.highlighter),
+                                  lift: 0, wordCase: settings.wordCase, markerRGB: settings.highlighterRGB, lineLimit: 3)
+                    }
+                        .accessibilityElement()
+                        .accessibilityLabel(text)
+                } else {
+                    Text(text).font(font).foregroundStyle(tint).lineLimit(3)
+                }
+            } else {
+                Text(text).font(font).foregroundStyle(tint).lineLimit(3)
+            }
+            if settings.effects.contains(.romanization), !line.romanization.isEmpty {
+                Text(line.romanization).font(.caption).foregroundStyle(tint.opacity(0.76)).lineLimit(1)
+            }
+            if settings.effects.contains(.translations), !line.translation.isEmpty {
+                Text(line.translation).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
     }
 }
 

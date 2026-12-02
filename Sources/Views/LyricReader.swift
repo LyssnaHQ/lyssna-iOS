@@ -237,7 +237,7 @@ private struct LyricRow: View, Equatable {
     }
 }
 
-private struct TimedLine: View {
+struct TimedLine: View {
     let words: [LyricWord]
     let time: TimeInterval?
     let font: Font
@@ -248,6 +248,7 @@ private struct TimedLine: View {
     var wordCase: LyricWordCase = .original
     var markerRGB: Int?
     var idleOpacity = 0.58
+    var lineLimit: Int?
 
     var body: some View {
         Group {
@@ -259,6 +260,7 @@ private struct TimedLine: View {
             }
         }
         .font(font)
+        .lineLimit(lineLimit)
         .accessibilityHidden(true)
     }
 
