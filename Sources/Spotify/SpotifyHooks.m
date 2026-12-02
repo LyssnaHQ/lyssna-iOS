@@ -777,9 +777,12 @@ __attribute__((constructor))
 static void installLyssna(void) {
     @autoreleasepool {
         NSBundle *bundle = NSBundle.mainBundle;
+        id spotifyVersion = [bundle objectForInfoDictionaryKey:@"LyssnaSpotifyVersion"]
+            ?: [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
+        id spotifyBuild = [bundle objectForInfoDictionaryKey:@"LyssnaSpotifyBundleVersion"]
+            ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         if (![bundle.executableURL.lastPathComponent isEqualToString:@"Spotify"] ||
-            ![[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:@"9.2.2"] ||
-            ![[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] isEqual:@"920202587"]) return;
+            ![spotifyVersion isEqual:@"9.2.2"] || ![spotifyBuild isEqual:@"920202587"]) return;
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);

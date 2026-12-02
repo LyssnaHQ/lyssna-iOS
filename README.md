@@ -25,13 +25,15 @@ Select one booted device or replace `booted` with a device ID if several are run
 
 Append `--play`, `--creator`, or `--cinema` to the launch command to play the fixture or open a specific surface.
 
-Build a local package with Python 3, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
+Build a local package with Python 3.11 or later, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
 
 ```sh
 make ipa SPOTIFY_IPA="/path/to/Spotify.ipa"
 ```
 
-Sign `Build/Lyssna-Spotify-9.2.2.ipa` with your local sideloading setup. Lyssna preserves Spotify’s bundle identifier and version. Install only where you are ready to replace the app with that identifier. On other Spotify builds the adapter stands down.
+The package is named `Lyssna-<version>-9.2.2.ipa`. Set `LYSSNA_IPA_OUTPUT` to send it to a different folder. The build replaces older Lyssna IPAs there after validating the new archive.
+
+Sign the IPA with your local sideloading setup. Lyssna keeps Spotify’s bundle identifier, uses its own installer version, and records the underlying Spotify version for compatibility. Install only where you are ready to replace the app with that identifier.
 
 ## Providers
 

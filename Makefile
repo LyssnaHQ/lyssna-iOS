@@ -10,7 +10,7 @@ SHARED := $(wildcard Sources/Core/*.swift Sources/Views/*.swift)
 PREVIEW := $(BUILD)/LyssnaPreview.app
 DEVICE := $(BUILD)/Lyssna.dylib
 CYAN ?= cyan
-IPA_OUTPUT ?= $(BUILD)/Lyssna-Spotify-9.2.2.ipa
+LYSSNA_IPA_OUTPUT ?= $(if $(IPA_OUTPUT),$(IPA_OUTPUT),$(BUILD))
 
 .PHONY: all simulator device ipa
 
@@ -34,4 +34,4 @@ $(DEVICE): $(SHARED) Sources/Spotify/SpotifyBridge.swift $(BUILD)/SpotifyHooks.o
 	/usr/bin/xcrun --sdk iphoneos swiftc -sdk "$(DEVICE_SDK)" -target arm64-apple-ios$(MIN_IOS) -swift-version 5 -module-name Lyssna -O -emit-library $(AVAILABILITY) -Xlinker -install_name -Xlinker @rpath/Lyssna.dylib -o "$@" $(SHARED) Sources/Spotify/SpotifyBridge.swift $(BUILD)/SpotifyHooks.o
 
 ipa: device
-	@python3 Scripts/build-ipa.py "$(SPOTIFY_IPA)" "$(IPA_OUTPUT)" "$(DEVICE)" "$(CYAN)" "$(MIN_IOS)"
+	@python3 Scripts/build-ipa.py "$(SPOTIFY_IPA)" "$(LYSSNA_IPA_OUTPUT)" "$(DEVICE)" "$(CYAN)" "$(MIN_IOS)"
