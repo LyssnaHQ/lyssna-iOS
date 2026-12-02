@@ -6,6 +6,7 @@ struct CreatorScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
     @State private var audio = EditorAudio()
     @State private var document = LyricDocument()
     @State private var song: Song?
@@ -62,28 +63,18 @@ struct CreatorScreen: View {
 
     var body: some View {
         NavigationStack {
-            Form {
+            GeometryReader { bounds in
                 if let song {
-                    Section {
-                        LabeledContent("Song", value: song.title)
-                        if !matchesHost && !useLocalAudio {
-                            Text("Return to this song or open a local audio file to keep timing.").foregroundStyle(.secondary)
-                        }
-                        transport
-                    }
-                    input
-                    lineList
-                    if let index = selectedIndex {
-                        let line = document.lines[index]
-                        lineTiming(line, index: index)
-                        wordTiming(line)
-                        reading(line)
+                    if bounds.size.width >= 720 && !typeSize.isAccessibilitySize {
+                        wideWorkspace(song, width: bounds.size.width)
+                    } else {
+                        compactWorkspace(song)
                     }
                 } else {
-                    ContentUnavailableView("Play a song", systemImage: "music.note")
+                    ContentUnavailableView("Play a song", systemImage: "music.note", description: Text("Creator uses the current track to start a lyric draft."))
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("TTML Creator")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -100,7 +91,10 @@ struct CreatorScreen: View {
             }
         }
         .preferredColorScheme(.dark)
-        .task { start() }
+        .task(id: session.playback.song?.uri) { start() }
+        .onChange(of: useLocalAudio) { _, enabled in
+            if !enabled { audio.pause() }
+        }
         .onDisappear { saveDraft(); audio.close() }
         .task(id: document) {
             guard dirty else { return }
@@ -127,17 +121,98 @@ struct CreatorScreen: View {
         }
     }
 
-    private var input: some View {
-        Section("Start from") {
-            Button("Current lyrics", systemImage: "text.quote") {
-                if let current = session.document, matchesHost { replace(with: current) }
+    private func compactWorkspace(_ song: Song) -> some View {
+        Form {
+            Section {
+                LabeledContent("Song", value: song.title)
+                playbackSourceNotice
+                openAudio
+                localAudioOptions
+                playbackTimeline
             }
-            .disabled(!matchesHost || session.document == nil)
-            Button("Import lyrics", systemImage: "doc.badge.plus") { importAudio = false; showImport = true }
-            Button("Paste text", systemImage: "clipboard") {
-                pastedLyrics = document.lines.map(\.text).joined(separator: "\n")
-                showTextEditor = true
+            Section("Start from") { inputActions }
+            lineList
+            selectedLineEditor(wide: false)
+        }
+        .scrollDismissesKeyboard(.interactively)
+    }
+
+    private func wideWorkspace(_ song: Song, width: CGFloat) -> some View {
+        HStack(spacing: 0) {
+            VStack(spacing: 0) {
+                VStack(alignment: .leading, spacing: 10) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(song.title).font(.headline)
+                        if !song.artist.isEmpty {
+                            Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                    }
+                    .accessibilityElement(children: .combine)
+                    playbackTimeline
+                }
+                .padding(16)
+
+                Form {
+                    Section {
+                        playbackSourceNotice
+                        if audio.loaded {
+                            Menu("Audio source", systemImage: "waveform") {
+                                openAudio
+                                localAudioOptions
+                            }
+                        } else {
+                            openAudio
+                        }
+                        Menu("Start from", systemImage: "doc.badge.plus") { inputActions }
+                    }
+                    lineList
+                }
+                .scrollDismissesKeyboard(.interactively)
             }
+            .frame(width: min(390, max(265, width * 0.36)))
+            .background(Color(uiColor: .systemGroupedBackground))
+
+            Divider().accessibilityHidden(true)
+
+            if selectedIndex != nil {
+                Form { selectedLineEditor(wide: true) }
+                    .scrollDismissesKeyboard(.interactively)
+            } else {
+                ContentUnavailableView("Select a line", systemImage: "text.line.first.and.arrowtriangle.forward",
+                                       description: Text("Start from current lyrics, import a file, paste text, or add a line."))
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .systemGroupedBackground))
+            }
+        }
+    }
+
+    @ViewBuilder private func selectedLineEditor(wide: Bool) -> some View {
+        if let index = selectedIndex {
+            let line = document.lines[index]
+            lineTiming(line, index: index, showDetails: !wide)
+            wordTiming(line)
+            if wide {
+                Section("Vocal details") { lineDetails(line) }
+            }
+            reading(line)
+        }
+    }
+
+    @ViewBuilder private var playbackSourceNotice: some View {
+        if !matchesHost && !useLocalAudio {
+            Text("Return to this song or open a local audio file to keep timing.").foregroundStyle(.secondary)
+        }
+    }
+
+    @ViewBuilder private var inputActions: some View {
+        Button("Current lyrics", systemImage: "text.quote") {
+            if let current = session.document, matchesHost { replace(with: current) }
+        }
+        .disabled(!matchesHost || session.document == nil)
+        Button("Import lyrics", systemImage: "doc.badge.plus") { importAudio = false; showImport = true }
+        Button("Paste text", systemImage: "clipboard") {
+            pastedLyrics = document.lines.map(\.text).joined(separator: "\n")
+            showTextEditor = true
         }
     }
 
@@ -150,12 +225,14 @@ struct CreatorScreen: View {
                     HStack {
                         Image(systemName: line.id == selected ? "largecircle.fill.circle" : "circle")
                             .foregroundStyle(line.id == selected ? LyssnaColor.mint : Color.secondary)
+                            .accessibilityHidden(true)
                         Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
                         Spacer()
                         if line.end > line.start {
                             Text(String(format: "%.2f", line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                         }
                     }
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(line.id == selected ? [.isSelected] : [])
@@ -174,18 +251,10 @@ struct CreatorScreen: View {
         }
     }
 
-    private func lineTiming(_ line: LyricLine, index: Int) -> some View {
+    private func lineTiming(_ line: LyricLine, index: Int, showDetails: Bool) -> some View {
         Section("Selected line") {
             TextField("Lyric text", text: lineField(line, \.text), axis: .vertical)
-            Picker("Voice", selection: lineField(line, \.singer)) {
-                ForEach(Singer.allCases) { Text($0.title).tag($0) }
-            }
-            Toggle("Backing vocal", isOn: lineField(line, \.backing))
-            TextField("Section label", text: Binding(get: {
-                lineField(line, \.section).wrappedValue ?? ""
-            }, set: { value in
-                lineField(line, \.section).wrappedValue = value.isEmpty ? nil : value
-            }))
+            if showDetails { lineDetails(line) }
             HStack {
                 Button("Mark start", systemImage: "flag") { markStart() }
                     .disabled(!canControl)
@@ -205,6 +274,18 @@ struct CreatorScreen: View {
             }
             .buttonStyle(.borderless)
         }
+    }
+
+    @ViewBuilder private func lineDetails(_ line: LyricLine) -> some View {
+        Picker("Voice", selection: lineField(line, \.singer)) {
+            ForEach(Singer.allCases) { Text($0.title).tag($0) }
+        }
+        Toggle("Backing vocal", isOn: lineField(line, \.backing))
+        TextField("Section label", text: Binding(get: {
+            lineField(line, \.section).wrappedValue ?? ""
+        }, set: { value in
+            lineField(line, \.section).wrappedValue = value.isEmpty ? nil : value
+        }))
     }
 
     private func wordTiming(_ line: LyricLine) -> some View {
@@ -338,23 +419,28 @@ struct CreatorScreen: View {
         }
     }
 
-    private var transport: some View {
-        Group {
-            Button("Open local audio", systemImage: "waveform.badge.plus") { importAudio = true; showImport = true }
-            if audio.loaded {
-                Toggle("Use \(audio.name ?? "local audio")", isOn: $useLocalAudio)
-                    .onChange(of: useLocalAudio) { _, enabled in if !enabled { audio.pause() } }
-                if useLocalAudio {
-                    Picker("Playback speed", selection: $audio.rate) {
-                        ForEach([Float(0.5), 0.65, 0.8, 1, 1.2], id: \.self) { rate in
-                            Text("\(rate, specifier: "%.2f")×").tag(rate)
-                        }
+    private var openAudio: some View {
+        Button("Open local audio", systemImage: "waveform.badge.plus") { importAudio = true; showImport = true }
+    }
+
+    @ViewBuilder private var localAudioOptions: some View {
+        if audio.loaded {
+            Toggle("Use \(audio.name ?? "local audio")", isOn: $useLocalAudio)
+            if useLocalAudio {
+                Picker("Playback speed", selection: $audio.rate) {
+                    ForEach([Float(0.5), 0.65, 0.8, 1, 1.2], id: \.self) { rate in
+                        Text("\(rate, specifier: "%.2f")×").tag(rate)
                     }
-                    Toggle("Spectrogram", isOn: $spectrogram)
                 }
+                Toggle("Spectrogram", isOn: $spectrogram)
             }
-            TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
-                let time = scrub ?? elapsed
+        }
+    }
+
+    private var playbackTimeline: some View {
+        TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
+            let time = scrub ?? elapsed
+            VStack(spacing: 4) {
                 if useLocalAudio, let analysis = audio.waveform {
                     EditorWaveform(analysis: analysis, spectrogram: spectrogram, progress: duration > 0 ? time / duration : 0)
                 }
@@ -379,7 +465,10 @@ struct CreatorScreen: View {
                         Image(systemName: "goforward.5").frame(minWidth: 36, minHeight: 35)
                     }.accessibilityLabel("Forward three seconds")
                     Spacer()
-                    Text(String(format: "%.2f / %.2f s", time, duration)).font(.footnote.monospacedDigit())
+                    Text(String(format: "%.2f / %.2f s", time, duration))
+                        .font(.footnote.monospacedDigit())
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
                 }
                 .buttonStyle(.borderless)
                 .disabled(!canControl)
