@@ -31,9 +31,25 @@ struct CreatorScreen: View {
     @State private var showSubmit = false
     @State private var submitting = false
     @State private var dirty = false
+    @State private var undoEdits = [EditSnapshot]()
+    @State private var redoEdits = [EditSnapshot]()
+    @State private var typing: TypingEdit?
     @FocusState private var focusedTime: TimeField?
 
     private static let minimumSpan: TimeInterval = 0.001
+    private static let historyLimit = 24
+
+    private struct EditSnapshot {
+        let document: LyricDocument
+        let line: UUID?
+        let word: Int?
+    }
+
+    private struct TypingEdit {
+        let line: UUID
+        let field: AnyKeyPath
+        let time: TimeInterval
+    }
 
     private enum TimeField: Hashable {
         case lineStart, lineEnd, wordStart, wordEnd
@@ -238,12 +254,14 @@ struct CreatorScreen: View {
                 .accessibilityAddTraits(line.id == selected ? [.isSelected] : [])
             }
             .onDelete { offsets in
+                recordEdit()
                 document.lines.remove(atOffsets: offsets)
                 if selectedIndex == nil { select(document.lines.first) }
                 changed()
             }
             Button("Add line", systemImage: "plus") {
                 let line = LyricLine(text: "")
+                recordEdit()
                 document.lines.append(line)
                 select(line)
                 changed()
@@ -478,6 +496,14 @@ struct CreatorScreen: View {
 
     private var actions: some View {
         Menu {
+            Section {
+                Button("Undo edit", systemImage: "arrow.uturn.backward") { undoEdit() }
+                    .disabled(undoEdits.isEmpty)
+                    .keyboardShortcut("z", modifiers: .command)
+                Button("Redo edit", systemImage: "arrow.uturn.forward") { redoEdit() }
+                    .disabled(redoEdits.isEmpty)
+                    .keyboardShortcut("z", modifiers: [.command, .shift])
+            }
             Button("Preview lyrics", systemImage: "eye") { showPreview = true }.disabled(!document.usable)
             Button("Preview in lyrics stage", systemImage: "rectangle.inset.filled") { previewOnStage() }
                 .disabled(!document.usable || !matchesHost)
@@ -581,6 +607,8 @@ struct CreatorScreen: View {
     }
 
     private func replace(with document: LyricDocument) {
+        guard self.document != document else { return }
+        recordEdit()
         self.document = document
         select(document.lines.first)
         changed()
@@ -588,6 +616,7 @@ struct CreatorScreen: View {
 
     private func select(_ line: LyricLine?) {
         focusedTime = nil
+        typing = nil
         selected = line?.id
         let words = line?.words ?? []
         selectedWord = nextCapture(in: words) ?? words.indices.first
@@ -597,11 +626,18 @@ struct CreatorScreen: View {
         }
     }
 
-    private func lineField<Value>(_ captured: LyricLine, _ key: WritableKeyPath<LyricLine, Value>) -> Binding<Value> {
+    private func lineField<Value: Equatable>(_ captured: LyricLine, _ key: WritableKeyPath<LyricLine, Value>) -> Binding<Value> {
         Binding(get: {
             (document.lines.first { $0.id == captured.id } ?? captured)[keyPath: key]
         }, set: { value in
-            guard let index = document.lines.firstIndex(where: { $0.id == captured.id }) else { return }
+            guard let index = document.lines.firstIndex(where: { $0.id == captured.id }),
+                  document.lines[index][keyPath: key] != value else { return }
+            if key == \LyricLine.text || key == \LyricLine.translation ||
+                key == \LyricLine.romanization || key == \LyricLine.section {
+                recordEdit(typingIn: captured.id, field: key)
+            } else {
+                recordEdit()
+            }
             document.lines[index][keyPath: key] = value
             if key == \LyricLine.text {
                 document.lines[index].words.removeAll()
@@ -659,6 +695,7 @@ struct CreatorScreen: View {
             line.end = max(firstEnd, min(timingLimit, value))
         }
         guard document.lines[index] != line else { return }
+        recordEdit()
         document.lines[index] = line
         changed()
     }
@@ -677,6 +714,7 @@ struct CreatorScreen: View {
         let words = saved.applying(edits) ?? split
         let text = pieces.joined()
         guard saved != words || document.lines[index].text != text else { return }
+        recordEdit()
         document.lines[index].text = text
         selectedWord = nextCapture(in: words) ?? words.indices.first
         replaceWords(words, line: index)
@@ -696,6 +734,7 @@ struct CreatorScreen: View {
             notice = "Move the playhead between the neighboring piece times."
             return
         }
+        recordEdit()
         let next = index + 1
         if ending, words.indices.contains(next), !words[next].hasOnset,
            setBoundary(.start, at: mark, index: next, words: &words, exact: true) {
@@ -722,6 +761,8 @@ struct CreatorScreen: View {
             notice = "Choose a valid time between the neighboring pieces."
             return
         }
+        guard words != document.lines[line].words else { return }
+        recordEdit()
         replaceWords(words, line: line)
     }
 
@@ -769,6 +810,8 @@ struct CreatorScreen: View {
             words[i].start = 0
             words[i].end = 0
         }
+        guard words != document.lines[line].words else { return }
+        recordEdit()
         selectedWord = index ?? words.indices.first
         replaceWords(words, line: line)
     }
@@ -795,6 +838,42 @@ struct CreatorScreen: View {
         } else {
             document.timing = .text
         }
+        dirty = true
+    }
+
+    private var editSnapshot: EditSnapshot { EditSnapshot(document: document, line: selected, word: selectedWord) }
+
+    private func recordEdit(typingIn line: UUID? = nil, field: AnyKeyPath? = nil) {
+        let time = ProcessInfo.processInfo.systemUptime
+        let continued = line != nil && field != nil && typing.map {
+            $0.line == line && $0.field == field && time - $0.time < 0.8
+        } == true
+        if !continued {
+            undoEdits.append(editSnapshot)
+            if undoEdits.count > Self.historyLimit { undoEdits.removeFirst() }
+        }
+        redoEdits.removeAll()
+        if let line, let field { typing = TypingEdit(line: line, field: field, time: time) }
+        else { typing = nil }
+    }
+
+    private func undoEdit() {
+        guard let previous = undoEdits.popLast() else { return }
+        redoEdits.append(editSnapshot)
+        restoreEdit(previous)
+    }
+
+    private func redoEdit() {
+        guard let next = redoEdits.popLast() else { return }
+        undoEdits.append(editSnapshot)
+        restoreEdit(next)
+    }
+
+    private func restoreEdit(_ snapshot: EditSnapshot) {
+        document = snapshot.document
+        let line = document.lines.first { $0.id == snapshot.line }
+        select(line)
+        if let word = snapshot.word, line?.words.indices.contains(word) == true { selectedWord = word }
         dirty = true
     }
 
@@ -833,7 +912,7 @@ struct CreatorScreen: View {
     }
 
     private func saveDraft() {
-        guard dirty, let song, document.usable else { return }
+        guard dirty, let song else { return }
         do { try session.library.saveDraft(document, for: song); dirty = false }
         catch { notice = error.localizedDescription }
     }
