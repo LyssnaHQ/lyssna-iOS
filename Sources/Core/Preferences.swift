@@ -28,8 +28,9 @@ struct LyssnaSettings: Codable, Equatable {
     var background: StageBackground = .animated
     var backgroundBrightness = 1.0
     var backgroundBlur = 0.0
-    var font: StageFont = .rounded
-    var interfaceFont: StageFont = .system
+    var font: StageFont = .inter
+    var interfaceFont: StageFont = .metropolis
+    private var fontDefaultsRevision = 1
     var fontSize = 1.0
     var glass = true
     var follow = true
@@ -57,6 +58,7 @@ struct LyssnaSettings: Codable, Equatable {
     var sourceOrder = LyricSource.allCases
     var disabledSources: Set<LyricSource> = [.netease]
     var preferredSources = [String: LyricSource]()
+    var estimatePlainLines = true
     var estimateWords = false
     var motion = MotionPreset()
     var motionPresets = [String: MotionPreset]()
@@ -87,6 +89,10 @@ struct LyssnaSettings: Codable, Equatable {
         backgroundBlur = value(.backgroundBlur, backgroundBlur)
         font = value(.font, font)
         interfaceFont = value(.interfaceFont, interfaceFont)
+        if value(.fontDefaultsRevision, 0) < 1 {
+            if font == .rounded { font = .inter }
+            if interfaceFont == .system { interfaceFont = .metropolis }
+        }
         fontSize = value(.fontSize, fontSize)
         glass = value(.glass, glass)
         follow = value(.follow, follow)
@@ -114,6 +120,7 @@ struct LyssnaSettings: Codable, Equatable {
         sourceOrder = value(.sourceOrder, sourceOrder)
         disabledSources = value(.disabledSources, disabledSources)
         preferredSources = value(.preferredSources, preferredSources)
+        estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
         estimateWords = value(.estimateWords, estimateWords)
         motion = value(.motion, motion)
         motionPresets = value(.motionPresets, motionPresets)
@@ -202,7 +209,8 @@ enum DesktopPreferences {
         .romanization: "romanized", .pulse: "lyrics_visualiser"
     ]
     private static let desktopFonts: [StageFont: String] = [
-        .system: "", .rounded: "Arial Rounded MT Bold", .serif: "Times New Roman", .mono: "Courier New"
+        .inter: "Inter", .metropolis: "Metropolis", .system: "", .rounded: "Arial Rounded MT Bold",
+        .serif: "Times New Roman", .mono: "Courier New"
     ]
     private static let wordCases: [String: LyricWordCase] = [
         "off": .original, "lower": .lower, "upper": .upper,
@@ -229,8 +237,8 @@ enum DesktopPreferences {
             "liquid_glass": settings.glass,
             "lyrics_follow_button": settings.follow,
             "lyric_size": settings.fontSize * 36,
-            "lyric_font": desktopFonts[settings.font] ?? "",
-            "ui_font": desktopFonts[settings.interfaceFont] ?? "",
+            "lyric_font": settings.font == .inter ? "" : (desktopFonts[settings.font] ?? ""),
+            "ui_font": settings.interfaceFont == .metropolis ? "" : (desktopFonts[settings.interfaceFont] ?? ""),
             "lyrics_font_enabled": settings.font != .system,
             "lyric_offset_ms": -settings.offset * 1_000,
             "lyric_song_offsets": settings.songOffsets.mapValues { -$0 * 1_000 },
@@ -324,8 +332,8 @@ enum DesktopPreferences {
         if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }
         if values["lyrics_font_enabled"] as? Bool == false { settings.font = .system }
-        else if let font = font(from: values["lyric_font"]) { settings.font = font }
-        if let font = font(from: values["ui_font"]) { settings.interfaceFont = font }
+        else if let font = font(from: values["lyric_font"], default: .inter) { settings.font = font }
+        if let font = font(from: values["ui_font"], default: .metropolis) { settings.interfaceFont = font }
         if let value = values["lyric_offset_ms"] as? Double { settings.offset = -value / 1_000 }
         if let value = values["lyrics_pinned_footer"] as? String {
             switch value.lowercased() {
@@ -362,9 +370,12 @@ enum DesktopPreferences {
         return settings
     }
 
-    private static func font(from value: Any?) -> StageFont? {
-        guard let name = value as? String else { return nil }
-        return desktopFonts.first { $0.value.caseInsensitiveCompare(name.stripped) == .orderedSame }?.key
+    private static func font(from value: Any?, default defaultFont: StageFont) -> StageFont? {
+        guard let raw = value as? String else { return nil }
+        let name = raw.stripped.lowercased()
+        if name.isEmpty { return defaultFont }
+        let family = name.hasPrefix("lyssna ") ? String(name.dropFirst("lyssna ".count)) : name
+        return desktopFonts.first { $0.value.lowercased() == family }?.key
     }
 
     private static func strings(_ value: Any?) -> [String]? {

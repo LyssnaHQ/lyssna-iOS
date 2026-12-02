@@ -6,6 +6,7 @@ actor RemoteLyrics {
     private let http = LyricsHTTP()
     private var retryAfter = [LyricSource: Date]()
     private var lastSpicyKey: String?
+    private var recordingCodeCache = [String: (codes: [String], expires: Date)]()
 
     init(lyssna: LyssnaService = .shared) { self.lyssna = lyssna }
 
@@ -61,19 +62,8 @@ actor RemoteLyrics {
 
     private func apple(for song: Song) async throws -> LyricDocument? {
         guard await lyssna.configuration().lyricsAvailable else { return nil }
-        var codes = song.recordingCode.map { [$0] } ?? []
-        if codes.isEmpty, let id = song.spotifyID,
-           let reply = try? await lyssna.lookup("/v1/tracks/spotify/\(id)"),
-           let result = try? reply.decode(TrackReply.self) {
-            for candidate in result.isrcs ?? [] {
-                var match = song
-                match.isrc = candidate
-                if let code = match.recordingCode, !codes.contains(code) {
-                    codes.append(code)
-                    if codes.count == 3 { break }
-                }
-            }
-        }
+        let codes = (try? await recordingCodes(for: song)) ?? []
+        try Task.checkCancellation()
         let query = timedQuery("apple_music", duration: song.duration)
         for code in codes {
             guard let reply = try await lyssna.lookup("/v1/lyrics/isrc/\(code)", query: query) else { continue }
@@ -155,10 +145,31 @@ actor RemoteLyrics {
     }
 
     private func lrcRed(for song: Song) async throws -> LyricDocument? {
-        guard let code = song.recordingCode else { return nil }
-        let url = LyricsHTTP.url(host: "lrc.red", path: "/s/\(code).ttml")
-        guard let reply = try await request(url, source: .lrcred) else { return nil }
-        return try LyricFiles.parse(reply.data, duration: song.duration, source: .lrcred)
+        let codes = try await recordingCodes(for: song)
+        for code in codes {
+            try Task.checkCancellation()
+            let url = LyricsHTTP.url(host: "lrc.red", path: "/s/\(code).ttml")
+            guard let reply = try await request(url, source: .lrcred) else { continue }
+            var document = try LyricFiles.parse(reply.data, duration: song.duration, source: .lrcred)
+            document.isrc = code
+            return document
+        }
+        return nil
+    }
+
+    private func recordingCodes(for song: Song) async throws -> [String] {
+        if let code = song.recordingCode { return [code] }
+        guard let id = song.spotifyID, await lyssna.configuration().lyricsAvailable else { return [] }
+        if let cached = recordingCodeCache[id], cached.expires > Date() { return cached.codes }
+
+        let reply = try await lyssna.lookup("/v1/tracks/spotify/\(id)")
+        let result = try reply?.decode(TrackReply.self)
+        try Task.checkCancellation()
+        var seen = Set<String>()
+        let codes = Array((result?.isrcs ?? []).compactMap(Self.isrc).filter { seen.insert($0).inserted }.prefix(3))
+        if recordingCodeCache.count >= 96, let first = recordingCodeCache.keys.first { recordingCodeCache[first] = nil }
+        recordingCodeCache[id] = (codes, Date().addingTimeInterval(codes.isEmpty ? 60 : 900))
+        return codes
     }
 
     private func lrcLib(for song: Song) async throws -> LyricDocument? {
@@ -317,7 +328,7 @@ actor RemoteLyrics {
     }
 
     private static func isrc(_ value: String?) -> String? {
-        let code = value?.stripped.uppercased()
+        let code = value?.stripped.replacingOccurrences(of: "-", with: "").uppercased()
         return code?.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) == nil ? nil : code
     }
 

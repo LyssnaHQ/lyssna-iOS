@@ -41,19 +41,22 @@ def compile_catalog(archive, bundle, work, minimum_ios):
          "--minimum-deployment-target", minimum_ios, "--output-partial-info-plist", str(work / "IconInfo.plist")],
         check=True, stdout=subprocess.DEVNULL,
     )
+    compiled_catalog = compiled / CATALOG_NAME
+    expected_icon, _ = rendition_inventory(compiled_catalog)
+    if sum(original_icon.values()) == 7 and not (original_icon - expected_icon):
+        subprocess.run(["/usr/bin/assetutil", "--validate-file", str(catalog)], check=True, stdout=subprocess.DEVNULL)
+        return catalog
+
     patcher = work / "replace-app-icon"
     subprocess.run(
         ["/usr/bin/xcrun", "--sdk", "macosx", "clang", "-fobjc-arc", "-Wall", "-Wextra", "-framework", "Foundation",
          str(Path(__file__).with_name("replace-app-icon.m")), "-o", str(patcher)],
         check=True,
     )
-    compiled_catalog = compiled / CATALOG_NAME
     subprocess.run([str(patcher), str(compiled_catalog), str(catalog)], check=True)
     subprocess.run(["/usr/bin/assetutil", "--validate-file", str(catalog)], check=True, stdout=subprocess.DEVNULL)
     branded_icon, branded_assets = rendition_inventory(catalog)
-    expected_icon, _ = rendition_inventory(compiled_catalog)
-    if (sum(branded_icon.values()) != 7 or branded_icon & original_icon
-            or branded_icon - expected_icon or branded_assets != original_assets):
+    if sum(branded_icon.values()) != 7 or branded_icon - expected_icon or branded_assets != original_assets:
         raise ValueError("Lyssna icon renditions or Spotify asset catalog did not verify.")
     return catalog
 

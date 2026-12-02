@@ -3,6 +3,7 @@
 Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from Now Playing or **Lyssna** from Spotify’s profile and settings pages.
 
 - Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
+- Inter and Metropolis match the desktop lyrics and interface fonts. Plain lyrics can follow playback using estimated line timing.
 - Use the metronome in the lyrics stage to adjust timing for the current song while it plays.
 - Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, animation, and pinned credits. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
 - Floating captions follow word timing and can show translations and romanization under the current line.
@@ -37,10 +38,12 @@ make ipa SPOTIFY_IPA="/path/to/Spotify.ipa"
 
 The package is named `Lyssna-<version>-9.2.2.ipa`. Set `LYSSNA_IPA_OUTPUT` to send it to a different folder. The build replaces older Lyssna IPAs there after validating the new archive.
 
+To update a prior Lyssna IPA for the same Spotify build, run `make ipa LYSSNA_BASE_IPA="/path/to/Lyssna.ipa"`.
+
 Sign the IPA with your local sideloading setup. Lyssna keeps Spotify’s bundle identifier, uses its own installer version, and records the underlying Spotify version for compatibility. Install only where you are ready to replace the app with that identifier.
 
 ## Providers
 
 Reorder the sources under **Lyssna settings › Sources**. Spotify lyrics become available when Spotify loads them. LRCLIB accepts song metadata and lrc.red requires an ISRC. Netease is opt-in and uses a third-party proxy. [LRCLIB API](https://lrclib.net/docs)
 
-Enter registered publishable keys under **Account and providers** for Lyssna, Apple Music via Lyssna, and Spicy Lyrics. Native Spicy Lyrics keys need its no-origin option. Lyssna sign-in and Creator submissions also need a registered OAuth client with the `https://lyssna.org/connect/code` callback. Apple motion cover lookup is opt-in and needs the album UPC. [Spicy Lyrics keys](https://developers.spicylyrics.org/docs/keys)
+Lyssna community and Apple Music lyrics use the bundled Lyssna project key. Add a publishable Spicy Lyrics key with its no-origin option under **Account and providers**. Lyssna sign-in and Creator submissions need a registered OAuth client with the `https://lyssna.org/connect/code` callback. Apple motion cover lookup is opt-in and needs the album UPC. [Spicy Lyrics keys](https://developers.spicylyrics.org/docs/keys)

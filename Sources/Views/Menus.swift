@@ -181,6 +181,7 @@ struct SettingsScreen: View {
                 LabeledContent("Scroll lead", value: "\(Int(preferences.values.followLead * 1_000)) ms")
                 Slider(value: $preferences.values.followLead, in: 0...1, step: 0.05)
                     .accessibilityLabel("Scroll lead")
+                Toggle("Estimate timing for plain lyrics", isOn: $preferences.values.estimatePlainLines)
                 Toggle("Estimate missing word timing", isOn: $preferences.values.estimateWords)
                 OffsetControl(title: "Global delay", value: $preferences.values.offset)
                 if let song = session.playback.song {

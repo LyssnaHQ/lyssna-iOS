@@ -12,8 +12,15 @@ struct LyssnaConfiguration: Codable, Equatable, Sendable {
     var accountAvailable: Bool { lyricsAvailable && !clientID.isEmpty }
 
     static func bundled() -> Self {
-        LyssnaConfiguration(
-            projectKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaProjectKey") as? String ?? "",
+        var projectKey = Bundle.main.object(forInfoDictionaryKey: "LyssnaProjectKey") as? String ?? ""
+        if projectKey.stripped.isEmpty,
+           let url = LyssnaResources.url("ProviderDefaults", extension: "plist"),
+           let data = try? Data(contentsOf: url),
+           let defaults = try? PropertyListDecoder().decode([String: String].self, from: data) {
+            projectKey = defaults["LyssnaProjectKey"] ?? ""
+        }
+        return LyssnaConfiguration(
+            projectKey: projectKey,
             clientID: Bundle.main.object(forInfoDictionaryKey: "LyssnaClientID") as? String ?? "",
             spicyKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaSpicyKey") as? String ?? "",
             allowAppleArtwork: false
@@ -88,18 +95,21 @@ actor LyssnaService {
 
     init() {
         let stored = UserDefaults.standard.data(forKey: Self.configurationKey)
-        config = stored.flatMap { try? JSONDecoder().decode(LyssnaConfiguration.self, from: $0) }
-            ?? (try? LyssnaConfiguration.bundled().validated()) ?? LyssnaConfiguration()
+        let bundled = (try? LyssnaConfiguration.bundled().validated()) ?? LyssnaConfiguration()
+        var resolved = stored.flatMap { try? JSONDecoder().decode(LyssnaConfiguration.self, from: $0) } ?? bundled
+        if resolved.projectKey.stripped.isEmpty { resolved.projectKey = bundled.projectKey }
+        config = resolved
     }
 
     func configuration() -> LyssnaConfiguration { config }
 
     func configure(_ value: LyssnaConfiguration) throws {
-        let updated = try value.validated()
+        var updated = try value.validated()
+        if updated.projectKey.isEmpty { updated.projectKey = try LyssnaConfiguration.bundled().validated().projectKey }
         let encoded = try JSONEncoder().encode(updated)
 
         if updated.projectKey != config.projectKey || updated.clientID != config.clientID {
-            try store.write(nil)
+            if config.accountAvailable { try store.write(nil) }
             credentials = Credentials()
             projectRevision += 1
             accountRevision += 1
@@ -192,7 +202,7 @@ actor LyssnaService {
         exchangingCode = nil
         refreshTask?.cancel()
         refreshTask = nil
-        if let install = previous.installation, let token = tokens?.accessToken {
+        if let install = registeredInstallation, let token = tokens?.accessToken {
             _ = try? await send("/v1/auth/logout", method: "POST", body: json([String: String]()),
                                 installation: install, accessToken: token)
         }
@@ -336,11 +346,7 @@ actor LyssnaService {
         try checkRevision(project: revision, account: account)
         guard Self.problem(reply)?.error == "install_required" else { return reply }
 
-        var previous = try loadCredentials()
-        if previous.installation == installation {
-            previous.installation = nil
-            try saveCredentials(previous)
-        }
+        if registeredInstallation == installation { registeredInstallation = nil }
         let replacement = try await installationID()
         try checkRevision(project: revision, account: account)
         let retried = try await send(path, query: query, method: method, body: body,
@@ -356,7 +362,7 @@ actor LyssnaService {
     }
 
     private func installationID() async throws -> String {
-        if let existing = try loadCredentials().installation { return existing }
+        if let existing = registeredInstallation { return existing }
         if let installationTask { return try await installationTask.value }
         guard Date() >= registrationAllowedAt else { throw LyricsServiceError.rateLimited }
         registrationAllowedAt = Date().addingTimeInterval(30)
@@ -399,11 +405,21 @@ actor LyssnaService {
         guard Self.validHeaderValue(registration.install) else {
             throw LyricsServiceError.unavailable("Lyssna returned an invalid installation credential.")
         }
-        var next = try loadCredentials()
-        next.installation = registration.install
-        try saveCredentials(next)
+        registeredInstallation = registration.install
         registrationAllowedAt = .distantPast
         return registration.install
+    }
+
+    // Public project lookups keep their own installation state. Sideloaded
+    // signing setups may require different Keychain entitlements for accounts.
+    private var registeredInstallation: String? {
+        get { UserDefaults.standard.string(forKey: installationDefaultsKey) }
+        set { UserDefaults.standard.set(newValue, forKey: installationDefaultsKey) }
+    }
+
+    private var installationDefaultsKey: String {
+        let digest = SHA256.hash(data: Data(config.projectKey.utf8))
+        return "Lyssna.install.\(Self.base64URL(Data(digest)))"
     }
 
     private func requireProject(isApple: Bool = false) throws {
@@ -577,7 +593,6 @@ actor LyssnaService {
     }
 
     private struct Credentials: Codable {
-        var installation: String?
         var tokens: Tokens?
     }
 

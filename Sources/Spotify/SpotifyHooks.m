@@ -138,6 +138,7 @@ static __weak id activePlayer;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
 static IMP originalStateChanged;
+static IMP originalSubscriptionState;
 static IMP originalPlaybackInit;
 
 static id underlyingPlayer(id candidate) {
@@ -210,9 +211,11 @@ static void publishPlayback(id state) {
     double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
     currentTrack = trackPayload(track, duration);
     double position = readTime(state, NSSelectorFromString(@"position"), NAN);
-    BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), YES);
     BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
-    double rate = !paused && playing ? readTime(state, NSSelectorFromString(@"playbackSpeed"), 1) : 0;
+    double speed = readTime(state, NSSelectorFromString(@"playbackSpeed"), 0);
+    BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), !playing && speed <= 0);
+    BOOL loading = readFlag(state, NSSelectorFromString(@"isLoading"), NO);
+    double rate = paused || loading ? 0 : (speed > 0 ? speed : (playing ? 1 : 0));
 
     NSMutableArray *queue = [NSMutableArray array];
     id upcoming = readObject(state, NSSelectorFromString(@"future"));
@@ -240,6 +243,15 @@ static void playerDidChange(id observer, SEL selector, id player, id state) {
     dispatch_async(dispatch_get_main_queue(), ^{
         activePlayer = canonical;
         publishPlayback(state);
+    });
+}
+
+static void subscriptionStateDidChange(id player, SEL selector, id subscription, id update) {
+    ((void (*)(id, SEL, id, id))originalSubscriptionState)(player, selector, subscription, update);
+    dispatch_async(dispatch_get_main_queue(), ^{
+        // Other Esperanto players may exist for previews. Only refresh the
+        // player already identified by Spotify's Now Playing controller.
+        if (player == activePlayer) refreshPlayback();
     });
 }
 
@@ -274,10 +286,27 @@ static void openLyssna(UIViewController *controller, BOOL settings) {
     [LyssnaSpotifyBridge openSettings:settings from:controller];
 }
 
+static UIImage *entryImage(BOOL settings) {
+    if (settings) return [UIImage systemImageNamed:@"slider.horizontal.3"];
+    static UIImage *microphone;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        NSURL *url = [NSBundle.mainBundle URLForResource:@"Microphone" withExtension:@"png" subdirectory:@"LyssnaResources"];
+        UIImage *art = url ? [UIImage imageWithContentsOfFile:url.path] : nil;
+        if (!art) return;
+        CGSize size = CGSizeMake(22, 22);
+        UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
+        microphone = [[renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
+            [art drawInRect:(CGRect){CGPointZero, size}];
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+    });
+    return microphone ?: [UIImage systemImageNamed:@"mic.fill"];
+}
+
 static UIAction *entryAction(UIViewController *controller, BOOL settings) {
     __weak UIViewController *source = controller;
     return [UIAction actionWithTitle:settings ? @"Lyssna Settings" : @"Lyrics"
-                               image:[UIImage systemImageNamed:settings ? @"slider.horizontal.3" : @"quote.bubble"]
+                               image:entryImage(settings)
                           identifier:nil handler:^(__unused UIAction *action) {
         openLyssna(source, settings);
     }];
@@ -299,7 +328,7 @@ static UIButton *launcher(UIViewController *controller, BOOL settings) {
         style.background.strokeColor = [UIColor colorWithWhite:1 alpha:0.13];
         style.background.strokeWidth = 1;
     }
-    style.image = [UIImage systemImageNamed:settings ? @"slider.horizontal.3" : @"quote.bubble"];
+    style.image = entryImage(settings);
     style.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
     style.title = settings ? @"Lyssna" : nil;
     style.imagePadding = 7;
@@ -814,6 +843,9 @@ static void installLyssna(void) {
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);
+        BOOL subscription = installMethod(NSClassFromString(@"SPTEsperantoPlayer"),
+            NSSelectorFromString(@"globalPlayerSubscription:gotStateUpdate:"), "v@:@@",
+            (IMP)subscriptionStateDidChange, &originalSubscriptionState);
         BOOL controls = installMethod(NSClassFromString(@"SPTNowPlayingPlaybackControllerImplementation"),
             NSSelectorFromString(@"initWithPlayer:testManager:inStreamClient:"), "@@:@@@", (IMP)capturePlayback, &originalPlaybackInit);
         BOOL footer = hookLayout(PlayerFooter, ^(UIViewController *controller) { placeFooterEntry(controller); });
@@ -844,7 +876,7 @@ static void installLyssna(void) {
 
         dispatch_async(dispatch_get_main_queue(), ^{ observeDeclutter(); });
         os_log_info(os_log_create("org.lyssna.spotify", "host"),
-                    "Spotify 9.2.2 hooks state=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
-                    state, controls, footer, settings, loaderLyrics, httpLyrics);
+                    "Spotify 9.2.2 hooks state=%{public}d subscription=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
+                    state, subscription, controls, footer, settings, loaderLyrics, httpLyrics);
     }
 }

@@ -94,7 +94,6 @@ private struct StageView: View {
     var modeOverride: StageMode?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var phase
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
     @State private var focus = CGPoint(x: 0.52, y: 0.37)
@@ -161,17 +160,21 @@ private struct StageView: View {
                 GlassIcon(icon: "chevron.down", label: "Close Lyssna", glass: settings.glass, action: close)
             }
             HStack(spacing: 8) {
-                Image(systemName: "waveform")
-                    .font(.subheadline.weight(.semibold))
-                    .foregroundStyle(LyssnaColor.mint)
-                    .accessibilityHidden(true)
+                Group {
+                    if let microphone = LyssnaBrand.microphone {
+                        Image(uiImage: microphone).resizable().scaledToFit().frame(width: 20, height: 20)
+                    } else {
+                        Image(systemName: "mic.fill").foregroundStyle(LyssnaColor.mint)
+                    }
+                }
+                .accessibilityHidden(true)
                 Text("Lyrics")
-                    .font(.system(.title2, design: settings.interfaceFont.design, weight: .semibold))
+                    .font(settings.interfaceFont.styled(.title2, size: 22, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
             }
             Spacer(minLength: 2)
             if modeOverride == nil { layoutMenu }
-            if let song, session.document.map({ $0.timing != .text || settings.estimateWords }) == true {
+            if let song, session.lyricsForDisplay(settings).map({ !$0.instrumental && $0.timing != .text }) == true {
                 GlassIcon(icon: "metronome", label: "Adjust lyrics timing", glass: settings.glass,
                           selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
                     .popover(isPresented: $showSync, arrowEdge: .top) {
@@ -314,7 +317,7 @@ private struct StageView: View {
 
     @ViewBuilder private var upcoming: some View {
         if settings.showUpcoming, let song, song.duration > 35, let next = session.playback.queue.first {
-            TimelineView(.animation(minimumInterval: 0.75, paused: phase != .active || !session.playback.playing)) { _ in
+            TimelineView(.animation(minimumInterval: 0.75, paused: !session.playback.playing)) { _ in
                 if session.playback.elapsed >= song.duration - 30 {
                     Button { show(.track) } label: {
                         Label("Up next · \(next.displayName)", systemImage: "text.line.first.and.arrowtriangle.forward")
@@ -332,14 +335,11 @@ private struct StageView: View {
     @ViewBuilder private var reader: some View {
         switch session.state {
         case .ready:
-            if let document = session.document {
-                let review = settings.reviewer == .always ||
-                    (settings.reviewer == .temporary && song.map { session.library.isTemporary($0) } == true)
-                let displayed = settings.estimateWords && !review ? document.estimatingWords(duration: song?.duration ?? 0) : document
+            if let document = session.lyricsForDisplay(settings) {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 12 : 1 / 30,
-                                        paused: phase != .active || !session.playback.playing)) { _ in
-                    LyricReader(document: displayed, time: session.playback.elapsed - session.offset - document.offset,
-                                settings: settings, reviewing: review,
+                                        paused: !session.playback.playing)) { _ in
+                    LyricReader(document: document, time: session.playback.elapsed - session.offset - document.offset,
+                                settings: settings, reviewing: session.reviewingLyrics(settings),
                                 seek: session.playback.seekAction == nil ? nil : { time in
                                     session.playback.seek(time + session.offset + document.offset)
                                 })
@@ -370,7 +370,7 @@ private struct StageView: View {
     }
 
     @ViewBuilder private var credits: some View {
-        if let document = session.document {
+        if let document = session.lyricsForDisplay(settings) {
             if settings.pinnedCredits || !(document.creditLinks ?? []).isEmpty {
                 ScrollView {
                     LyricCredits(document: document, showsDetails: settings.pinnedCredits,
@@ -383,7 +383,8 @@ private struct StageView: View {
                 .padding(.bottom, 4)
             } else {
                 Button { show(.track) } label: {
-                    Label(document.source.title, systemImage: "info.circle")
+                    Label(document.estimated ? "\(document.source.title) · \(document.timingTitle)" : document.source.title,
+                          systemImage: "info.circle")
                         .font(.caption.weight(.medium))
                         .foregroundStyle(.secondary)
                         .frame(minHeight: 30)
@@ -446,10 +447,10 @@ private struct StageView: View {
         Button { show(.track) } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(song.title)
-                    .font(.system(expanded ? .title : .subheadline, design: settings.interfaceFont.design, weight: .semibold))
+                    .font(settings.interfaceFont.styled(expanded ? .title : .subheadline, size: expanded ? 28 : 15, weight: .semibold))
                 if !song.artist.isEmpty {
                     Text(song.artist)
-                        .font(.system(expanded ? .body : .caption, design: settings.interfaceFont.design))
+                        .font(settings.interfaceFont.styled(expanded ? .body : .caption, size: expanded ? 17 : 12))
                         .foregroundStyle(LyssnaColor.paper.opacity(0.66))
                 }
             }
@@ -543,8 +544,8 @@ struct LyricPanel<Handle: View>: View {
     @ObservedObject var preferences: LyssnaPreferences
     var onOpen: () -> Void
     @ViewBuilder var handle: () -> Handle
-    @Environment(\.scenePhase) private var phase
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .title3) private var captionSize = 20.0
 
     private var settings: LyssnaSettings { preferences.values }
 
@@ -556,7 +557,8 @@ struct LyricPanel<Handle: View>: View {
                     CoverArt(song: session.playback.song, radius: 7).frame(width: 33, height: 33)
                 }
                 VStack(alignment: .leading, spacing: 2) {
-                    Text(session.playback.song?.title ?? "Lyrics").font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Text(session.playback.song?.title ?? "Lyrics")
+                        .font(settings.interfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
                     if let artist = session.playback.song?.artist {
                         Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
@@ -568,9 +570,10 @@ struct LyricPanel<Handle: View>: View {
             }
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-            if let document = session.document {
+            if let document = session.lyricsForDisplay(settings) {
                 HStack(spacing: 8) {
-                    Text(document.source.title).font(.caption2).foregroundStyle(.secondary)
+                    Text(document.estimated ? "\(document.source.title) · \(document.timingTitle)" : document.source.title)
+                        .font(.caption2).foregroundStyle(.secondary)
                     if let links = document.creditLinks, !links.isEmpty {
                         Menu("Credits", systemImage: "arrow.up.right") {
                             ForEach(links) { link in Link(link.name, destination: link.url) }
@@ -595,17 +598,15 @@ struct LyricPanel<Handle: View>: View {
         case .unavailable, .failed:
             Text("Lyrics unavailable").font(.callout)
         case .ready:
-            if let document = session.document {
+            if let document = session.lyricsForDisplay(settings) {
                 if document.instrumental {
                     Text("Instrumental").font(.callout)
                 } else {
-                    let display = settings.estimateWords
-                        ? document.estimatingWords(duration: session.playback.song?.duration ?? 0) : document
                     TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 12 : 1 / 24,
-                                            paused: phase != .active || !session.playback.playing)) { _ in
+                                            paused: !session.playback.playing)) { _ in
                         let time = session.playback.elapsed - session.offset - document.offset
-                        if let line = currentLine(in: display, time: time) {
-                            captionLine(line, time: time, timed: display.timing != .text)
+                        if let line = currentLine(in: document, time: time) {
+                            captionLine(line, time: time, timed: document.timing != .text)
                         }
                     }
                 }
@@ -625,7 +626,7 @@ struct LyricPanel<Handle: View>: View {
 
     private func captionLine(_ line: LyricLine, time: TimeInterval, timed: Bool) -> some View {
         let text = settings.wordCase.apply(line.text)
-        let font = Font.system(.title3, design: settings.font.design, weight: .bold)
+        let font = settings.font.sized(captionSize, weight: .bold)
         let tint = LyssnaColor.singer(line.singer)
         return VStack(alignment: .leading, spacing: 4) {
             if timed, !line.words.isEmpty {
@@ -661,10 +662,9 @@ struct StageTransport: View {
 
     @State private var scrub: Double?
     @State private var transportFailed = false
-    @Environment(\.scenePhase) private var phase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 0.17, paused: phase != .active || !playback.playing)) { _ in
+        TimelineView(.animation(minimumInterval: 0.17, paused: !playback.playing)) { _ in
             let total = max(0, playback.song?.duration ?? 0)
             let elapsed = scrub ?? playback.elapsed
             VStack(spacing: compact ? 1 : 2) {

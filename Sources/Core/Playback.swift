@@ -35,7 +35,7 @@ enum HostAction: String {
         if self.song != song { self.song = song }
         if changed { trackChanged?(song) }
         if self.queue != queue { self.queue = queue }
-        let reported = time.isFinite ? limit(time) : current
+        let reported = time.isFinite && time >= 0 ? limit(time) : (changed ? 0 : current)
         let nextRate = song != nil && rate.isFinite ? min(8, max(0, rate)) : 0
         if !changed, let pendingSeek, now - pendingSeek < 0.8, abs(reported - current) > 0.9 {
             position = current

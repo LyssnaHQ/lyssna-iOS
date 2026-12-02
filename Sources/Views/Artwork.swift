@@ -154,10 +154,9 @@ struct LyricPulse: View {
     let lines: [LyricLine]
     let offset: TimeInterval
     let opacity: Double
-    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: scenePhase != .active || !playback.playing)) { _ in
+        TimelineView(.animation(minimumInterval: 1 / 24, paused: !playback.playing)) { _ in
             let time = playback.elapsed - offset
             let line = lines.last { !$0.backing && $0.contains(time) }
             let word = line?.words.last { $0.start <= time && $0.end > time }

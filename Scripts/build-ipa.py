@@ -15,12 +15,13 @@ import sys
 import tempfile
 import zipfile
 
-from app_icon import prepare_app_icon
+from app_icon import ASSETS, prepare_app_icon
 
 SPOTIFY_VERSION = "9.2.2"
 SPOTIFY_BUILD = "920202587"
 FIRST_BUILD = (0, 1, 0)
 PACKAGE_NAME = re.compile(r"Lyssna-(\d+)\.(\d+)\.(\d+)-([0-9.]+)\.ipa", re.ASCII)
+WATCH_DIRECTORIES = {"Watch", "WatchKit", "com.apple.WatchPlaceholder"}
 
 
 def app_info(archive):
@@ -36,13 +37,22 @@ def app_info(archive):
     return bundles[0].removesuffix("/Info.plist"), info
 
 
-def validate_input(archive):
+def validate_input(archive, update):
     bundle, info = app_info(archive)
-    if (info.get("CFBundleShortVersionString"), str(info.get("CFBundleVersion"))) != (SPOTIFY_VERSION, SPOTIFY_BUILD):
-        raise ValueError(f"Expected original Spotify {SPOTIFY_VERSION} build {SPOTIFY_BUILD}.")
-    if "LyssnaSpotifyVersion" in info or f"{bundle}/Frameworks/Lyssna.dylib" in archive.namelist():
-        raise ValueError("Use an unmodified Spotify IPA.")
-    return bundle
+    contains_lyssna = f"{bundle}/Frameworks/Lyssna.dylib" in archive.namelist()
+    if update:
+        version = info.get("LyssnaSpotifyVersion")
+        build = str(info.get("LyssnaSpotifyBundleVersion"))
+        if not contains_lyssna or not public_version(info):
+            raise ValueError("Set LYSSNA_BASE_IPA to a prior versioned Lyssna IPA.")
+    else:
+        version = info.get("CFBundleShortVersionString")
+        build = str(info.get("CFBundleVersion"))
+        if contains_lyssna or "LyssnaSpotifyVersion" in info:
+            raise ValueError("Use a stock Spotify IPA, or set LYSSNA_BASE_IPA to update a Lyssna IPA.")
+    if (version, build) != (SPOTIFY_VERSION, SPOTIFY_BUILD):
+        raise ValueError(f"Expected Spotify {SPOTIFY_VERSION} build {SPOTIFY_BUILD}.")
+    return bundle, public_version(info) if update else None
 
 
 def is_bundle_info(filename, app):
@@ -53,6 +63,11 @@ def is_bundle_info(filename, app):
         and path.parent.suffix in {".app", ".appex"}
         and "Frameworks" not in path.parts
     )
+
+
+def is_watch_entry(name, bundle):
+    prefix = f"{bundle}/"
+    return name.startswith(prefix) and name[len(prefix):].partition("/")[0] in WATCH_DIRECTORIES
 
 
 def public_version(info):
@@ -110,16 +125,24 @@ def lock_output(directory):
         yield
 
 
-def stamp_archive(staged, packaged, bundle, version, work, minimum_ios):
+def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library):
     expected = {}
     with zipfile.ZipFile(staged) as source, zipfile.ZipFile(packaged, "w") as target:
-        icon_metadata, icon_files = prepare_app_icon(source, bundle, work, minimum_ios)
+        icon_metadata, files = prepare_app_icon(source, bundle, work, minimum_ios)
+        resources = ASSETS / "LyssnaResources"
+        files.update({
+            f"{bundle}/{path.relative_to(ASSETS).as_posix()}": path
+            for path in resources.rglob("*") if path.is_file() and not path.name.startswith(".")
+        })
+        files[f"{bundle}/Frameworks/Lyssna.dylib"] = pathlib.Path(library)
         for entry in source.infolist():
+            if is_watch_entry(entry.filename, bundle):
+                continue
             metadata = copy.copy(entry)
             if is_bundle_info(entry.filename, bundle):
                 info = plistlib.loads(source.read(entry))
-                spotify_version = info["CFBundleShortVersionString"]
-                spotify_build = str(info["CFBundleVersion"])
+                spotify_version = info.get("LyssnaSpotifyVersion", info["CFBundleShortVersionString"])
+                spotify_build = str(info.get("LyssnaSpotifyBundleVersion", info["CFBundleVersion"]))
                 info.update(
                     CFBundleShortVersionString=version,
                     CFBundleVersion=version,
@@ -135,30 +158,28 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios):
             else:
                 if not entry.is_dir():
                     metadata.compress_type = zipfile.ZIP_DEFLATED
-                replacement = icon_files.get(entry.filename)
+                replacement = files.get(entry.filename)
                 contents = replacement.open("rb") if replacement else source.open(entry)
                 with contents, target.open(metadata, "w") as output:
                     shutil.copyfileobj(contents, output, length=1024 * 1024)
-        for name in sorted(icon_files.keys() - set(source.namelist())):
-            target.write(icon_files[name], name, compress_type=zipfile.ZIP_DEFLATED)
-    return expected, icon_metadata, icon_files
+        for name in sorted(files.keys() - set(source.namelist())):
+            target.write(files[name], name, compress_type=zipfile.ZIP_DEFLATED)
+    return expected, icon_metadata, files
 
 
-def validate_output(packaged, library, minimum_ios, version, expected, icon_metadata, icon_files):
+def validate_output(packaged, minimum_ios, version, expected, icon_metadata, files):
     with zipfile.ZipFile(packaged) as archive:
         bundle, info = app_info(archive)
         if info.get("MinimumOSVersion") != minimum_ios or info.get("UIDeviceFamily") != [1, 2]:
             raise ValueError("Expected a universal iPhone and iPad package.")
-        watch_roots = tuple(f"{bundle}/{name}" for name in ("Watch", "WatchKit", "com.apple.WatchPlaceholder"))
-        if any(name.rstrip("/") in watch_roots or name.startswith(tuple(f"{root}/" for root in watch_roots))
-               for name in archive.namelist()):
+        if any(is_watch_entry(name, bundle) for name in archive.namelist()):
             raise ValueError("The Spotify Watch companion still exists in the IPA.")
         if any(info.get(key) != value for key, value in icon_metadata.items()):
             raise ValueError("Lyssna icon declarations did not verify.")
-        for name, path in icon_files.items():
+        for name, path in files.items():
             with archive.open(name) as entry, path.open("rb") as branded:
                 if hashlib.file_digest(entry, "sha256").digest() != hashlib.file_digest(branded, "sha256").digest():
-                    raise ValueError(f"The packaged Lyssna icon resource did not verify: {name}.")
+                    raise ValueError(f"The packaged Lyssna resource did not verify: {name}.")
         if expected.get(f"{bundle}/Info.plist") != (SPOTIFY_VERSION, SPOTIFY_BUILD):
             raise ValueError("Expected the original Spotify version and build.")
         for name, spotify in expected.items():
@@ -168,24 +189,38 @@ def validate_output(packaged, library, minimum_ios, version, expected, icon_meta
                 info.get("LyssnaSpotifyVersion"), info.get("LyssnaSpotifyBundleVersion"),
             ) != (version, version, *spotify):
                 raise ValueError(f"Version metadata did not verify for {name}.")
-        with archive.open(f"{bundle}/Frameworks/Lyssna.dylib") as embedded, pathlib.Path(library).open("rb") as built:
-            if hashlib.file_digest(embedded, "sha256").digest() != hashlib.file_digest(built, "sha256").digest():
-                raise ValueError("The packaged Lyssna dylib differs from the build.")
 
 
-def build(source, output, library, cyan, minimum_ios, bundle, version):
+def verify_existing_loader(ipa, bundle, minimum_ios, work):
+    executable = work / "Spotify"
+    with zipfile.ZipFile(ipa) as archive:
+        _, info = app_info(archive)
+        if info.get("MinimumOSVersion") != minimum_ios:
+            raise ValueError("The previous Lyssna IPA has a different deployment target.")
+        with archive.open(f"{bundle}/Spotify") as file, executable.open("wb") as target:
+            shutil.copyfileobj(file, target, length=1024 * 1024)
+    dependencies = subprocess.check_output(["/usr/bin/otool", "-L", executable], text=True)
+    if not re.search(r"^\s*@rpath/Lyssna\.dylib\s", dependencies, re.MULTILINE):
+        raise ValueError("The base IPA does not load the Lyssna dylib.")
+
+
+def build(source, output, library, cyan, minimum_ios, bundle, version, update):
     with tempfile.TemporaryDirectory(prefix="lyssna-ipa-") as directory:
         work = pathlib.Path(directory)
-        staged = work / "injected.ipa"
         packaged = work / "completed.ipa"
-        subprocess.run(
-            [cyan, "-i", str(source), "-o", str(staged), "-f", library,
-             "-n", "Lyssna", "-m", minimum_ios, "--no-watch", "-g", "-c", "0"],
-            check=True,
-        )
-        verified_inputs = stamp_archive(staged, packaged, bundle, version, work, minimum_ios)
-        validate_output(packaged, library, minimum_ios, version, *verified_inputs)
-        print("Verified the Lyssna icons and removal of the Watch companion.", flush=True)
+        if update:
+            verify_existing_loader(source, bundle, minimum_ios, work)
+            staged = source
+        else:
+            staged = work / "injected.ipa"
+            subprocess.run(
+                [cyan, "-i", str(source), "-o", str(staged), "-f", library,
+                 "-n", "Lyssna", "-m", minimum_ios, "--no-watch", "-g", "-c", "0"],
+                check=True,
+            )
+        verified_inputs = stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
+        validate_output(packaged, minimum_ios, version, *verified_inputs)
+        print("Verified Lyssna resources and removal of the Watch companion.", flush=True)
         # Keep intermediates off shared storage. The destination only sees
         # the new IPA name once the validated archive has been copied.
         descriptor, temporary = tempfile.mkstemp(prefix=".lyssna-", suffix=".partial", dir=output.parent)
@@ -201,17 +236,23 @@ def build(source, output, library, cyan, minimum_ios, bundle, version):
 
 def main():
     source_arg, output_arg, library, cyan, minimum_ios = sys.argv[1:]
-    if not source_arg:
+    base_arg = os.environ.get("LYSSNA_BASE_IPA", "")
+    if source_arg and base_arg:
+        raise ValueError("Set SPOTIFY_IPA or LYSSNA_BASE_IPA.")
+    if not source_arg and not base_arg:
         raise ValueError(f"Set SPOTIFY_IPA to your decrypted Spotify {SPOTIFY_VERSION} IPA.")
-    source = pathlib.Path(source_arg).expanduser().resolve()
+    source = pathlib.Path(source_arg or base_arg).expanduser().resolve()
+    update = bool(base_arg)
     with zipfile.ZipFile(source) as archive:
-        bundle = validate_input(archive)
+        bundle, base_version = validate_input(archive, update)
 
     directory, custom_output = destination(output_arg)
     directory.mkdir(parents=True, exist_ok=True)
     with lock_output(directory):
         previous = previous_builds(directory, custom_output)
-        latest = max(previous.values(), default=None)
+        latest = max(previous.values(), default=base_version)
+        if base_version is not None:
+            latest = max(base_version, latest)
         version = FIRST_BUILD if latest is None else (latest[0], latest[1], latest[2] + 1)
         version_string = version_text(version)
         output = custom_output or (directory / f"Lyssna-{version_string}-{SPOTIFY_VERSION}.ipa")
@@ -224,7 +265,7 @@ def main():
             raise ValueError(f"Refusing to replace an unrelated IPA at {output}.")
 
         print(f"Lyssna {version_string} for Spotify {SPOTIFY_VERSION}", flush=True)
-        build(source, output, library, cyan, minimum_ios, bundle, version_string)
+        build(source, output, library, cyan, minimum_ios, bundle, version_string, update)
         print(f"Lyssna IPA: {output}", flush=True)
         for path in previous:
             if path != output:

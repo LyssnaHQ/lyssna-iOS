@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import OSLog
 
 @MainActor @Observable final class LyssnaSession {
     enum LyricsState: Equatable {
@@ -13,6 +14,7 @@ import Observation
     let service: LyssnaService
     let preview: Bool
     private let remote = RemoteLyrics()
+    private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
     private(set) var document: LyricDocument?
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
@@ -90,6 +92,19 @@ import Observation
         preferences.values.offset + (playback.song.flatMap { preferences.values.songOffsets[$0.uri] } ?? 0)
     }
 
+    func reviewingLyrics(_ settings: LyssnaSettings) -> Bool {
+        settings.reviewer == .always ||
+            (settings.reviewer == .temporary && playback.song.map { library.isTemporary($0) } == true)
+    }
+
+    func lyricsForDisplay(_ settings: LyssnaSettings) -> LyricDocument? {
+        guard let document, !reviewingLyrics(settings) else { return document }
+        let duration = playback.song?.duration ?? 0
+        if settings.estimateWords { return document.estimatingWords(duration: duration) }
+        if settings.estimatePlainLines { return document.estimatingLines(duration: duration) }
+        return document
+    }
+
     func load(_ request: Request) async {
         guard isCurrent(request) else { return }
         if let activeLoad, activeLoad.request == request {
@@ -145,6 +160,7 @@ import Observation
                 }
             } catch {
                 guard isCurrent(request) else { return }
+                Self.sourceLog.notice("Provider \(source.rawValue, privacy: .public) failed. \(error.localizedDescription, privacy: .private)")
                 failure = error.localizedDescription
             }
         }

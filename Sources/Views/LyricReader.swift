@@ -9,6 +9,7 @@ struct LyricReader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var following = true
+    @State private var scrollPosition: UUID?
 
     private var lead: LyricLine? {
         guard document.timing != .text else { return nil }
@@ -31,73 +32,68 @@ struct LyricReader: View {
             let duet = document.lines.contains { $0.singer == .duet && !$0.backing }
             let foreground = document.lines.last { !$0.backing && $0.contains(time) }
             GeometryReader { bounds in
-                ScrollViewReader { reader in
-                    ScrollView {
-                        LazyVStack(alignment: .leading, spacing: reviewing || settings.compactLyrics ? 14 : 23) {
-                            if document.timing != .text {
-                                Color.clear.frame(height: max(14, bounds.size.height * 0.19))
-                            }
-                            ForEach(document.lines) { line in
-                                lyricRow(line, duet: duet, foreground: foreground).id(line.id)
-                            }
-                            if document.timing != .text {
-                                Color.clear.frame(height: max(32, bounds.size.height * 0.42))
-                            }
-                        }
-                        .padding(.vertical, 12)
-                        .padding(.horizontal, 4)
-                    }
-                    .defaultScrollAnchor(.top)
-                    .scrollIndicators(.hidden)
-                    .mask {
-                        if document.timing == .text || reduceTransparency {
-                            Rectangle()
-                        } else {
-                            LinearGradient(stops: [.init(color: .clear, location: 0),
-                                                   .init(color: .black, location: 0.035),
-                                                   .init(color: .black, location: 0.94),
-                                                   .init(color: .clear, location: 1)],
-                                           startPoint: .top, endPoint: .bottom)
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: reviewing || settings.compactLyrics ? 14 : 23) {
+                        ForEach(document.lines) { line in
+                            lyricRow(line, duet: duet, foreground: foreground)
                         }
                     }
-                    .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in
-                        if document.timing != .text { following = false }
-                    })
-                    .onChange(of: lead?.id, initial: true) { _, _ in
-                        if following && settings.follow { scroll(reader) }
+                    .scrollTargetLayout()
+                    .padding(.top, document.timing == .text ? 12 : max(14, bounds.size.height * 0.23))
+                    .padding(.bottom, document.timing == .text ? 12 : max(32, bounds.size.height * 0.49))
+                    .padding(.horizontal, 4)
+                }
+                .defaultScrollAnchor(.top)
+                .scrollPosition(id: $scrollPosition, anchor: .center)
+                .scrollIndicators(.hidden)
+                .modifier(ManualLyricScroll {
+                    if document.timing != .text { following = false }
+                })
+                .mask {
+                    if document.timing == .text || reduceTransparency {
+                        Rectangle()
+                    } else {
+                        LinearGradient(stops: [.init(color: .clear, location: 0),
+                                               .init(color: .black, location: 0.035),
+                                               .init(color: .black, location: 0.94),
+                                               .init(color: .clear, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
                     }
-                    .onChange(of: settings.follow) { _, enabled in
-                        if enabled {
+                }
+                .onChange(of: lead?.id, initial: true) { before, next in
+                    if following && settings.follow { scroll(to: next, animated: before != next) }
+                }
+                .onChange(of: settings.follow) { _, enabled in
+                    if enabled {
+                        following = true
+                        scroll(to: lead?.id)
+                    }
+                }
+                .overlay(alignment: .bottomTrailing) {
+                    if !following, settings.follow, document.timing != .text {
+                        Button {
                             following = true
-                            scroll(reader)
+                            scroll(to: lead?.id)
+                        } label: {
+                            Label("Follow", systemImage: "location.fill")
+                                .font(.footnote.weight(.semibold))
+                                .padding(.horizontal, 14)
+                                .frame(minHeight: 44)
+                                .glassSurface(settings.glass, active: true)
                         }
+                        .buttonStyle(.plain)
+                        .padding(5)
                     }
-                    .overlay(alignment: .bottomTrailing) {
-                        if !following, settings.follow, document.timing != .text {
-                            Button {
-                                following = true
-                                scroll(reader)
-                            } label: {
-                                Label("Follow", systemImage: "location.fill")
-                                    .font(.footnote.weight(.semibold))
-                                    .padding(.horizontal, 14)
-                                    .frame(minHeight: 44)
-                                    .glassSurface(settings.glass, active: true)
-                            }
-                            .buttonStyle(.plain)
-                            .padding(5)
-                        }
-                    }
-                    .overlay(alignment: .topLeading) {
-                        if document.timing != .text, time >= 0, let nextLine,
-                           nextLine.start - time >= 1, nextLine.start - time <= 5,
-                           foreground == nil {
-                            ProgressView(value: max(0, 1 - (nextLine.start - time) / 5))
-                                .tint(LyssnaColor.mint)
-                                .frame(width: 44)
-                                .padding(6)
-                                .accessibilityLabel("Next line in \(Int(ceil(nextLine.start - time))) seconds")
-                        }
+                }
+                .overlay(alignment: .topLeading) {
+                    if document.timing != .text, time >= 0, let nextLine,
+                       nextLine.start - time >= 1, nextLine.start - time <= 5,
+                       foreground == nil {
+                        ProgressView(value: max(0, 1 - (nextLine.start - time) / 5))
+                            .tint(LyssnaColor.mint)
+                            .frame(width: 44)
+                            .padding(6)
+                            .accessibilityLabel("Next line in \(Int(ceil(nextLine.start - time))) seconds")
                     }
                 }
             }
@@ -128,18 +124,31 @@ struct LyricReader: View {
         .accessibilityHidden(faded)
     }
 
-    private func scroll(_ reader: ScrollViewProxy) {
-        guard let id = lead?.id else { return }
-        if reduceMotion || reviewing {
-            reader.scrollTo(id, anchor: .center)
+    private func scroll(to id: UUID?, animated: Bool = true) {
+        if reduceMotion || reviewing || !animated {
+            scrollPosition = id
         } else if !settings.smoothScroll {
-            withAnimation(.easeInOut(duration: 0.24)) { reader.scrollTo(id, anchor: .center) }
+            withAnimation(.easeInOut(duration: 0.24)) { scrollPosition = id }
         } else {
             let response = 0.22 + min(max(settings.motion.response, 0), 1) * 0.55
             let damping = 0.5 + min(max(settings.motion.damping, 0), 1) * 0.5
             withAnimation(.spring(response: response, dampingFraction: damping)) {
-                reader.scrollTo(id, anchor: .center)
+                scrollPosition = id
             }
+        }
+    }
+}
+
+private struct ManualLyricScroll: ViewModifier {
+    let onScroll: () -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.onScrollPhaseChange { _, phase in
+                if phase == .interacting { onScroll() }
+            }
+        } else {
+            content.simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in onScroll() })
         }
     }
 }
@@ -166,8 +175,8 @@ private struct LyricRow: View, Equatable {
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
     private var wordCase: LyricWordCase { reviewing ? .original : settings.wordCase }
     private var font: Font {
-        .system(size: size * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.66 : 1),
-                weight: line.backing ? .medium : .bold, design: reviewing ? .default : settings.font.design)
+        let points = size * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.66 : 1)
+        return (reviewing ? StageFont.inter : settings.font).sized(points, weight: line.backing ? .medium : .bold)
     }
 
     private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
@@ -184,7 +193,7 @@ private struct LyricRow: View, Equatable {
         VStack(alignment: alignment, spacing: 5) {
             if let section = line.section, !section.isEmpty {
                 Text(section)
-                    .font(.caption.weight(.semibold))
+                    .font(settings.interfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             if !line.words.isEmpty, timed {
@@ -200,17 +209,17 @@ private struct LyricRow: View, Equatable {
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {
                 if timed, let words = line.romanizedWords, !words.isEmpty {
-                    TimedLine(words: words, time: time, font: .callout.weight(.semibold), accent: accent,
+                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16, weight: .semibold), accent: accent,
                               alignment: alignment, highlight: false, lift: 0, idleOpacity: active ? 0.72 : 0.44)
                 } else {
                     Text(reading)
-                        .font(.callout.weight(.semibold))
+                        .font(settings.interfaceFont.styled(.callout, size: 16, weight: .semibold))
                         .foregroundStyle(accent.opacity(active ? 0.88 : 0.44))
                 }
             }
             if settings.effects.contains(.translations), !line.translation.isEmpty {
                 Text(line.translation)
-                    .font(.callout)
+                    .font(settings.interfaceFont.styled(.callout, size: 16))
                     .foregroundStyle(LyssnaColor.paper.opacity(active ? 0.82 : 0.43))
             }
         }
@@ -452,7 +461,7 @@ struct LyricCredits: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
-            Text(document.estimated ? "\(document.source.title) · Estimated word timing" : "\(document.source.title) · \(document.timing.title)")
+            Text("\(document.source.title) · \(document.timingTitle)")
                 .font(.caption.weight(.semibold))
             if let credit = document.credit, !credit.isEmpty {
                 Text(credit).font(.caption)

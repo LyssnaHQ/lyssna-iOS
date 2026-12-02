@@ -25,7 +25,8 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
     }
 
     var recordingCode: String? {
-        guard let value = isrc?.uppercased(), value.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
+        guard let value = isrc?.stripped.replacingOccurrences(of: "-", with: "").uppercased(),
+              value.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
             return nil
         }
         return value
@@ -124,6 +125,11 @@ struct LyricDocument: Codable, Equatable, Sendable {
 
     var usable: Bool { instrumental || !lines.isEmpty }
 
+    var timingTitle: String {
+        guard estimated else { return timing.title }
+        return timing == .word ? "Estimated word timing" : "Estimated line timing"
+    }
+
     func prepared(for duration: TimeInterval) -> Self {
         var copy = self
         copy.lines = lines.filter { !$0.text.stripped.isEmpty }.prefix(2_000).map { line in
@@ -145,15 +151,27 @@ struct LyricDocument: Codable, Equatable, Sendable {
         return copy
     }
 
-    func estimatingWords(duration: TimeInterval) -> Self {
-        guard timing != .word, !lines.isEmpty, timing != .text || duration > 0 else { return self }
+    func estimatingLines(duration: TimeInterval) -> Self {
+        guard timing == .text, !instrumental, !lines.isEmpty, (1...3_600).contains(duration) else { return self }
         var copy = prepared(for: duration)
+        guard !copy.lines.isEmpty else { return self }
         let stride = duration / Double(copy.lines.count)
         for index in copy.lines.indices {
-            if timing == .text {
-                copy.lines[index].start = stride * Double(index)
-                copy.lines[index].end = stride * Double(index + 1)
-            }
+            copy.lines[index].start = stride * Double(index)
+            copy.lines[index].end = stride * Double(index + 1)
+            copy.lines[index].words = []
+            copy.lines[index].romanizedWords = nil
+        }
+        copy.timing = .line
+        copy.estimated = true
+        return copy
+    }
+
+    func estimatingWords(duration: TimeInterval) -> Self {
+        guard timing != .word, !instrumental else { return self }
+        var copy = timing == .text ? estimatingLines(duration: duration) : prepared(for: duration)
+        guard copy.timing == .line, !copy.lines.isEmpty else { return self }
+        for index in copy.lines.indices {
             let line = copy.lines[index]
             let words = line.text.split(whereSeparator: \.isWhitespace)
             guard !words.isEmpty else { continue }
@@ -238,6 +256,8 @@ enum StageBackground: String, CaseIterable, Codable, Identifiable {
 }
 
 enum StageFont: String, CaseIterable, Codable, Identifiable {
+    case inter = "Inter"
+    case metropolis = "Metropolis"
     case system = "System"
     case rounded = "Rounded"
     case serif = "Serif"

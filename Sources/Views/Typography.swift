@@ -1,0 +1,98 @@
+import CoreText
+import SwiftUI
+
+enum StageFontWeight: Int {
+    case regular = 400, medium = 500, semibold = 600, bold = 700
+
+    var system: Font.Weight {
+        switch self {
+        case .regular: return .regular
+        case .medium: return .medium
+        case .semibold: return .semibold
+        case .bold: return .bold
+        }
+    }
+
+    var suffix: String {
+        switch self {
+        case .regular: return "Regular"
+        case .medium: return "Medium"
+        case .semibold: return "SemiBold"
+        case .bold: return "Bold"
+        }
+    }
+}
+
+extension StageFont {
+    func sized(_ size: CGFloat, weight: StageFontWeight = .regular) -> Font {
+        switch self {
+        case .inter: return StageTypography.inter(size, weight: weight)
+        case .metropolis:
+            if let name = StageTypography.metropolis[weight] { return .custom(name, fixedSize: size) }
+            fallthrough
+        default:
+            return .system(size: size, weight: weight.system, design: systemDesign)
+        }
+    }
+
+    func styled(_ style: Font.TextStyle, size: CGFloat, weight: StageFontWeight = .regular) -> Font {
+        switch self {
+        case .metropolis:
+            if let name = StageTypography.metropolis[weight] { return .custom(name, size: size, relativeTo: style) }
+        case .inter:
+            if let name = StageTypography.interName {
+                let instance = weight == .regular ? name : "\(name)-\(weight.suffix)"
+                return .custom(instance, size: size, relativeTo: style)
+            }
+        default: break
+        }
+        return .system(style, design: systemDesign, weight: weight.system)
+    }
+
+    private var systemDesign: Font.Design {
+        switch self {
+        case .system, .inter, .metropolis: return .default
+        case .rounded: return .rounded
+        case .serif: return .serif
+        case .mono: return .monospaced
+        }
+    }
+}
+
+enum StageTypography {
+    private static let weights: [StageFontWeight] = [.regular, .medium, .semibold, .bold]
+    private static let interDescriptor = register("InterVariable", type: "ttf")
+    static let interName = interDescriptor.flatMap { CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }
+    static let metropolis: [StageFontWeight: String] = weights.reduce(into: [:]) { names, weight in
+        let descriptor = register("Metropolis-\(weight.suffix)", type: "otf")
+        names[weight] = descriptor.flatMap { CTFontDescriptorCopyAttribute($0, kCTFontNameAttribute) as? String }
+    }
+    private static let interSizes: NSCache<NSString, CTFont> = {
+        let fonts = NSCache<NSString, CTFont>()
+        fonts.countLimit = 32
+        return fonts
+    }()
+
+    static func inter(_ size: CGFloat, weight: StageFontWeight) -> Font {
+        guard let interDescriptor else { return .system(size: size, weight: weight.system) }
+        let key = "\(size):\(weight.rawValue)" as NSString
+        if let font = interSizes.object(forKey: key) { return Font(font) }
+        let axes: [Int: CGFloat] = [
+            0x77676874: CGFloat(weight.rawValue), // wght
+            0x6f70737a: min(32, max(14, size)),  // opsz
+        ]
+        let descriptor = CTFontDescriptorCreateCopyWithAttributes(interDescriptor, [
+            kCTFontVariationAttribute as String: axes
+        ] as CFDictionary)
+        let font = CTFontCreateWithFontDescriptor(descriptor, size, nil)
+        interSizes.setObject(font, forKey: key)
+        return Font(font)
+    }
+
+    private static func register(_ name: String, type: String) -> CTFontDescriptor? {
+        guard let url = LyssnaResources.url(name, extension: type, directory: "Fonts"),
+              let fonts = CTFontManagerCreateFontDescriptorsFromURL(url as CFURL) as? [CTFontDescriptor] else { return nil }
+        CTFontManagerRegisterFontsForURL(url as CFURL, .process, nil)
+        return fonts.first
+    }
+}

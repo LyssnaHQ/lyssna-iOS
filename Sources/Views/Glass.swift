@@ -37,15 +37,9 @@ enum LyssnaColor {
     }
 }
 
-extension StageFont {
-    var design: Font.Design {
-        switch self {
-        case .system: return .default
-        case .rounded: return .rounded
-        case .serif: return .serif
-        case .mono: return .monospaced
-        }
-    }
+enum LyssnaBrand {
+    static let microphone: UIImage? = LyssnaResources.url("Microphone", extension: "png")
+        .flatMap { UIImage(contentsOfFile: $0.path) }
 }
 
 struct GlassSurface: ViewModifier {
