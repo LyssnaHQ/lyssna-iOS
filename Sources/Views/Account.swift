@@ -1,0 +1,112 @@
+import SwiftUI
+
+struct LyssnaAccountScreen: View {
+    let session: LyssnaSession
+
+    @Environment(\.openURL) private var openURL
+    @State private var configuration = LyssnaConfiguration()
+    @State private var saved = LyssnaConfiguration()
+    @State private var profile: LyssnaProfile?
+    @State private var pending: LyssnaSignIn?
+    @State private var pasted = ""
+    @State private var busy = false
+    @State private var notice: String?
+
+    var body: some View {
+        Form {
+            Section("Lyssna account") {
+                if let account = profile {
+                    LabeledContent("Signed in as", value: account.username)
+                    if let role = account.role { LabeledContent("Role", value: role.capitalized) }
+                    if !account.emailVerified {
+                        Link("Verify your email on Lyssna", destination: URL(string: "https://lyssna.org/account")!)
+                    }
+                    Button("Sign out", role: .destructive) {
+                        perform {
+                            try await session.service.signOut()
+                            profile = nil
+                        }
+                    }
+                } else if pending != nil {
+                    TextField("Paste Lyssna sign-in result", text: $pasted, axis: .vertical)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                    Button("Connect account") { connect() }
+                        .disabled(pasted.stripped.isEmpty)
+                    Button("Start over", role: .cancel) { pending = nil; pasted = "" }
+                } else {
+                    Button("Sign in with Lyssna", systemImage: "person.crop.circle") {
+                        perform {
+                            let signIn = try await session.service.beginSignIn()
+                            pending = signIn
+                            openURL(signIn.url)
+                        }
+                    }
+                    .disabled(!saved.accountAvailable || session.preview)
+                }
+                if busy { ProgressView() }
+            }
+
+            Section {
+                publicField("Lyssna publishable key", text: $configuration.projectKey)
+                publicField("Lyssna client ID", text: $configuration.clientID)
+                publicField("Spicy Lyrics publishable key", text: $configuration.spicyKey)
+                Toggle("Look up Apple Music motion covers", isOn: $configuration.allowAppleArtwork)
+                Button("Save provider settings") {
+                    perform {
+                        try await session.service.configure(configuration)
+                        saved = await session.service.configuration()
+                        configuration = saved
+                        pending = nil
+                        pasted = ""
+                        session.reload(clearSavedLookups: true)
+                        profile = try await session.service.profile()
+                    }
+                }
+                .disabled(configuration == saved)
+            } header: {
+                Text("Provider access")
+            } footer: {
+                Text("Use keys registered for this app. Motion cover lookup sends the album UPC to Apple.")
+            }
+        }
+        .navigationTitle("Account and providers")
+        .disabled(busy)
+        .task {
+            saved = await session.service.configuration()
+            configuration = saved
+            if !session.preview {
+                do { profile = try await session.service.profile() }
+                catch { notice = error.localizedDescription }
+            }
+        }
+        .alert("Lyssna account", isPresented: present($notice), actions: {
+            Button("OK", role: .cancel) { notice = nil }
+        }, message: { Text(notice ?? "") })
+    }
+
+    private func publicField(_ title: String, text: Binding<String>) -> some View {
+        SecureField(title, text: text)
+            .autocorrectionDisabled()
+            .textInputAutocapitalization(.never)
+    }
+
+    private func connect() {
+        guard let pending else { return }
+        perform {
+            profile = try await session.service.finishSignIn(pending, response: pasted)
+            self.pending = nil
+            pasted = ""
+        }
+    }
+
+    private func perform(_ action: @escaping @MainActor () async throws -> Void) {
+        guard !busy else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await action() }
+            catch { notice = error.localizedDescription }
+        }
+    }
+}

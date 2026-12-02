@@ -1,0 +1,707 @@
+import CryptoKit
+import Foundation
+import Security
+
+struct LyssnaConfiguration: Codable, Equatable, Sendable {
+    var projectKey = ""
+    var clientID = ""
+    var spicyKey = ""
+    var allowAppleArtwork = false
+
+    var lyricsAvailable: Bool { !projectKey.isEmpty }
+    var accountAvailable: Bool { lyricsAvailable && !clientID.isEmpty }
+
+    static func bundled() -> Self {
+        LyssnaConfiguration(
+            projectKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaProjectKey") as? String ?? "",
+            clientID: Bundle.main.object(forInfoDictionaryKey: "LyssnaClientID") as? String ?? "",
+            spicyKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaSpicyKey") as? String ?? "",
+            allowAppleArtwork: false
+        )
+    }
+
+    func validated() throws -> Self {
+        var value = self
+        value.projectKey = value.projectKey.stripped
+        value.spicyKey = value.spicyKey.stripped
+        value.clientID = value.clientID.stripped
+        guard value.projectKey.isEmpty || Self.isPublicKey(value.projectKey, prefix: "lk_pub_") else {
+            throw LyricsServiceError.unavailable("Enter a Lyssna publishable project key beginning with lk_pub_.")
+        }
+        guard value.spicyKey.isEmpty || Self.isPublicKey(value.spicyKey, prefix: "sl_pk_") else {
+            throw LyricsServiceError.unavailable("Enter a Spicy Lyrics publishable key beginning with sl_pk_.")
+        }
+        guard value.clientID.isEmpty || UUID(uuidString: value.clientID) != nil else {
+            throw LyricsServiceError.unavailable("Enter the registered Lyssna client ID.")
+        }
+        return value
+    }
+
+    private static func isPublicKey(_ value: String, prefix: String) -> Bool {
+        let contents = value.dropFirst(prefix.count)
+        return value.hasPrefix(prefix) && (16...200).contains(contents.utf8.count) && contents.utf8.allSatisfy {
+            (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) || $0 == 45 || $0 == 95
+        }
+    }
+}
+
+struct LyssnaSignIn: Sendable {
+    var url: URL
+    fileprivate var verifier: String
+    fileprivate var state: String
+}
+
+struct LyssnaProfile: Sendable {
+    var username: String
+    var role: String?
+    var emailVerified: Bool
+    var reputation: Int?
+    var tier: String?
+}
+
+struct LyssnaSubmission: Sendable {
+    var approved: Bool
+    var message: String
+}
+
+actor LyssnaService {
+    static let shared = LyssnaService()
+
+    private static let apiHost = "api.lyssna.org"
+    private static let callback = "https://lyssna.org/connect/code"
+    private static let configurationKey = "Lyssna.providers.configuration"
+    private let http = LyricsHTTP()
+    private let store = LyssnaCredentialStore()
+    private var config: LyssnaConfiguration
+    private var credentials: Credentials?
+    private var projectRevision = 0
+    private var accountRevision = 0
+    private var pendingSignIn: String?
+    private var exchangingCode: String?
+    private var installationTask: Task<String, Error>?
+    private var refreshTask: Task<Tokens, Error>?
+    private var registrationAllowedAt = Date.distantPast
+    private var retryAfter = Date.distantPast
+    private var appleRetryAfter = Date.distantPast
+    private var projectUnavailable = false
+    private var submitting = false
+
+    init() {
+        let stored = UserDefaults.standard.data(forKey: Self.configurationKey)
+        config = stored.flatMap { try? JSONDecoder().decode(LyssnaConfiguration.self, from: $0) }
+            ?? (try? LyssnaConfiguration.bundled().validated()) ?? LyssnaConfiguration()
+    }
+
+    func configuration() -> LyssnaConfiguration { config }
+
+    func configure(_ value: LyssnaConfiguration) throws {
+        let updated = try value.validated()
+        let encoded = try JSONEncoder().encode(updated)
+
+        if updated.projectKey != config.projectKey || updated.clientID != config.clientID {
+            try store.write(nil)
+            credentials = Credentials()
+            projectRevision += 1
+            accountRevision += 1
+            pendingSignIn = nil
+            exchangingCode = nil
+            installationTask?.cancel()
+            installationTask = nil
+            refreshTask?.cancel()
+            refreshTask = nil
+            registrationAllowedAt = .distantPast
+            retryAfter = .distantPast
+            appleRetryAfter = .distantPast
+            projectUnavailable = false
+        }
+        config = updated
+        UserDefaults.standard.set(encoded, forKey: Self.configurationKey)
+    }
+
+    func beginSignIn() throws -> LyssnaSignIn {
+        guard config.accountAvailable else {
+            throw LyricsServiceError.unavailable("Set the Lyssna project key and registered client ID first.")
+        }
+        let verifier = try Self.random()
+        let state = try Self.random()
+        let challenge = Self.base64URL(Data(SHA256.hash(data: Data(verifier.utf8))))
+        let url = LyricsHTTP.url(host: "lyssna.org", path: "/authorize", query: [
+            URLQueryItem(name: "client_id", value: config.clientID),
+            URLQueryItem(name: "redirect_uri", value: Self.callback),
+            URLQueryItem(name: "state", value: state),
+            URLQueryItem(name: "code_challenge", value: challenge),
+            URLQueryItem(name: "code_challenge_method", value: "S256"),
+            URLQueryItem(name: "scope", value: "profile submit")
+        ])
+        pendingSignIn = state
+        return LyssnaSignIn(url: url, verifier: verifier, state: state)
+    }
+
+    func finishSignIn(_ pending: LyssnaSignIn, response: String) async throws -> LyssnaProfile {
+        guard pending.state == pendingSignIn else {
+            throw LyricsServiceError.unavailable("Start a new Lyssna sign-in.")
+        }
+        guard exchangingCode == nil else {
+            throw LyricsServiceError.unavailable("Lyssna sign-in is already in progress.")
+        }
+        let code = try Self.authorizationCode(from: response, matching: pending.state)
+        let project = projectRevision
+        let account = accountRevision
+        exchangingCode = pending.state
+        defer {
+            if exchangingCode == pending.state { exchangingCode = nil }
+        }
+
+        let reply = try await api("/v1/auth/token", method: "POST", body: json([
+            "grant_type": "authorization_code", "code": code,
+            "code_verifier": pending.verifier, "redirect_uri": Self.callback, "client_id": config.clientID
+        ]), account: account)
+        guard project == projectRevision, account == accountRevision, pending.state == pendingSignIn else {
+            throw LyricsServiceError.staleConfiguration
+        }
+        let tokens = try decodeTokens(reply)
+        var next = try loadCredentials()
+        next.tokens = tokens
+        try saveCredentials(next)
+        pendingSignIn = nil
+        accountRevision += 1
+        refreshTask?.cancel()
+        refreshTask = nil
+        guard let account = try await profile() else { throw LyricsServiceError.signedOut }
+        return account
+    }
+
+    func profile() async throws -> LyssnaProfile? {
+        guard config.accountAvailable, try loadCredentials().tokens != nil else { return nil }
+        let reply = try await accountRequest("/v1/me")
+        try requireSuccess(reply, fallback: "Couldn’t load your Lyssna profile.")
+        let value = try reply.decode(ProfileReply.self)
+        return LyssnaProfile(
+            username: value.user.username, role: value.user.role,
+            emailVerified: value.user.emailVerified ?? false, reputation: value.user.reputation, tier: value.tier?.name
+        )
+    }
+
+    func signOut() async throws {
+        var previous = try loadCredentials()
+        let tokens = previous.tokens
+        previous.tokens = nil
+        try saveCredentials(previous)
+        accountRevision += 1
+        pendingSignIn = nil
+        exchangingCode = nil
+        refreshTask?.cancel()
+        refreshTask = nil
+        if let install = previous.installation, let token = tokens?.accessToken {
+            _ = try? await send("/v1/auth/logout", method: "POST", body: json([String: String]()),
+                                installation: install, accessToken: token)
+        }
+    }
+
+    func submit(_ document: LyricDocument, for song: Song) async throws -> LyssnaSubmission {
+        guard !submitting else {
+            throw LyricsServiceError.unavailable("A lyric submission is already in progress.")
+        }
+        let spotifyID = song.spotifyID
+        let original = document.appleOriginal.flatMap { entry in
+            song.recordingCode == nil || song.recordingCode == entry.isrc ? entry : nil
+        }
+        let isrc = song.recordingCode ?? original?.isrc
+        guard spotifyID != nil || isrc != nil else {
+            throw LyricsServiceError.unavailable("Choose a Spotify track or match this song to an ISRC.")
+        }
+        guard !document.instrumental || isrc != nil else {
+            throw LyricsServiceError.unavailable("This song needs an ISRC to submit it as instrumental.")
+        }
+        guard document.usable else { throw LyricsServiceError.unavailable("Add lyrics before submitting.") }
+        let ttml = document.instrumental ? nil : LyricFiles.ttml(document, song: song)
+        if let ttml, ttml.utf8.count > 2_000_000 {
+            throw LyricsServiceError.unavailable("Lyric files must be under 2 MB.")
+        }
+
+        submitting = true
+        defer { submitting = false }
+        let revision = accountRevision
+        guard let profile = try await profile() else { throw LyricsServiceError.signedOut }
+        guard profile.emailVerified else {
+            throw LyricsServiceError.unavailable("Confirm your email on Lyssna before submitting lyrics.")
+        }
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+
+        var links = [SubmissionBody.Link]()
+        if let isrc { links.append(.init(platform: "isrc", externalID: isrc)) }
+        if let spotifyID { links.append(.init(platform: "spotify", externalID: spotifyID)) }
+        let input = SubmissionBody(
+            ttml: ttml, instrumental: document.instrumental ? true : nil, links: links,
+            title: song.title, artists: song.artist.stripped.isEmpty ? [] : [song.artist],
+            album: song.album.stripped.isEmpty ? nil : song.album,
+            extraISRCs: isrc.map { [$0] }, appleOriginal: original.map {
+                .init(appleID: $0.appleID, sha256: $0.sha256)
+            }
+        )
+        let reply: LyricsHTTP.Reply
+        do {
+            reply = try await accountRequest("/v1/submissions", method: "POST", body: json(input))
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
+            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        if reply.status >= 500 {
+            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        try requireSuccess(reply, fallback: "Couldn’t submit lyrics.")
+        guard let result = try? reply.decode(SubmissionReply.self),
+              ["approved", "pending"].contains(result.status) else {
+            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        let title = result.songTitle ?? song.title
+        let approved = result.status == "approved"
+        return LyssnaSubmission(approved: approved, message: approved
+            ? "\(title) is live on Lyssna."
+            : "\(title) is waiting for review on Lyssna.")
+    }
+
+    func lookup(_ path: String, query: [URLQueryItem] = []) async throws -> LyricsHTTP.Reply? {
+        guard config.lyricsAvailable else { return nil }
+        let reply = try await api(path, query: query)
+        if reply.status == 404 { return nil }
+        try requireSuccess(reply, fallback: "Couldn’t load lyrics from Lyssna.")
+        return reply
+    }
+
+    private func accountRequest(_ path: String, method: String = "GET", body: Data? = nil) async throws -> LyricsHTTP.Reply {
+        let revision = accountRevision
+        var token = try await accessToken()
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        var reply = try await api(path, method: method, body: body, accessToken: token, account: revision)
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        if reply.status == 401 && Self.problem(reply)?.error == "unauthorized" {
+            token = try await accessToken(rejected: token)
+            guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+            reply = try await api(path, method: method, body: body, accessToken: token, account: revision)
+            guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        }
+        return reply
+    }
+
+    private func accessToken(rejected: String? = nil) async throws -> String {
+        guard let current = try loadCredentials().tokens else { throw LyricsServiceError.signedOut }
+        if current.accessToken != rejected, current.accessExpiry > Date().addingTimeInterval(15) {
+            return current.accessToken
+        }
+        if let refreshTask { return try await refreshTask.value.accessToken }
+        let revision = accountRevision
+        let task = Task { try await self.refresh(current, revision: revision) }
+        refreshTask = task
+        defer {
+            if revision == accountRevision { refreshTask = nil }
+        }
+        return try await task.value.accessToken
+    }
+
+    private func refresh(_ current: Tokens, revision: Int) async throws -> Tokens {
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        if current.refreshExpiry <= Date() {
+            var previous = try loadCredentials()
+            previous.tokens = nil
+            try saveCredentials(previous)
+            throw LyricsServiceError.signedOut
+        }
+        let reply = try await api("/v1/auth/token", method: "POST", body: json([
+            "grant_type": "refresh_token", "refresh_token": current.refreshToken, "client_id": config.clientID
+        ]), account: revision)
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        var next = try loadCredentials()
+        if [400, 401].contains(reply.status) {
+            next.tokens = nil
+            try saveCredentials(next)
+            throw LyricsServiceError.signedOut
+        }
+        let tokens = try decodeTokens(reply)
+        next.tokens = tokens
+        try saveCredentials(next)
+        return tokens
+    }
+
+    private func api(
+        _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
+        accessToken: String? = nil, account: Int? = nil
+    ) async throws -> LyricsHTTP.Reply {
+        let revision = projectRevision
+        let isApple = query.contains { $0.name == "source" && $0.value == "apple_music" }
+        try requireProject(isApple: isApple)
+        let installation = try await installationID()
+        try checkRevision(project: revision, account: account)
+        let reply = try await send(path, query: query, method: method, body: body,
+                                   installation: installation, accessToken: accessToken)
+        try checkRevision(project: revision, account: account)
+        guard Self.problem(reply)?.error == "install_required" else { return reply }
+
+        var previous = try loadCredentials()
+        if previous.installation == installation {
+            previous.installation = nil
+            try saveCredentials(previous)
+        }
+        let replacement = try await installationID()
+        try checkRevision(project: revision, account: account)
+        let retried = try await send(path, query: query, method: method, body: body,
+                                     installation: replacement, accessToken: accessToken)
+        try checkRevision(project: revision, account: account)
+        return retried
+    }
+
+    private func checkRevision(project: Int, account: Int?) throws {
+        guard project == projectRevision, account == nil || account == accountRevision else {
+            throw LyricsServiceError.staleConfiguration
+        }
+    }
+
+    private func installationID() async throws -> String {
+        if let existing = try loadCredentials().installation { return existing }
+        if let installationTask { return try await installationTask.value }
+        guard Date() >= registrationAllowedAt else { throw LyricsServiceError.rateLimited }
+        registrationAllowedAt = Date().addingTimeInterval(30)
+        let revision = projectRevision
+        let task = Task { try await self.registerInstallation(revision: revision) }
+        installationTask = task
+        defer {
+            if revision == projectRevision { installationTask = nil }
+        }
+        return try await task.value
+    }
+
+    private func registerInstallation(revision: Int) async throws -> String {
+        try requireProject()
+        guard revision == projectRevision else { throw LyricsServiceError.staleConfiguration }
+        let challengeReply = try await send("/v1/installs/challenge", method: "POST", body: json([String: String]()))
+        guard revision == projectRevision else { throw LyricsServiceError.staleConfiguration }
+        try requireSuccess(challengeReply, fallback: "Couldn’t register this Lyssna installation.")
+        let proof = try challengeReply.decode(InstallationChallenge.self)
+        guard (1...1024).contains(proof.challenge.utf8.count), (0...28).contains(proof.difficulty),
+              let expires = Self.parseDate(proof.expiresAt), expires > Date() else {
+            throw LyricsServiceError.unavailable("Lyssna returned an invalid installation challenge.")
+        }
+        let work = Task.detached(priority: .utility) {
+            try Self.solve(proof, before: min(expires, Date().addingTimeInterval(20)))
+        }
+        let counter = try await withTaskCancellationHandler {
+            try await work.value
+        } onCancel: {
+            work.cancel()
+        }
+        guard revision == projectRevision else { throw LyricsServiceError.staleConfiguration }
+        try requireProject()
+        let reply = try await send("/v1/installs", method: "POST", body: json([
+            "challenge": proof.challenge, "counter": counter
+        ]))
+        guard revision == projectRevision else { throw LyricsServiceError.staleConfiguration }
+        try requireSuccess(reply, fallback: "Couldn’t register this Lyssna installation.")
+        let registration = try reply.decode(InstallationReply.self)
+        guard Self.validHeaderValue(registration.install) else {
+            throw LyricsServiceError.unavailable("Lyssna returned an invalid installation credential.")
+        }
+        var next = try loadCredentials()
+        next.installation = registration.install
+        try saveCredentials(next)
+        registrationAllowedAt = .distantPast
+        return registration.install
+    }
+
+    private func requireProject(isApple: Bool = false) throws {
+        guard config.lyricsAvailable else {
+            throw LyricsServiceError.unavailable("Enter a Lyssna publishable project key first.")
+        }
+        guard !projectUnavailable else {
+            throw LyricsServiceError.unavailable("Lyssna rejected this project key. Check its configuration.")
+        }
+        guard Date() >= retryAfter, !isApple || Date() >= appleRetryAfter else {
+            throw LyricsServiceError.rateLimited
+        }
+    }
+
+    private func send(
+        _ path: String, query: [URLQueryItem] = [], method: String, body: Data?,
+        installation: String? = nil, accessToken: String? = nil
+    ) async throws -> LyricsHTTP.Reply {
+        let project = projectRevision
+        let isApple = query.contains { $0.name == "source" && $0.value == "apple_music" }
+        try requireProject(isApple: isApple)
+        var headers = ["Lyssna-Key": config.projectKey, "Accept": "application/json"]
+        if let installation { headers["Lyssna-Install"] = installation }
+        if let accessToken { headers["Authorization"] = "Bearer \(accessToken)" }
+        let url = LyricsHTTP.url(host: Self.apiHost, path: path, query: query)
+        let reply = try await http.request(url, method: method, headers: headers, body: body)
+        guard project == projectRevision else { throw LyricsServiceError.staleConfiguration }
+        if reply.status == 429 || (reply.status == 503 && reply.response.value(forHTTPHeaderField: "Retry-After") != nil) {
+            let until = reply.retryDate()
+            if isApple { appleRetryAfter = max(appleRetryAfter, until) }
+            else { retryAfter = max(retryAfter, until) }
+        }
+        if let problem = Self.problem(reply), ["invalid_key", "blocked", "app_suspended"].contains(problem.error ?? "") {
+            projectUnavailable = true
+        }
+        return reply
+    }
+
+    private func loadCredentials() throws -> Credentials {
+        if let credentials { return credentials }
+        let fresh = try store.read().map { try JSONDecoder().decode(Credentials.self, from: $0) } ?? Credentials()
+        credentials = fresh
+        return fresh
+    }
+
+    private func saveCredentials(_ next: Credentials) throws {
+        try store.write(try JSONEncoder().encode(next))
+        credentials = next
+    }
+
+    private func decodeTokens(_ reply: LyricsHTTP.Reply) throws -> Tokens {
+        try requireSuccess(reply, fallback: "Couldn’t connect to Lyssna. Start sign-in again.")
+        let tokens = try reply.decode(Tokens.self)
+        guard Self.validHeaderValue(tokens.accessToken), Self.validHeaderValue(tokens.refreshToken),
+              tokens.accessExpiry > Date(), tokens.refreshExpiry > Date() else {
+            throw LyricsServiceError.unavailable("Lyssna returned an incomplete sign-in.")
+        }
+        return tokens
+    }
+
+    private static func problem(_ reply: LyricsHTTP.Reply) -> Problem? {
+        reply.succeeded ? nil : try? reply.decode(Problem.self)
+    }
+
+    private func requireSuccess(_ reply: LyricsHTTP.Reply, fallback: String) throws {
+        guard !reply.succeeded else { return }
+        if reply.status == 429 { throw LyricsServiceError.rateLimited }
+        let messages = [
+            "invalid_key": "Lyssna rejected this project key. Check its configuration.",
+            "invalid_grant": "This Lyssna sign-in expired. Start again.",
+            "install_required": "Lyssna couldn’t register this copy. Try again later.",
+            "unauthorized": "Connect your Lyssna account to continue.",
+            "insufficient_scope": "Connect your Lyssna account again before submitting lyrics.",
+            "unverified": "Confirm your email on Lyssna before submitting lyrics.",
+            "pending_exists": "This song already has lyrics waiting for review.",
+            "own_open_edit": "You already have an open submission for this song.",
+            "no_changes": "These lyrics match the current version on Lyssna.",
+            "links_conflict": "These track IDs belong to different songs on Lyssna.",
+            "open_limit": "You’ve reached your limit for open submissions on Lyssna.",
+            "invalid_ttml": "Lyssna couldn’t read this TTML.",
+            "apple_original_changed": "The original Apple Music sync on Lyssna has changed.",
+            "invalid_apple_original": "Lyssna couldn’t verify this Apple Music sync.",
+            "isrc_not_linked": "This Apple Music recording isn’t linked to the song on Lyssna."
+        ]
+        let problem = Self.problem(reply)
+        let server = problem?.message?.stripped
+        let message = messages[problem?.error ?? ""] ?? server.flatMap {
+            $0.isEmpty || $0.count > 200 ? nil : $0
+        } ?? fallback
+        throw LyricsServiceError.unavailable(message)
+    }
+
+    private func json<T: Encodable>(_ value: T) throws -> Data { try JSONEncoder().encode(value) }
+
+    private static func authorizationCode(from pasted: String, matching state: String) throws -> String {
+        let input = pasted.stripped
+        guard input.utf8.count <= 4_096 else {
+            throw LyricsServiceError.unavailable("Paste the sign-in result from lyssna.org.")
+        }
+        let queryText = input.hasPrefix("?") ? String(input.dropFirst()) : input
+        let urlText = input.contains("://") ? input : Self.callback + "?" + queryText
+        guard let components = URLComponents(string: urlText), components.scheme == "https",
+              components.host == "lyssna.org", components.path == "/connect/code", components.fragment == nil,
+              components.user == nil, components.password == nil, components.port == nil else {
+            throw LyricsServiceError.unavailable("Paste the sign-in result from lyssna.org.")
+        }
+        let query = components.queryItems ?? []
+        guard query.filter({ $0.name == "state" }).map(\.value) == [state] else {
+            throw LyricsServiceError.unavailable("This result belongs to a different Lyssna sign-in.")
+        }
+        guard !query.contains(where: { $0.name == "error" }) else {
+            throw LyricsServiceError.unavailable("Lyssna sign-in was cancelled.")
+        }
+        let codes = query.filter { $0.name == "code" }
+        guard codes.count == 1, let code = codes[0].value,
+              code.range(of: #"^[A-Za-z0-9_-]{16,256}$"#, options: .regularExpression) != nil else {
+            throw LyricsServiceError.unavailable("Paste the full sign-in result from Lyssna.")
+        }
+        return code
+    }
+
+    private static func validHeaderValue(_ value: String) -> Bool {
+        (1...4096).contains(value.utf8.count) && value.utf8.allSatisfy { (33...126).contains($0) }
+    }
+
+    private static func parseDate(_ string: String) -> Date? {
+        let format = ISO8601DateFormatter()
+        format.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        if let date = format.date(from: string) { return date }
+        format.formatOptions = .withInternetDateTime
+        return format.date(from: string)
+    }
+
+    private static func random() throws -> String {
+        var bytes = [UInt8](repeating: 0, count: 32)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        guard status == errSecSuccess else {
+            throw LyricsServiceError.unavailable("Couldn’t start a secure Lyssna sign-in.")
+        }
+        return base64URL(Data(bytes))
+    }
+
+    private static func base64URL(_ data: Data) -> String {
+        data.base64EncodedString().replacingOccurrences(of: "=", with: "")
+            .replacingOccurrences(of: "+", with: "-").replacingOccurrences(of: "/", with: "_")
+    }
+
+    // The service issues a short-lived SHA-256 challenge per installation.
+    private static func solve(_ proof: InstallationChallenge, before deadline: Date) throws -> String {
+        let prefix = Data((proof.challenge + ":").utf8)
+        let whole = proof.difficulty / 8
+        let remaining = proof.difficulty % 8
+        var counter = 0
+        while true {
+            if counter.isMultiple(of: 1_024) {
+                try Task.checkCancellation()
+                guard Date() < deadline else {
+                    throw LyricsServiceError.unavailable("Lyssna installation challenge expired. Try again later.")
+                }
+            }
+            var input = prefix
+            input.append(contentsOf: String(counter).utf8)
+            let digest = SHA256.hash(data: input)
+            if digest.prefix(whole).allSatisfy({ $0 == 0 }),
+               remaining == 0 || digest.dropFirst(whole).first(where: { _ in true })
+                .map({ $0.leadingZeroBitCount >= remaining }) == true {
+                return String(counter)
+            }
+            counter += 1
+        }
+    }
+
+    private struct Credentials: Codable {
+        var installation: String?
+        var tokens: Tokens?
+    }
+
+    private struct Tokens: Codable, Sendable {
+        var accessToken: String
+        var accessExpiresAt: String
+        var refreshToken: String
+        var refreshExpiresAt: String
+
+        var accessExpiry: Date { LyssnaService.parseDate(accessExpiresAt) ?? .distantPast }
+        var refreshExpiry: Date { LyssnaService.parseDate(refreshExpiresAt) ?? .distantPast }
+
+        enum CodingKeys: String, CodingKey {
+            case accessToken = "access_token", accessExpiresAt = "access_expires_at"
+            case refreshToken = "refresh_token", refreshExpiresAt = "refresh_expires_at"
+        }
+    }
+
+    private struct InstallationChallenge: Decodable, Sendable {
+        var challenge: String
+        var difficulty: Int
+        var expiresAt: String
+
+        enum CodingKeys: String, CodingKey {
+            case challenge, difficulty, expiresAt = "expires_at"
+        }
+    }
+
+    private struct InstallationReply: Decodable { var install: String }
+    private struct Problem: Decodable { var error: String?; var message: String? }
+
+    private struct ProfileReply: Decodable {
+        struct User: Decodable {
+            var username: String
+            var role: String?
+            var reputation: Int?
+            var emailVerified: Bool?
+
+            enum CodingKeys: String, CodingKey {
+                case username, role, reputation, emailVerified = "email_verified"
+            }
+        }
+        struct Tier: Decodable { var name: String? }
+
+        var user: User
+        var tier: Tier?
+    }
+
+    private struct SubmissionBody: Encodable {
+        struct Link: Encodable {
+            var platform: String
+            var externalID: String
+
+            enum CodingKeys: String, CodingKey { case platform, externalID = "external_id" }
+        }
+
+        struct Original: Encodable {
+            var appleID: String
+            var sha256: String
+
+            enum CodingKeys: String, CodingKey { case appleID = "apple_id", sha256 }
+        }
+
+        var ttml: String?
+        var instrumental: Bool?
+        var links: [Link]
+        var title: String
+        var artists: [String]
+        var album: String?
+        var extraISRCs: [String]?
+        var appleOriginal: Original?
+
+        enum CodingKeys: String, CodingKey {
+            case ttml, instrumental, links, title, artists, album
+            case extraISRCs = "extra_isrcs", appleOriginal = "apple_original"
+        }
+    }
+
+    private struct SubmissionReply: Decodable {
+        var status: String
+        var songTitle: String?
+
+        enum CodingKeys: String, CodingKey { case status, songTitle = "song_title" }
+    }
+}
+
+private struct LyssnaCredentialStore {
+    private var query: [String: Any] {
+        [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: "org.lyssna.ios.account",
+            kSecAttrAccount as String: Bundle.main.bundleIdentifier ?? "lyssna"
+        ]
+    }
+
+    func read() throws -> Data? {
+        var match = query
+        match[kSecReturnData as String] = true
+        match[kSecMatchLimit as String] = kSecMatchLimitOne
+        var value: CFTypeRef?
+        let status = SecItemCopyMatching(match as CFDictionary, &value)
+        if status == errSecItemNotFound { return nil }
+        guard status == errSecSuccess, let data = value as? Data else {
+            throw LyricsServiceError.keychain(status)
+        }
+        return data
+    }
+
+    func write(_ value: Data?) throws {
+        guard let value else {
+            let status = SecItemDelete(query as CFDictionary)
+            guard status == errSecSuccess || status == errSecItemNotFound else {
+                throw LyricsServiceError.keychain(status)
+            }
+            return
+        }
+        let changes = [kSecValueData as String: value]
+        let updated = SecItemUpdate(query as CFDictionary, changes as CFDictionary)
+        if updated == errSecSuccess { return }
+        guard updated == errSecItemNotFound else { throw LyricsServiceError.keychain(updated) }
+        var attributes = query
+        attributes[kSecValueData as String] = value
+        attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+        let added = SecItemAdd(attributes as CFDictionary, nil)
+        guard added == errSecSuccess else { throw LyricsServiceError.keychain(added) }
+    }
+}

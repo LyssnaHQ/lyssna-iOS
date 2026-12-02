@@ -1,0 +1,38 @@
+# Lyssna for iOS
+
+Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from Now Playing or **Lyssna** from Spotify’s profile and settings pages.
+
+- Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
+- Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, and animation. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
+- Translate missing lines into the device language where Apple Translation is available. Lyric pulse follows lyric timestamps.
+- Import TTML, XML, and LRC for one load, one session, or persistent use. Bulk load with manual track matching or transfer compatible preferences and saved lyrics with Lyssna for Desktop.
+- Time lines, words, and syllables in TTML Creator. Open local audio for waveform and spectrogram views, review drafts, save for playback, or export TTML.
+- Hide selected Home, Search, and Now Playing surfaces. The track menu offers clean links, track details, queue, and audio routes.
+
+Spotify still handles playback, subscriptions, and account access.
+
+## Build
+
+Requires Xcode with iOS and iOS Simulator SDKs. Run `make` to build the Simulator app and the arm64 device dylib. The deployment target is iOS 17. Native Liquid Glass is available from iOS 26.
+
+```sh
+make simulator
+xcrun simctl install booted Build/LyssnaPreview.app
+xcrun simctl launch booted org.lyssna.preview
+```
+
+Select one booted device or replace `booted` with a device ID if several are running. The preview uses original fixture lyrics and a playback clock. It supports iPhone, iPad, and an extra Cinema window when the Simulator supports multiple windows. The Spotify device IPA needs physical hardware. [Apple’s Simulator and device guide](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices)
+
+Build a local package with Python 3, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
+
+```sh
+make ipa SPOTIFY_IPA="/path/to/Spotify.ipa"
+```
+
+Sign `Build/Lyssna-Spotify-9.2.2.ipa` with your local sideloading setup. Lyssna preserves Spotify’s bundle identifier and version. Install only where you are ready to replace the app with that identifier. On other Spotify builds the adapter stands down.
+
+## Providers
+
+Reorder the sources under **Lyssna settings › Sources**. Spotify lyrics become available when Spotify loads them. LRCLIB accepts song metadata and lrc.red requires an ISRC. Netease is opt-in and uses a third-party proxy. [LRCLIB API](https://lrclib.net/docs)
+
+Enter registered publishable keys under **Account and providers** for Lyssna, Apple Music via Lyssna, and Spicy Lyrics. Native Spicy Lyrics keys need its no-origin option. Lyssna sign-in and Creator submissions also need a registered OAuth client with the `https://lyssna.org/connect/code` callback. Apple motion cover lookup is opt-in and needs the album UPC. [Spicy Lyrics keys](https://developers.spicylyrics.org/docs/keys)

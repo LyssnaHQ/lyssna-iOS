@@ -1,0 +1,321 @@
+import Foundation
+
+struct Song: Codable, Equatable, Identifiable, Sendable {
+    let uri: String
+    var title: String
+    var artist: String
+    var album = ""
+    var duration: TimeInterval = 0
+    var isrc: String?
+    var upc: String?
+    var artwork: URL?
+    var canvas: URL?
+    var motionCover: URL?
+
+    var id: String { uri }
+
+    var spotifyID: String? {
+        guard uri.hasPrefix("spotify:track:") else { return nil }
+        let value = String(uri.dropFirst("spotify:track:".count))
+        return value.isSpotifyTrackID ? value : nil
+    }
+
+    var link: URL? {
+        spotifyID.flatMap { URL(string: "https://open.spotify.com/track/\($0)") }
+    }
+
+    var recordingCode: String? {
+        guard let value = isrc?.uppercased(), value.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
+            return nil
+        }
+        return value
+    }
+
+    var displayName: String { artist.isEmpty ? title : "\(title) · \(artist)" }
+}
+
+extension String {
+    var stripped: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var isSpotifyTrackID: Bool {
+        utf8.count == 22 && utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+    }
+
+    var spotifyTrackURI: String? {
+        let value = stripped
+        let prefix = "spotify:track:"
+        let candidate: String
+        if value.hasPrefix(prefix) {
+            candidate = String(value.dropFirst(prefix.count))
+        } else if let url = URL(string: value), url.host?.lowercased() == "open.spotify.com",
+                  let index = url.pathComponents.firstIndex(of: "track"),
+                  url.pathComponents.indices.contains(index + 1) {
+            candidate = url.pathComponents[index + 1]
+        } else {
+            candidate = value
+        }
+        return candidate.isSpotifyTrackID ? prefix + candidate : nil
+    }
+}
+
+enum LyricTiming: String, Codable, Sendable {
+    case text, line, word
+
+    var title: String {
+        switch self {
+        case .text: return "Plain text"
+        case .line: return "Line sync"
+        case .word: return "Word sync"
+        }
+    }
+}
+
+enum Singer: String, CaseIterable, Codable, Identifiable, Sendable {
+    case lead, duet, third
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .lead: return "Lead"
+        case .duet: return "Duet"
+        case .third: return "Third voice"
+        }
+    }
+}
+
+struct LyricWord: Codable, Equatable, Sendable {
+    var text: String
+    var start: TimeInterval
+    var end: TimeInterval
+    var singer: Singer?
+}
+
+struct LyricLine: Codable, Equatable, Identifiable, Sendable {
+    var id = UUID()
+    var text: String
+    var start: TimeInterval = 0
+    var end: TimeInterval = 0
+    var words = [LyricWord]()
+    var translation = ""
+    var romanization = ""
+    var romanizedWords: [LyricWord]?
+    var singer: Singer = .lead
+    var backing = false
+    var section: String?
+
+    func contains(_ time: TimeInterval) -> Bool { start <= time && time < end }
+}
+
+struct LyricDocument: Codable, Equatable, Sendable {
+    var lines = [LyricLine]()
+    var timing: LyricTiming = .text
+    var source: LyricSource = .local
+    var instrumental = false
+    var credit: String?
+    var creditLinks: [LyricCreditLink]?
+    var contributors = [String]()
+    var writers = [String]()
+    var offset: TimeInterval = 0
+    var spotifyURI: String?
+    var isrc: String?
+    var title: String?
+    var artist: String?
+    var estimated = false
+    var appleOriginal: AppleOriginal?
+
+    var usable: Bool { instrumental || !lines.isEmpty }
+
+    func prepared(for duration: TimeInterval) -> Self {
+        var copy = self
+        copy.lines = lines.filter { !$0.text.stripped.isEmpty }.prefix(2_000).map { line in
+            var line = line
+            line.start = line.start.isFinite ? max(0, line.start) : 0
+            line.end = line.end.isFinite ? max(0, line.end) : 0
+            return line
+        }
+        guard timing != .text else { return copy }
+        copy.lines = copy.lines.enumerated().sorted {
+            $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
+        }.map(\.element)
+        for index in copy.lines.indices where copy.lines[index].end <= copy.lines[index].start {
+            let start = copy.lines[index].start
+            let next = copy.lines[(index + 1)...].first { $0.start > start }?.start
+            let fallback = duration > start ? min(duration, start + 8) : start + 4
+            copy.lines[index].end = next ?? fallback
+        }
+        return copy
+    }
+
+    func estimatingWords(duration: TimeInterval) -> Self {
+        guard timing != .word, !lines.isEmpty, timing != .text || duration > 0 else { return self }
+        var copy = prepared(for: duration)
+        let stride = duration / Double(copy.lines.count)
+        for index in copy.lines.indices {
+            if timing == .text {
+                copy.lines[index].start = stride * Double(index)
+                copy.lines[index].end = stride * Double(index + 1)
+            }
+            let line = copy.lines[index]
+            let words = line.text.split(whereSeparator: \.isWhitespace)
+            guard !words.isEmpty else { continue }
+            let step = (line.end - line.start) / Double(words.count)
+            copy.lines[index].words = words.enumerated().map { index, word in
+                LyricWord(text: (index == 0 ? "" : " ") + word, start: line.start + step * Double(index),
+                          end: line.start + step * Double(index + 1))
+            }
+        }
+        copy.timing = .word
+        copy.estimated = true
+        return copy
+    }
+}
+
+enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
+    case local, lyssna, apple, spicy, spotify, lrcred, lrclib, netease
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .local: return "Imported lyrics"
+        case .lyssna: return "Lyssna Lyrics"
+        case .apple: return "Apple Music via Lyssna"
+        case .spicy: return "Spicy Lyrics"
+        case .spotify: return "Spotify"
+        case .lrcred: return "lrc.red"
+        case .lrclib: return "LRCLIB"
+        case .netease: return "Netease"
+        }
+    }
+
+    var detail: String {
+        switch self {
+        case .local: return "Files on this device"
+        case .lyssna: return "Approved community syncs · sends Spotify ID or ISRC"
+        case .apple: return "Apple Music syncs · sends ISRC or song metadata"
+        case .spicy: return "Community syncs · sends Spotify ID"
+        case .spotify: return "Lyrics Spotify loads in this session"
+        case .lrcred: return "Word sync · sends ISRC"
+        case .lrclib: return "Line sync · sends title, artist, album and duration"
+        case .netease: return "Third-party proxy · sends title and artist"
+        }
+    }
+}
+
+enum StageMode: String, CaseIterable, Codable, Identifiable {
+    case stage, cinema, sidebar, floating
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .stage: return "Fullscreen"
+        case .cinema: return "Cinema"
+        case .sidebar: return "Now Playing sidebar"
+        case .floating: return "Floating lyrics"
+        }
+    }
+
+    var icon: String {
+        switch self {
+        case .stage: return "arrow.up.left.and.arrow.down.right"
+        case .cinema: return "rectangle.inset.filled"
+        case .sidebar: return "sidebar.right"
+        case .floating: return "pip"
+        }
+    }
+}
+
+enum StageBackground: String, CaseIterable, Codable, Identifiable {
+    case animated = "Animated artwork"
+    case staticArt = "Soft artwork"
+    case cover = "Cover artwork"
+    case color = "Color wash"
+    case canvas = "Spotify Canvas"
+    case motionCover = "Motion cover"
+    case none = "Black"
+
+    var id: Self { self }
+}
+
+enum StageFont: String, CaseIterable, Codable, Identifiable {
+    case system = "System"
+    case rounded = "Rounded"
+    case serif = "Serif"
+    case mono = "Monospaced"
+
+    var id: Self { self }
+}
+
+enum LyricAlignment: String, CaseIterable, Codable, Identifiable {
+    case natural = "By singer"
+    case leading = "Leading"
+    case trailing = "Trailing"
+
+    var id: Self { self }
+}
+
+enum LyricWordCase: String, CaseIterable, Codable, Identifiable {
+    case original = "Original"
+    case lower = "lowercase"
+    case upper = "UPPERCASE"
+
+    var id: Self { self }
+
+    func apply(_ text: String) -> String {
+        switch self {
+        case .original: return text
+        case .lower: return text.lowercased()
+        case .upper: return text.uppercased()
+        }
+    }
+}
+
+enum LyricEffect: String, CaseIterable, Codable, Identifiable {
+    case highlighter = "Highlighter"
+    case gravity = "Space Gravity"
+    case pulse = "Lyric pulse"
+    case translations = "Translations"
+    case romanization = "Romanization"
+
+    var id: Self { self }
+
+    var icon: String {
+        switch self {
+        case .highlighter: return "highlighter"
+        case .gravity: return "sparkles"
+        case .pulse: return "waveform.path"
+        case .translations: return "character.bubble"
+        case .romanization: return "textformat.abc"
+        }
+    }
+}
+
+struct MotionPreset: Codable, Equatable {
+    var lift = 0.55
+    var response = 0.44
+    var damping = 0.78
+}
+
+enum DeclutterItem: String, CaseIterable, Codable, Identifiable {
+    case homePromos, homePreviews, homePills, playerExtras, playerAssistant, canvas, searchPreviews
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .homePromos: return "Home promos"
+        case .homePreviews: return "Home previews"
+        case .homePills: return "Home filter pills"
+        case .playerExtras: return "Now Playing recommendations"
+        case .playerAssistant: return "Now Playing assistant"
+        case .canvas: return "Now Playing Canvas"
+        case .searchPreviews: return "Search previews"
+        }
+    }
+}
+
+func clockText(_ value: TimeInterval) -> String {
+    guard value.isFinite else { return "0:00" }
+    let seconds = Int(min(max(value, 0), 360_000))
+    return String(format: "%d:%02d", seconds / 60, seconds % 60)
+}

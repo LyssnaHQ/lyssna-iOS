@@ -1,0 +1,301 @@
+import Foundation
+import SwiftUI
+import UIKit
+
+@MainActor
+@objc(LyssnaSpotifyBridge)
+final class LyssnaSpotifyBridge: NSObject {
+    private static let session = LyssnaSession()
+    private static let modals = NSMapTable<UIWindow, UIViewController>.weakToWeakObjects()
+    private static let queueButton: AnyClass? = NSClassFromString("_TtCOOOE27Queue_QueueButtonElementKitO19LegacyUI_ECMCoreKit10Components21QueueButtonNowPlaying2UI7Private7Control")
+    private static let connectButton: AnyClass? = NSClassFromString("_TtC23Connect_EntryPointsImpl17ConnectButtonView")
+    private static let connectHolder: AnyClass? = NSClassFromString("_TtC23Connect_EntryPointsImpl37ConnectButtonOutputSwitcherViewHolder")
+
+    @objc(bindSeek:command:)
+    static func bindSeek(_ seek: @escaping (Double) -> Bool, command: @escaping (String) -> Bool) {
+        session.playback.seekAction = seek
+        session.playback.commandAction = { command($0.rawValue) }
+    }
+
+    @objc(receiveTrack:position:rate:queue:)
+    static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]]) {
+        session.playback.receive(track.flatMap(song), time: position, rate: rate, queue: queue.compactMap(song))
+    }
+
+    @objc(openSettings:from:)
+    static func openSettings(_ settings: Bool, from source: UIViewController) {
+        guard let window = source.viewIfLoaded?.window else { return }
+        present(settings: settings, in: window, origin: source)
+    }
+
+    private static func present(settings: Bool, in window: UIWindow, origin: UIViewController? = nil,
+                                modeOverride: StageMode? = nil) {
+        guard window.windowScene?.activationState == .foregroundActive,
+              modals.object(forKey: window)?.presentingViewController == nil,
+              let presenter = visiblePresenter(in: window),
+              !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+
+        let relay = DismissRelay()
+        let float: () -> Void = { [weak window] in
+            relay.dismiss {
+                guard let window else { return }
+                LyssnaFloatingOverlay.show(in: window, session: session) { [weak window] in
+                    if let window { present(settings: false, in: window, modeOverride: .stage) }
+                }
+            }
+        }
+        let hostActions = settings ? [:] : nativeActions(in: window, origin: origin, presenter: presenter, relay: relay)
+        let root = LyssnaRoot(session: session, initialScreen: settings ? .settings : .lyrics,
+                              onClose: { relay.dismiss() }, onFloat: float, modeOverride: modeOverride,
+                              hostActions: hostActions)
+        let controller = UIHostingController(rootView: root)
+        relay.controller = controller
+        controller.view.backgroundColor = .black
+        controller.overrideUserInterfaceStyle = .dark
+        if settings {
+            controller.modalPresentationStyle = window.traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
+            controller.preferredContentSize = CGSize(width: 640, height: 740)
+            controller.sheetPresentationController?.prefersGrabberVisible = true
+        } else {
+            controller.modalPresentationStyle = .fullScreen
+        }
+        modals.setObject(controller, forKey: window)
+        presenter.present(controller, animated: true)
+    }
+
+    @objc(receiveLyrics:forURI:)
+    static func receiveLyrics(_ data: Data, forURI uri: String) {
+        if let normalized = SpotifyLyricsPacket.json(from: data) {
+            session.acceptNativeLyrics(normalized, for: uri)
+        }
+    }
+
+    private static func song(_ track: [String: Any]) -> Song? {
+        guard let uri = track["uri"] as? String,
+              uri.spotifyTrackURI != nil || uri.hasPrefix("spotify:local:") else { return nil }
+
+        var song = Song(uri: uri, title: track["title"] as? String ?? "Unknown track", artist: track["artist"] as? String ?? "")
+        song.album = track["album"] as? String ?? ""
+        song.duration = track["duration"] as? Double ?? 0
+        song.isrc = track["isrc"] as? String
+        song.upc = track["upc"] as? String
+        if let artwork = track["artwork"] as? String {
+            if artwork.hasPrefix("spotify:image:") {
+                let id = artwork.dropFirst("spotify:image:".count)
+                if id.utf8.count == 40, id.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) {
+                    song.artwork = URL(string: "https://i.scdn.co/image/\(id)")
+                }
+            } else {
+                song.artwork = webURL(artwork)
+            }
+        }
+        song.canvas = webURL(track["canvas"])
+        return song
+    }
+
+    private static func webURL(_ value: Any?) -> URL? {
+        guard let text = value as? String, let url = URL(string: text), url.scheme == "https", url.host != nil else {
+            return nil
+        }
+        return url
+    }
+
+    private static func visiblePresenter(in window: UIWindow) -> UIViewController? {
+        var current = window.rootViewController
+        while let controller = current {
+            if let presented = controller.presentedViewController, !presented.isBeingDismissed {
+                current = presented
+            } else if let navigation = controller as? UINavigationController, let visible = navigation.visibleViewController {
+                current = visible
+            } else if let tabs = controller as? UITabBarController, let selected = tabs.selectedViewController {
+                current = selected
+            } else if let split = controller as? UISplitViewController,
+                      let detail = split.viewControllers.last, detail.viewIfLoaded?.window === window {
+                current = detail
+            } else {
+                return controller
+            }
+        }
+        return nil
+    }
+
+    private static func nativeActions(in window: UIWindow, origin: UIViewController?, presenter: UIViewController,
+                                      relay: DismissRelay) -> [HostAction: () -> Void] {
+        var actions = [HostAction: () -> Void]()
+        let roots = [origin?.viewIfLoaded, presenter.viewIfLoaded].compactMap { $0 }
+        var pending = roots.map { ($0, false) }
+        var seen = Set<ObjectIdentifier>()
+        var index = 0
+        var holderControl: (UIControl, UIControl.Event)?
+        var ambiguousHolder = false
+
+        func action(for control: UIControl, event: UIControl.Event) -> () -> Void {
+            { [weak window, weak control, weak relay] in
+                relay?.dismiss {
+                    guard let window, let control, window.isKeyWindow,
+                          window.windowScene?.activationState == .foregroundActive,
+                          activationEvent(for: control, in: window) == event else { return }
+                    control.sendActions(for: event)
+                }
+            }
+        }
+
+        while index < pending.count && index < 1_500 && actions.count < 2 {
+            let (view, insideConnect) = pending[index]
+            index += 1
+            guard seen.insert(ObjectIdentifier(view)).inserted,
+                  view.window === window, !view.isHidden, view.alpha > 0.01, view.isUserInteractionEnabled else { continue }
+            let identifier = view.accessibilityIdentifier
+            let connectSwitcher = identifier == "Components.ConnectButtonOutputSwitcher"
+            let devicePicker = insideConnect || (connectSwitcher && connectHolder.map { view.isKind(of: $0) } == true)
+            if identifier == "Components.ConnectButtonOutputSwitcher.Lossless" { continue }
+            if let control = view as? UIControl, let event = activationEvent(for: control, in: window) {
+                if actions[.queue] == nil && (queueButton.map({ control.isKind(of: $0) }) == true || identifier == "QueueButtonNowPlaying") {
+                    actions[.queue] = action(for: control, event: event)
+                } else if actions[.devices] == nil && (connectButton.map({ control.isKind(of: $0) }) == true || connectSwitcher) {
+                    actions[.devices] = action(for: control, event: event)
+                } else if devicePicker {
+                    if holderControl != nil { ambiguousHolder = true }
+                    holderControl = (control, event)
+                }
+            }
+            pending.append(contentsOf: view.subviews.map { ($0, devicePicker) })
+        }
+        if actions[.devices] == nil, !ambiguousHolder, let (control, event) = holderControl {
+            actions[.devices] = action(for: control, event: event)
+        }
+        return actions
+    }
+
+    private static func activationEvent(for control: UIControl, in window: UIWindow) -> UIControl.Event? {
+        guard control.isEnabled, control.window === window,
+              window.bounds.intersects(control.convert(control.bounds, to: window)) else { return nil }
+        var ancestor: UIView? = control
+        while let view = ancestor, view !== window {
+            guard !view.isHidden, view.alpha > 0.01, view.isUserInteractionEnabled else { return nil }
+            ancestor = view.superview
+        }
+        if control.allControlEvents.contains(.primaryActionTriggered) { return .primaryActionTriggered }
+        if control.allControlEvents.contains(.touchUpInside) { return .touchUpInside }
+        return nil
+    }
+
+    @MainActor
+    private final class DismissRelay {
+        weak var controller: UIViewController?
+
+        func dismiss(then completion: (() -> Void)? = nil) {
+            guard let controller, let presenter = controller.presentingViewController,
+                  presenter.presentedViewController === controller, !controller.isBeingDismissed else { return }
+            presenter.dismiss(animated: true, completion: completion)
+        }
+    }
+}
+
+// Spotify can deliver the same color-lyrics response as JSON or its native
+// protobuf. Normalize the latter to the session's representation.
+private enum SpotifyLyricsPacket {
+    static func json(from data: Data) -> Data? {
+        if data.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 { return data }
+
+        var response = Cursor(data, data.startIndex..<data.endIndex)
+        while !response.finished {
+            guard let field = response.take() else { return nil }
+            if field.tag == 1, case let .bytes(range) = field.value {
+                return lyrics(data, range: range)
+            }
+        }
+        return nil
+    }
+
+    private static func lyrics(_ data: Data, range: Range<Int>) -> Data? {
+        var payload = Cursor(data, range)
+        var synced = false
+        var lines = [[String: String]]()
+        while !payload.finished {
+            guard let field = payload.take() else { return nil }
+            if field.tag == 1, case let .number(value) = field.value {
+                synced = synced || value > 0
+            } else if field.tag == 2, case let .bytes(range) = field.value,
+                      lines.count < 2_000, let row = line(data, range: range) {
+                synced = synced || row["startTimeMs"] != "0"
+                lines.append(row)
+            }
+        }
+        guard !lines.isEmpty else { return nil }
+        return try? JSONSerialization.data(withJSONObject: [
+            "lyrics": ["syncType": synced ? "LINE_SYNCED" : "UNSYNCED", "lines": lines, "providerDisplayName": "Spotify"]
+        ])
+    }
+
+    private static func line(_ data: Data, range: Range<Int>) -> [String: String]? {
+        var packet = Cursor(data, range)
+        var start: UInt64 = 0
+        var words: String?
+        while !packet.finished {
+            guard let field = packet.take() else { return nil }
+            if field.tag == 1, case let .number(value) = field.value {
+                guard value <= UInt64(Int32.max) else { return nil }
+                start = value
+            } else if field.tag == 2, case let .bytes(text) = field.value {
+                words = String(data: data[text], encoding: .utf8)
+            }
+        }
+        guard let words, !words.stripped.isEmpty else { return nil }
+        return ["startTimeMs": String(start), "words": words]
+    }
+
+    private struct Cursor {
+        let data: Data
+        let end: Int
+        var position: Int
+
+        init(_ data: Data, _ range: Range<Int>) {
+            self.data = data
+            position = range.lowerBound
+            end = range.upperBound
+        }
+
+        var finished: Bool { position == end }
+
+        enum Value {
+            case number(UInt64)
+            case bytes(Range<Int>)
+            case skipped
+        }
+
+        mutating func take() -> (tag: UInt64, value: Value)? {
+            guard let key = unsigned(), key >> 3 != 0 else { return nil }
+            let tag = key >> 3
+            switch key & 7 {
+            case 0:
+                return unsigned().map { (tag, .number($0)) }
+            case 1, 5:
+                let length = key & 7 == 1 ? 8 : 4
+                guard length <= end - position else { return nil }
+                position += length
+                return (tag, .skipped)
+            case 2:
+                guard let count = unsigned(), count <= UInt64(end - position) else { return nil }
+                let range = position..<(position + Int(count))
+                position = range.upperBound
+                return (tag, .bytes(range))
+            default:
+                return nil
+            }
+        }
+
+        private mutating func unsigned() -> UInt64? {
+            var result: UInt64 = 0
+            for shift in stride(from: 0, to: 64, by: 7) {
+                guard position < end else { return nil }
+                let byte = data[position]
+                position += 1
+                guard shift != 63 || byte <= 1 else { return nil }
+                result |= UInt64(byte & 0x7f) << shift
+                if byte & 0x80 == 0 { return result }
+            }
+            return nil
+        }
+    }
+}

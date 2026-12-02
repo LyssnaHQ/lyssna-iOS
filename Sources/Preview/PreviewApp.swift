@@ -1,0 +1,93 @@
+import SwiftUI
+
+@main struct PreviewApp: App {
+    @State private var demo = PreviewPlayback()
+
+    var body: some Scene {
+        WindowGroup {
+            LyssnaRoot(session: demo.session)
+                .onAppear { demo.start() }
+        }
+        WindowGroup(id: "lyssna-cinema") {
+            LyssnaRoot(session: demo.session, modeOverride: .cinema)
+                .onAppear { demo.start() }
+        }
+    }
+}
+
+@MainActor private final class PreviewPlayback {
+    let session = LyssnaSession(preview: true)
+
+    private let songs = [
+        Song(uri: "preview:afterlight", title: "Afterlight", artist: "June Current", album: "Low Orbit", duration: 61),
+        Song(uri: "preview:shore", title: "A Second Shore", artist: "June Current", album: "Low Orbit", duration: 49),
+        Song(uri: "preview:interlude", title: "Transit · Interlude", artist: "June Current", album: "Low Orbit", duration: 24)
+    ]
+    private var index = 0
+    private var started = false
+
+    func start() {
+        guard !started else { return }
+        started = true
+        let afterlight = [
+            line("When the blue goes quiet", 0, 4.9, translation: "Quand le bleu se tait"),
+            line("We trace the coast in silver", 5.2, 10.6, translation: "On dessine la côte en argent"),
+            line("In silver", 8.0, 11.2, singer: .duet, backing: true),
+            line("Window down, the air comes in", 11.7, 17.4),
+            line("I wrote your name on moving water", 18, 23, singer: .duet),
+            line("And let it find the sea", 23.8, 29.4, singer: .duet),
+            line("Afterlight, afterlight", 34, 39.5, section: "Chorus"),
+            line("Even the dark remembers", 40.3, 45.9),
+            line("灯りはまだここに", 46, 52.5, singer: .third, translation: "The light is still here",
+                 romanization: "Akari wa mada koko ni"),
+            line("All the way back home", 53.4, 60)
+        ]
+        let shore = [
+            LyricLine(text: "The shore grows farther as I walk", start: 0, end: 6),
+            LyricLine(text: "The tide unthreads the footprints", start: 7, end: 13),
+            LyricLine(text: "I turn and see a hundred windows", start: 14, end: 20.5, singer: .duet),
+            LyricLine(text: "Where the sea used to be", start: 21, end: 26.9),
+            LyricLine(text: "There is room to start again", start: 31, end: 38),
+            LyricLine(text: "On a second shore", start: 40, end: 48)
+        ]
+        session.acceptPreviewLyrics(LyricDocument(lines: afterlight, timing: .word, contributors: ["June Current"],
+                                                  writers: ["June Current"]), for: songs[0])
+        session.acceptPreviewLyrics(LyricDocument(lines: shore, timing: .line, contributors: ["June Current"]), for: songs[1])
+        session.acceptPreviewLyrics(LyricDocument(instrumental: true), for: songs[2])
+
+        let playback = session.playback
+        playback.commandAction = { [weak self] command in
+            guard let self else { return false }
+            switch command {
+            case .toggle:
+                let time = self.session.playback.elapsed
+                self.select(self.index, time: time >= self.songs[self.index].duration ? 0 : time,
+                            rate: self.session.playback.playing ? 0 : 1)
+            case .previous:
+                self.select((self.index + self.songs.count - 1) % self.songs.count, time: 0, rate: 1)
+            case .next:
+                self.select((self.index + 1) % self.songs.count, time: 0, rate: 1)
+            }
+            return true
+        }
+        playback.seekAction = { _ in true }
+        select(0, time: 8.2, rate: 0)
+    }
+
+    private func select(_ index: Int, time: Double, rate: Double) {
+        self.index = index
+        session.playback.receive(songs[index], time: time, rate: rate, queue: Array(songs.dropFirst(index + 1)))
+    }
+
+    private func line(_ text: String, _ start: Double, _ end: Double, singer: Singer = .lead,
+                      backing: Bool = false, section: String? = nil, translation: String = "", romanization: String = "") -> LyricLine {
+        let tokens = text.split(separator: " ")
+        let span = (end - start) / Double(max(tokens.count, 1))
+        let words = tokens.enumerated().map { index, token in
+            LyricWord(text: (index == 0 ? "" : " ") + token, start: start + Double(index) * span,
+                      end: start + Double(index + 1) * span)
+        }
+        return LyricLine(text: text, start: start, end: end, words: words, translation: translation,
+                         romanization: romanization, singer: singer, backing: backing, section: section)
+    }
+}

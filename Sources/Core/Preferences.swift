@@ -1,0 +1,323 @@
+import Combine
+import Foundation
+
+enum LyricReviewerMode: String, CaseIterable, Codable, Identifiable {
+    case off, temporary, always
+
+    var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .temporary: return "Temporary imports"
+        case .always: return "Always"
+        }
+    }
+}
+
+struct LyssnaSettings: Codable, Equatable {
+    var mode: StageMode = .stage
+    var background: StageBackground = .animated
+    var backgroundBrightness = 1.0
+    var backgroundBlur = 0.0
+    var font: StageFont = .rounded
+    var interfaceFont: StageFont = .system
+    var fontSize = 1.0
+    var glass = true
+    var follow = true
+    var followLead = 0.2
+    var lyricAlignment: LyricAlignment = .natural
+    var flipDuet = false
+    var wideDuet = true
+    var wordCase: LyricWordCase = .original
+    var artworkOnRight = false
+    var showArtwork = true
+    var showUpcoming = true
+    var compactLyrics = false
+    var pinnedCredits = true
+    var offset: TimeInterval = 0
+    var songOffsets = [String: TimeInterval]()
+    var effects: Set<LyricEffect> = [.translations, .romanization]
+    var pinnedEffects: Set<LyricEffect> = [.highlighter, .gravity]
+    var sourceOrder = LyricSource.allCases
+    var disabledSources: Set<LyricSource> = [.netease]
+    var preferredSources = [String: LyricSource]()
+    var estimateWords = false
+    var motion = MotionPreset()
+    var motionPresets = [String: MotionPreset]()
+    var declutter: Set<DeclutterItem> = [.homePromos, .homePreviews, .playerExtras, .playerAssistant, .searchPreviews]
+    var cleanLinks = true
+    var reviewer: LyricReviewerMode = .off
+
+    var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
+
+    init() {}
+
+    init(from decoder: any Decoder) throws {
+        self.init()
+        let container = try decoder.container(keyedBy: CodingKeys.self)
+        func value<T: Decodable>(_ key: CodingKeys, _ fallback: T) -> T {
+            (try? container.decode(T.self, forKey: key)) ?? fallback
+        }
+        mode = value(.mode, mode)
+        background = value(.background, background)
+        backgroundBrightness = value(.backgroundBrightness, backgroundBrightness)
+        backgroundBlur = value(.backgroundBlur, backgroundBlur)
+        font = value(.font, font)
+        interfaceFont = value(.interfaceFont, interfaceFont)
+        fontSize = value(.fontSize, fontSize)
+        glass = value(.glass, glass)
+        follow = value(.follow, follow)
+        followLead = value(.followLead, followLead)
+        lyricAlignment = value(.lyricAlignment, lyricAlignment)
+        flipDuet = value(.flipDuet, flipDuet)
+        wideDuet = value(.wideDuet, wideDuet)
+        wordCase = value(.wordCase, wordCase)
+        artworkOnRight = value(.artworkOnRight, artworkOnRight)
+        showArtwork = value(.showArtwork, showArtwork)
+        showUpcoming = value(.showUpcoming, showUpcoming)
+        compactLyrics = value(.compactLyrics, compactLyrics)
+        pinnedCredits = value(.pinnedCredits, pinnedCredits)
+        offset = value(.offset, offset)
+        songOffsets = value(.songOffsets, songOffsets)
+        effects = value(.effects, effects)
+        pinnedEffects = value(.pinnedEffects, pinnedEffects)
+        sourceOrder = value(.sourceOrder, sourceOrder)
+        disabledSources = value(.disabledSources, disabledSources)
+        preferredSources = value(.preferredSources, preferredSources)
+        estimateWords = value(.estimateWords, estimateWords)
+        motion = value(.motion, motion)
+        motionPresets = value(.motionPresets, motionPresets)
+        declutter = value(.declutter, declutter)
+        cleanLinks = value(.cleanLinks, cleanLinks)
+        reviewer = value(.reviewer, reviewer)
+        normalize()
+    }
+
+    mutating func normalize() {
+        var seen = Set<LyricSource>()
+        sourceOrder = (sourceOrder + LyricSource.allCases).filter { seen.insert($0).inserted }
+        fontSize = bounded(fontSize, within: 0.5...2, fallback: 1)
+        backgroundBrightness = bounded(backgroundBrightness, within: 0.2...1.5, fallback: 1)
+        backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)
+        followLead = bounded(followLead, within: 0...1, fallback: 0.2)
+        offset = bounded(offset, within: -10...10, fallback: 0)
+        songOffsets = songOffsets.filter { key, value in
+            !key.isEmpty && key.utf8.count <= 512 && value.isFinite && abs(value) <= 10
+        }
+        motion = bounded(motion)
+        motionPresets = motionPresets.filter { !$0.key.stripped.isEmpty && $0.key.count <= 80 }
+        motionPresets = motionPresets.mapValues(bounded)
+    }
+
+    private func bounded(_ preset: MotionPreset) -> MotionPreset {
+        let defaults = MotionPreset()
+        return MotionPreset(lift: bounded(preset.lift, within: 0...1, fallback: defaults.lift),
+                            response: bounded(preset.response, within: 0...1, fallback: defaults.response),
+                            damping: bounded(preset.damping, within: 0...1, fallback: defaults.damping))
+    }
+
+    private func bounded(_ value: Double, within range: ClosedRange<Double>, fallback: Double) -> Double {
+        value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
+    }
+}
+
+@MainActor
+final class LyssnaPreferences: ObservableObject {
+    static let shared = LyssnaPreferences()
+    private static let key = "Lyssna.preferences.v1"
+    private let defaults: UserDefaults
+
+    @Published var values: LyssnaSettings {
+        didSet { persist(values) }
+    }
+
+    init(defaults: UserDefaults = .standard) {
+        self.defaults = defaults
+        if let data = defaults.data(forKey: Self.key), let settings = try? JSONDecoder().decode(LyssnaSettings.self, from: data) {
+            values = settings
+        } else {
+            values = LyssnaSettings()
+        }
+        mirror(values)
+    }
+
+    private func persist(_ settings: LyssnaSettings) {
+        var settings = settings
+        settings.normalize()
+        if let data = try? JSONEncoder().encode(settings) {
+            defaults.set(data, forKey: Self.key)
+        }
+        mirror(settings)
+    }
+
+    private func mirror(_ settings: LyssnaSettings) {
+        defaults.set(settings.declutter.map(\.rawValue).sorted(), forKey: "Lyssna.declutter")
+        defaults.set(settings.cleanLinks, forKey: "Lyssna.cleanLinks")
+    }
+}
+
+enum DesktopPreferences {
+    private static let maximumBlur = 48.0
+    private static let backgrounds: [String: StageBackground] = [
+        "animated": .animated, "static": .staticArt, "cover": .cover, "artist": .cover, "color": .color, "none": .none
+    ]
+    private static let pluginBackgrounds = [
+        "off": "animated", "artistHeader": "artist", "coverArt": "cover",
+        "color": "color", "none": "none", "legacy": "static", "default": "animated", "auto": "artist"
+    ]
+    private static let effectKeys: [LyricEffect: String] = [
+        .highlighter: "lyrics_highlighter", .gravity: "space_gravity", .translations: "lyrics_translations", .romanization: "romanized"
+    ]
+    private static let desktopFonts: [StageFont: String] = [
+        .system: "", .rounded: "Arial Rounded MT Bold", .serif: "Times New Roman", .mono: "Courier New"
+    ]
+    private static let wordCases: [String: LyricWordCase] = [
+        "off": .original, "lower": .lower, "upper": .upper,
+        "Off": .original, "all lowercase": .lower, "ALL UPPERCASE": .upper
+    ]
+
+    static func export(_ settings: LyssnaSettings) -> [String: Any] {
+        let background: String
+        switch settings.background {
+        case .animated, .canvas, .motionCover: background = "animated"
+        case .staticArt: background = "static"
+        case .cover: background = "cover"
+        case .color: background = "color"
+        case .none: background = "none"
+        }
+        let wordCase: String
+        switch settings.wordCase {
+        case .original: wordCase = "off"
+        case .lower: wordCase = "lower"
+        case .upper: wordCase = "upper"
+        }
+        // iOS stores lyric delays. Desktop offsets advance its lyric clock.
+        var result: [String: Any] = [
+            "liquid_glass": settings.glass,
+            "lyrics_follow_button": settings.follow,
+            "lyric_size": settings.fontSize * 36,
+            "lyric_font": desktopFonts[settings.font] ?? "",
+            "ui_font": desktopFonts[settings.interfaceFont] ?? "",
+            "lyrics_font_enabled": settings.font != .system,
+            "lyric_offset_ms": -settings.offset * 1_000,
+            "lyric_song_offsets": settings.songOffsets.mapValues { -$0 * 1_000 },
+            "lyrics_pinned_footer": settings.pinnedCredits ? "full" : "off",
+            "lyrics_background": background,
+            "lyrics_background_brightness": settings.backgroundBrightness * 100,
+            "lyrics_background_blur": settings.backgroundBlur * maximumBlur,
+            "lyrics_right_align": settings.lyricAlignment == .trailing,
+            "lyrics_flip_duet": settings.flipDuet,
+            "lyrics_wide_duet": settings.wideDuet,
+            "lyrics_artwork_right": settings.artworkOnRight,
+            "lyrics_up_next": settings.showUpcoming,
+            "lyrics_word_filter": wordCase,
+            "lyrics_early_scroll": settings.followLead > 0,
+            "lyrics_early_scroll_ms": settings.followLead * 1_000,
+            "lyrics_compact": settings.compactLyrics,
+            "lyrics_hide_artwork": !settings.showArtwork,
+            "canvas_lyrics": settings.background == .canvas,
+            "animated_covers": settings.background == .motionCover,
+            "ttml_reviewer": settings.reviewer.rawValue,
+            "experimental_word_sync": settings.estimateWords,
+            "lyrics_source_order": settings.sourceOrder.map(\.rawValue),
+            "lyrics_sources_disabled": settings.disabledSources.map(\.rawValue).sorted(),
+            "pinned_lyric_effects": settings.pinnedEffects.compactMap { effectKeys[$0] }.sorted()
+        ]
+        for (effect, key) in effectKeys { result[key] = settings.effects.contains(effect) }
+        return result
+    }
+
+    static func update(_ base: LyssnaSettings, standalone: [String: Any], plugin: [String: Any]?) -> LyssnaSettings {
+        var settings = base
+        var values = standalone
+        if let plugin {
+            let pluginSettings = plugin["settings"] as? [String: Any] ?? [:]
+            let state = plugin["uiState"] as? [String: Any] ?? [:]
+            for (key, desktop) in [
+                ("liquidGlassDialogs", "liquid_glass"), ("showScrollToActiveButton", "lyrics_follow_button"),
+                ("playbackOffset", "lyric_offset_ms"), ("spaceGravityMode", "space_gravity"),
+                ("enableExperimentalWordSync", "experimental_word_sync"), ("lyricsSourceOrder", "lyrics_source_order"),
+                ("disabledLyricsSources", "lyrics_sources_disabled"), ("pinnedFooterMode", "lyrics_pinned_footer"),
+                ("staticBackgroundBlur", "lyrics_background_blur"), ("rightAlignLyrics", "lyrics_right_align"),
+                ("duetLinePadding", "lyrics_wide_duet"), ("memeFormat", "lyrics_word_filter"),
+                ("scrollLeadEnabled", "lyrics_early_scroll"), ("scrollLeadMs", "lyrics_early_scroll_ms")
+            ] {
+                if let value = pluginSettings[key] { values[desktop] = value }
+            }
+            if let raw = pluginSettings["staticBackgroundMode"] as? String { values["lyrics_background"] = pluginBackgrounds[raw] }
+            if let size = pluginSettings["lyricsSize"] as? Double { values["lyric_size"] = size * 36 / 100 }
+            if let font = pluginSettings["customFont"] as? String { values["lyric_font"] = font }
+            if let enabled = pluginSettings["customFontEnabled"] as? Bool { values["lyrics_font_enabled"] = enabled }
+            if let romanized = state["romanization"] { values["romanized"] = romanized }
+            if let compact = state["forceCompactMode"] { values["lyrics_compact"] = compact }
+            if let offsets = plugin["songOffsets"] { values["lyric_song_offsets"] = offsets }
+        }
+
+        if let background = values["lyrics_background"] as? String, let mode = backgrounds[background] {
+            settings.background = mode
+            if mode == .animated, values["animated_covers"] as? Bool == true { settings.background = .motionCover }
+        }
+        if let brightness = values["lyrics_background_brightness"] as? Double { settings.backgroundBrightness = brightness / 100 }
+        if let blur = values["lyrics_background_blur"] as? Double { settings.backgroundBlur = blur / maximumBlur }
+        if let right = values["lyrics_right_align"] as? Bool { settings.lyricAlignment = right ? .trailing : .natural }
+        if let flip = values["lyrics_flip_duet"] as? Bool { settings.flipDuet = flip }
+        if let wide = values["lyrics_wide_duet"] as? Bool { settings.wideDuet = wide }
+        if let right = values["lyrics_artwork_right"] as? Bool { settings.artworkOnRight = right }
+        if let upcoming = values["lyrics_up_next"] as? Bool { settings.showUpcoming = upcoming }
+        if let filter = values["lyrics_word_filter"] as? String { settings.wordCase = wordCases[filter] ?? .original }
+        if values["lyrics_early_scroll"] as? Bool == false {
+            settings.followLead = 0
+        } else if let lead = values["lyrics_early_scroll_ms"] as? Double {
+            settings.followLead = lead / 1_000
+        } else if values["lyrics_early_scroll"] as? Bool == true, settings.followLead == 0 {
+            settings.followLead = LyssnaSettings().followLead
+        }
+        if let compact = values["lyrics_compact"] as? Bool { settings.compactLyrics = compact }
+        if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
+        if let value = values["liquid_glass"] as? Bool { settings.glass = value }
+        if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
+        if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }
+        if values["lyrics_font_enabled"] as? Bool == false { settings.font = .system }
+        else if let font = font(from: values["lyric_font"]) { settings.font = font }
+        if let font = font(from: values["ui_font"]) { settings.interfaceFont = font }
+        if let value = values["lyric_offset_ms"] as? Double { settings.offset = -value / 1_000 }
+        if let value = values["lyrics_pinned_footer"] as? String { settings.pinnedCredits = value.lowercased() != "off" }
+        if let raw = values["ttml_reviewer"] as? String, let value = LyricReviewerMode(rawValue: raw) { settings.reviewer = value }
+        if let value = values["experimental_word_sync"] as? Bool { settings.estimateWords = value }
+        if let offsets = values["lyric_song_offsets"] as? [String: Double] {
+            for (id, offset) in offsets {
+                if let uri = id.spotifyTrackURI, offset.isFinite, abs(offset) <= 10_000 {
+                    settings.songOffsets[uri] = -offset / 1_000
+                }
+            }
+        }
+        if let raw = strings(values["lyrics_source_order"]) {
+            settings.sourceOrder = raw.compactMap { LyricSource(rawValue: $0) }
+        }
+        if let raw = strings(values["lyrics_sources_disabled"]) {
+            settings.disabledSources = Set(raw.compactMap { LyricSource(rawValue: $0) })
+        }
+        if let pinned = strings(values["pinned_lyric_effects"]) {
+            settings.pinnedEffects = Set(effectKeys.compactMap { pinned.contains($0.value) ? $0.key : nil })
+        }
+        for (effect, key) in effectKeys {
+            guard let enabled = values[key] as? Bool else { continue }
+            if enabled { settings.effects.insert(effect) }
+            else { settings.effects.remove(effect) }
+        }
+        settings.normalize()
+        return settings
+    }
+
+    private static func font(from value: Any?) -> StageFont? {
+        guard let name = value as? String else { return nil }
+        return desktopFonts.first { $0.value.caseInsensitiveCompare(name.stripped) == .orderedSame }?.key
+    }
+
+    private static func strings(_ value: Any?) -> [String]? {
+        if let list = value as? [String] { return list }
+        guard let text = value as? String, let data = text.data(using: .utf8) else { return nil }
+        return try? JSONDecoder().decode([String].self, from: data)
+    }
+}

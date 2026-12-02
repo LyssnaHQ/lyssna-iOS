@@ -1,0 +1,773 @@
+#import <UIKit/UIKit.h>
+#import <objc/message.h>
+#import <objc/runtime.h>
+#import <os/log.h>
+#include <math.h>
+#include <string.h>
+
+@interface LyssnaSpotifyBridge : NSObject
++ (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
++ (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue;
++ (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
++ (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
+@end
+
+static NSString *const PlayerPage = @"_TtC21NowPlaying_ScrollImpl23NPVScrollViewController";
+static NSString *const PlayerFooter = @"_TtC20NowPlaying_ModesImpl18FooterElementsUnit";
+static NSString *const CompactPlayer = @"_TtC18NowPlaying_BarImpl27NowPlayingBarViewController";
+static NSString *const PreferencesPage = @"_TtC21Settings_PlatformImpl26SettingsListViewController";
+static NSString *const ProfilePage = @"_TtC23SideDrawer_ListPageImpl18ListViewController";
+static NSString *const ElementCell = @"_TtC12Element_List18CollectionViewCell";
+static NSString *const StatefulPlayer = @"_TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation";
+
+static BOOL matchesType(const char *type, char expected) {
+    while (*type && strchr("rnNoORV", *type)) type++;
+    return *type == expected || (expected == 'B' && *type == 'c');
+}
+
+static Method compatibleMethod(Class cls, SEL selector, const char *expected) {
+    Method method = class_getInstanceMethod(cls, selector);
+    if (!method || method_getNumberOfArguments(method) + 1 != strlen(expected)) return NULL;
+
+    char type[32] = {0};
+    method_getReturnType(method, type, sizeof(type));
+    if (!matchesType(type, expected[0])) return NULL;
+    for (unsigned int index = 1; expected[index]; index++) {
+        method_getArgumentType(method, index - 1, type, sizeof(type));
+        if (!matchesType(type, expected[index])) return NULL;
+    }
+    return method;
+}
+
+// Adding an override first keeps inherited selectors confined to the target subclass.
+static BOOL installMethod(Class cls, SEL selector, const char *types, IMP replacement, IMP *original) {
+    Method method = compatibleMethod(cls, selector, types);
+    if (!method) return NO;
+    *original = method_getImplementation(method);
+    if (!class_addMethod(cls, selector, replacement, method_getTypeEncoding(method))) {
+        method_setImplementation(method, replacement);
+    }
+    return YES;
+}
+
+static BOOL hookLayout(NSString *name, void (^after)(UIViewController *controller)) {
+    Class cls = NSClassFromString(name);
+    if (![cls isSubclassOfClass:UIViewController.class]) return NO;
+    SEL selector = @selector(viewDidLayoutSubviews);
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(UIViewController *controller) {
+        ((void (*)(id, SEL))original)(controller, selector);
+        after(controller);
+    });
+    if (installMethod(cls, selector, "v@:", replacement, &original)) return YES;
+    imp_removeBlock(replacement);
+    return NO;
+}
+
+static IMP checkedImplementation(id object, SEL selector, const char *types) {
+    Method method = object ? compatibleMethod(object_getClass(object), selector, types) : NULL;
+    return method ? method_getImplementation(method) : NULL;
+}
+
+static id readObject(id object, SEL selector) {
+    IMP implementation = checkedImplementation(object, selector, "@@:");
+    return implementation ? ((id (*)(id, SEL))implementation)(object, selector) : nil;
+}
+
+static double readTime(id object, SEL selector, double fallback) {
+    IMP implementation = checkedImplementation(object, selector, "d@:");
+    if (!implementation) return fallback;
+    double value = ((double (*)(id, SEL))implementation)(object, selector);
+    return isfinite(value) ? value : fallback;
+}
+
+static BOOL readFlag(id object, SEL selector, BOOL fallback) {
+    IMP implementation = checkedImplementation(object, selector, "B@:");
+    return implementation ? ((BOOL (*)(id, SEL))implementation)(object, selector) : fallback;
+}
+
+static BOOL setFlag(id object, SEL selector, BOOL value) {
+    IMP implementation = checkedImplementation(object, selector, "v@:B");
+    if (!implementation) return NO;
+    ((void (*)(id, SEL, BOOL))implementation)(object, selector, value);
+    return YES;
+}
+
+static NSString *stringValue(id value) {
+    if ([value isKindOfClass:NSString.class]) return value;
+    if ([value isKindOfClass:NSURL.class]) return [(NSURL *)value absoluteString];
+    if ([value isKindOfClass:NSNumber.class]) return [(NSNumber *)value stringValue];
+    return nil;
+}
+
+static NSString *firstMetadata(NSDictionary *metadata, NSArray<NSString *> *keys) {
+    for (NSString *key in keys) {
+        NSString *value = stringValue(metadata[key]);
+        if (value.length) return value;
+    }
+    return nil;
+}
+
+static void setText(NSMutableDictionary *row, NSString *key, NSString *value) {
+    if (value.length) row[key] = value;
+}
+
+static NSDictionary *trackPayload(id track, double duration) {
+    NSString *uri = stringValue(readObject(track, NSSelectorFromString(@"URI")));
+    if (![uri hasPrefix:@"spotify:track:"] && ![uri hasPrefix:@"spotify:local:"]) return nil;
+
+    id metadataObject = readObject(track, NSSelectorFromString(@"metadata"));
+    NSDictionary *metadata = [metadataObject isKindOfClass:NSDictionary.class] ? metadataObject : @{};
+    NSMutableDictionary *payload = [NSMutableDictionary dictionaryWithObject:uri forKey:@"uri"];
+    setText(payload, @"title", stringValue(readObject(track, NSSelectorFromString(@"trackTitle"))) ?: firstMetadata(metadata, @[@"title"]));
+    setText(payload, @"artist", stringValue(readObject(track, NSSelectorFromString(@"artistName"))) ?: firstMetadata(metadata, @[@"artist_name"]));
+    setText(payload, @"album", stringValue(readObject(track, NSSelectorFromString(@"albumTitle"))) ?: firstMetadata(metadata, @[@"album_title"]));
+    setText(payload, @"artwork", stringValue(readObject(track, NSSelectorFromString(@"imageURL"))) ?: firstMetadata(metadata, @[@"image_url"]));
+    setText(payload, @"isrc", firstMetadata(metadata, @[@"isrc", @"track_isrc", @"external_id_isrc"]));
+    setText(payload, @"upc", firstMetadata(metadata, @[@"upc", @"album_upc", @"ean", @"gtin"]));
+    setText(payload, @"canvas", firstMetadata(metadata, @[@"canvas.url"]));
+    if (duration <= 0) duration = firstMetadata(metadata, @[@"duration_ms"]).doubleValue / 1000.0;
+    if (isfinite(duration) && duration > 0) payload[@"duration"] = @(duration);
+    return payload;
+}
+
+#pragma mark - Playback
+
+static __weak id activePlayer;
+static NSMapTable *playbackControllers;
+static NSDictionary *currentTrack;
+static IMP originalStateChanged;
+static IMP originalPlaybackInit;
+
+static id underlyingPlayer(id candidate) {
+    Protocol *playerProtocol = NSProtocolFromString(@"SPTPlayer");
+    Protocol *statefulProtocol = NSProtocolFromString(@"SPTStatefulPlayer");
+    if (!playerProtocol) return nil;
+    if ([candidate conformsToProtocol:playerProtocol]) return candidate;
+    if (!statefulProtocol || ![candidate conformsToProtocol:statefulProtocol]) return nil;
+    id player = readObject(candidate, NSSelectorFromString(@"player"));
+    return [player conformsToProtocol:playerProtocol] ? player : nil;
+}
+
+static id authorizedController(void) {
+    id player = activePlayer;
+    id controller = player ? [playbackControllers objectForKey:player] : nil;
+    if (!currentTrack || !controller || underlyingPlayer(readObject(controller, NSSelectorFromString(@"player"))) != player) return nil;
+    return readFlag(controller, NSSelectorFromString(@"isInAdBreak"), YES) ? nil : controller;
+}
+
+static BOOL seekPlayback(double seconds) {
+    id controller = authorizedController();
+    if (!isfinite(seconds) || !readFlag(controller, NSSelectorFromString(@"seekingAllowed"), NO)) return NO;
+    id state = readObject(activePlayer, NSSelectorFromString(@"state"));
+    NSString *uri = stringValue(readObject(readObject(state, NSSelectorFromString(@"track")), NSSelectorFromString(@"URI")));
+    if (![uri isEqualToString:currentTrack[@"uri"]]) return NO;
+    double position = readTime(state, NSSelectorFromString(@"position"), NAN);
+    if (!isfinite(position)) return NO;
+    double delta = seconds - position;
+    SEL selector = NSSelectorFromString(delta >= 0 ? @"seekForwardBySeconds:" : @"seekBackwardBySeconds:");
+    IMP implementation = checkedImplementation(controller, selector, "v@:d");
+    if (!implementation) return NO;
+    ((void (*)(id, SEL, double))implementation)(controller, selector, fabs(delta));
+    return YES;
+}
+
+static BOOL sendPlaybackCommand(NSString *name) {
+    id controller = authorizedController();
+    if (!controller) return NO;
+
+    if ([name isEqualToString:@"toggle"]) {
+        BOOL paused = readFlag(controller, NSSelectorFromString(@"isPaused"), YES);
+        SEL restriction = NSSelectorFromString(paused ? @"disallowResuming" : @"disallowPausing");
+        if (readFlag(controller, restriction, YES)) return NO;
+        return setFlag(controller, NSSelectorFromString(@"setPaused:"), !paused);
+    }
+
+    BOOL next = [name isEqualToString:@"next"];
+    if ((!next && ![name isEqualToString:@"previous"]) ||
+        !readFlag(controller, NSSelectorFromString(@"shouldEnableSkipControl"), NO) ||
+        (next && !readFlag(controller, NSSelectorFromString(@"canSkipNext"), NO))) return NO;
+
+    SEL restriction = NSSelectorFromString(next ? @"disallowSkippingToNextTrackWhileDragging:" : @"disallowSkippingToPreviousTrackWhileDragging:");
+    IMP disallowed = checkedImplementation(controller, restriction, "B@:B");
+    if (!disallowed || ((BOOL (*)(id, SEL, BOOL))disallowed)(controller, restriction, NO)) return NO;
+    SEL selector = NSSelectorFromString(next ? @"skipToNextWhileDragging:" : @"skipToPreviousWhileDragging:");
+    return setFlag(controller, selector, NO);
+}
+
+static void bindPlayback(void) {
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
+                              command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
+    });
+}
+
+static void publishPlayback(id state) {
+    if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) return;
+    id track = readObject(state, NSSelectorFromString(@"track"));
+    double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
+    currentTrack = trackPayload(track, duration);
+    double position = readTime(state, NSSelectorFromString(@"position"), NAN);
+    BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), YES);
+    BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
+    double rate = !paused && playing ? readTime(state, NSSelectorFromString(@"playbackSpeed"), 1) : 0;
+
+    NSMutableArray *queue = [NSMutableArray array];
+    id upcoming = readObject(state, NSSelectorFromString(@"future"));
+    if ([upcoming isKindOfClass:NSArray.class]) {
+        NSUInteger remaining = 30;
+        for (id item in upcoming) {
+            if (!remaining--) break;
+            NSDictionary *row = trackPayload(item, 0);
+            if (row) [queue addObject:row];
+        }
+    }
+
+    bindPlayback();
+    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue];
+}
+
+static void refreshPlayback(void) {
+    publishPlayback(readObject(activePlayer, NSSelectorFromString(@"state")));
+}
+
+static void playerDidChange(id observer, SEL selector, id player, id state) {
+    ((void (*)(id, SEL, id, id))originalStateChanged)(observer, selector, player, state);
+    id canonical = underlyingPlayer(player) ?: underlyingPlayer(observer);
+    if (!canonical) return;
+    dispatch_async(dispatch_get_main_queue(), ^{
+        activePlayer = canonical;
+        publishPlayback(state);
+    });
+}
+
+typedef id (*PlaybackInitializer)(__attribute__((ns_consumed)) id, SEL, id, id, id) __attribute__((ns_returns_retained));
+
+static id capturePlayback(__attribute__((ns_consumed)) id object, SEL selector, id player, id tests, id client)
+    __attribute__((ns_returns_retained)) {
+    id controller = ((PlaybackInitializer)originalPlaybackInit)(object, selector, player, tests, client);
+    id canonical = underlyingPlayer(player);
+    if (controller && canonical) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (!playbackControllers) playbackControllers = [NSMapTable weakToWeakObjectsMapTable];
+            [playbackControllers setObject:controller forKey:canonical];
+            if (!activePlayer || activePlayer == canonical) {
+                activePlayer = canonical;
+                refreshPlayback();
+            }
+        });
+    }
+    return controller;
+}
+
+#pragma mark - Entry points
+
+static char entryKey;
+static char navigationEntryKey;
+static char accessibilityEntryKey;
+
+static void openLyssna(UIViewController *controller, BOOL settings) {
+    if (!controller.viewIfLoaded.window) return;
+    refreshPlayback();
+    [LyssnaSpotifyBridge openSettings:settings from:controller];
+}
+
+static UIAction *entryAction(UIViewController *controller, BOOL settings) {
+    __weak UIViewController *source = controller;
+    return [UIAction actionWithTitle:settings ? @"Lyssna Settings" : @"Lyrics"
+                               image:[UIImage systemImageNamed:settings ? @"slider.horizontal.3" : @"quote.bubble"]
+                          identifier:nil handler:^(__unused UIAction *action) {
+        openLyssna(source, settings);
+    }];
+}
+
+static UIMenu *entryMenu(UIViewController *controller) {
+    return [UIMenu menuWithTitle:@"Lyssna" children:@[entryAction(controller, NO), entryAction(controller, YES)]];
+}
+
+static UIButton *launcher(UIViewController *controller, BOOL settings) {
+    UIButton *button = objc_getAssociatedObject(controller, &entryKey);
+    if (button) return button;
+    UIButtonConfiguration *style;
+    if (@available(iOS 26.0, *)) {
+        style = [UIButtonConfiguration glassButtonConfiguration];
+    } else {
+        style = [UIButtonConfiguration tintedButtonConfiguration];
+        style.background.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.98];
+        style.background.strokeColor = [UIColor colorWithWhite:1 alpha:0.13];
+        style.background.strokeWidth = 1;
+    }
+    style.image = [UIImage systemImageNamed:settings ? @"slider.horizontal.3" : @"quote.bubble"];
+    style.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
+    style.title = settings ? @"Lyssna" : nil;
+    style.imagePadding = 7;
+    style.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
+    style.baseForegroundColor = UIColor.whiteColor;
+    style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    button = [UIButton buttonWithConfiguration:style primaryAction:settings ? nil : entryAction(controller, NO)];
+    if (settings) {
+        button.menu = entryMenu(controller);
+        button.showsMenuAsPrimaryAction = YES;
+    }
+    button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
+    button.accessibilityIdentifier = settings ? @"Lyssna.Menu" : @"Lyssna.Lyrics";
+    button.accessibilityLabel = settings ? @"Lyssna Menu" : @"Open Lyssna Lyrics";
+    button.translatesAutoresizingMaskIntoConstraints = NO;
+    [NSLayoutConstraint activateConstraints:@[
+        [button.widthAnchor constraintGreaterThanOrEqualToConstant:44],
+        [button.heightAnchor constraintGreaterThanOrEqualToConstant:44]
+    ]];
+    objc_setAssociatedObject(controller, &entryKey, button, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    return button;
+}
+
+static UIStackView *footerStack(UIView *view) {
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithArray:view.subviews];
+    NSUInteger visited = 0;
+    for (NSUInteger index = 0; index < pending.count && visited < 80; index++, visited++) {
+        UIView *candidate = pending[index];
+        if (candidate.hidden || candidate.alpha < 0.01) continue;
+        if ([candidate isKindOfClass:UIStackView.class]) {
+            UIStackView *stack = (UIStackView *)candidate;
+            if (stack.axis == UILayoutConstraintAxisHorizontal && stack.arrangedSubviews.count >= 2) return stack;
+        }
+        [pending addObjectsFromArray:candidate.subviews];
+    }
+    return nil;
+}
+
+static void placeFooterEntry(UIViewController *controller) {
+    UIView *view = controller.viewIfLoaded;
+    if (!view.window) return;
+    UIStackView *stack = footerStack(view);
+    if (!stack) return;
+    UIButton *button = launcher(controller, NO);
+    if (button.superview == stack) return;
+    [button removeFromSuperview];
+    [stack insertArrangedSubview:button atIndex:MAX(1, stack.arrangedSubviews.count - 1)];
+}
+
+static UIViewController *controllerAncestor(UIViewController *controller, NSString *name) {
+    Class target = NSClassFromString(name);
+    if (!target) return nil;
+    for (UIViewController *candidate = controller; candidate; candidate = candidate.parentViewController) {
+        if ([candidate isKindOfClass:target]) return candidate;
+    }
+    return nil;
+}
+
+static void addLyricsAccessibilityAction(UIViewController *controller) {
+    UIView *view = controller.viewIfLoaded;
+    if (!view.window) return;
+    UIAccessibilityCustomAction *action = objc_getAssociatedObject(controller, &accessibilityEntryKey);
+    if (!action) {
+        __weak UIViewController *source = controller;
+        action = [[UIAccessibilityCustomAction alloc] initWithName:@"Open Lyssna Lyrics"
+            actionHandler:^BOOL(__unused UIAccessibilityCustomAction *entry) {
+                openLyssna(source, NO);
+                return YES;
+            }];
+        objc_setAssociatedObject(controller, &accessibilityEntryKey, action, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+    if ([view.accessibilityCustomActions containsObject:action]) return;
+    view.accessibilityCustomActions = [(view.accessibilityCustomActions ?: @[]) arrayByAddingObject:action];
+}
+
+static void placeSettingsEntry(UIViewController *controller) {
+    UIView *view = controller.viewIfLoaded;
+    if (!view.window) return;
+    UINavigationController *navigation = controller.navigationController;
+    BOOL showsNav = navigation && !navigation.navigationBarHidden && navigation.topViewController == controller;
+    if (showsNav) {
+        UIBarButtonItem *item = objc_getAssociatedObject(controller, &navigationEntryKey);
+        if (!item) {
+            item = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3"]
+                                                     menu:entryMenu(controller)];
+            item.accessibilityLabel = @"Lyssna Menu";
+            objc_setAssociatedObject(controller, &navigationEntryKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (![controller.navigationItem.rightBarButtonItems containsObject:item]) {
+            controller.navigationItem.rightBarButtonItems =
+                [(controller.navigationItem.rightBarButtonItems ?: @[]) arrayByAddingObject:item];
+        }
+        [objc_getAssociatedObject(controller, &entryKey) removeFromSuperview];
+        return;
+    }
+
+    UIButton *button = launcher(controller, YES);
+    if (button.superview == view) return;
+    [view addSubview:button];
+    [NSLayoutConstraint activateConstraints:@[
+        [button.trailingAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.trailingAnchor constant:-16],
+        [button.bottomAnchor constraintEqualToAnchor:view.safeAreaLayoutGuide.bottomAnchor constant:-12]
+    ]];
+}
+
+#pragma mark - Declutter
+
+static char visibilityKey;
+static NSHashTable<UICollectionView *> *measuredLists;
+static NSMapTable<UIView *, NSString *> *knownPanels;
+static NSSet<NSString *> *hiddenItems;
+
+@interface LyssnaVisibility : NSObject
+@property CGFloat alpha;
+@property BOOL interactive;
+@property BOOL accessibilityHidden;
+@end
+
+@implementation LyssnaVisibility
+@end
+
+static NSSet<NSString *> *readDeclutter(void) {
+    NSArray *items = [[NSUserDefaults standardUserDefaults] stringArrayForKey:@"Lyssna.declutter"];
+    return [NSSet setWithArray:(items ?: @[@"homePromos", @"homePreviews", @"playerExtras", @"playerAssistant", @"searchPreviews"])];
+}
+
+static BOOL suppresses(NSString *item) {
+    if (!hiddenItems) hiddenItems = readDeclutter();
+    return item && [hiddenItems containsObject:item];
+}
+
+static void setSuppressed(UIView *view, BOOL suppress) {
+    LyssnaVisibility *prior = objc_getAssociatedObject(view, &visibilityKey);
+    if (suppress) {
+        if (!prior) {
+            prior = [LyssnaVisibility new];
+            prior.alpha = view.alpha;
+            prior.interactive = view.userInteractionEnabled;
+            prior.accessibilityHidden = view.accessibilityElementsHidden;
+            objc_setAssociatedObject(view, &visibilityKey, prior, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        view.alpha = 0;
+        view.userInteractionEnabled = NO;
+        view.accessibilityElementsHidden = YES;
+    } else if (prior) {
+        if (view.alpha == 0) view.alpha = prior.alpha;
+        view.userInteractionEnabled = prior.interactive;
+        view.accessibilityElementsHidden = prior.accessibilityHidden;
+        objc_setAssociatedObject(view, &visibilityKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+    }
+}
+
+static BOOL hasMarker(NSString *name, NSArray<NSString *> *markers) {
+    for (NSString *marker in markers) if ([name containsString:marker]) return YES;
+    return NO;
+}
+
+static BOOL containsElement(UIView *root, NSArray<NSString *> *markers) {
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger index = 0; index < pending.count && index < 100; index++) {
+        UIView *node = pending[index];
+        if (hasMarker(NSStringFromClass(node.class), markers) ||
+            (node.accessibilityIdentifier && hasMarker(node.accessibilityIdentifier, markers))) return YES;
+        if (pending.count < 100) [pending addObjectsFromArray:node.subviews];
+    }
+    return NO;
+}
+
+static NSString *clutterItem(UICollectionViewCell *cell) {
+    UIView *content = cell.contentView.subviews.firstObject;
+    if (!content) return nil;
+    NSString *scope = NSStringFromClass(content.class);
+    if ([scope containsString:@"Home_EvoPageImpl"] && [scope containsString:@"HomeStructure"]) {
+        if (containsElement(content, @[@"Discovery_PromoElementImpl", @"Home_PromoElement"])) return @"homePromos";
+        if (containsElement(content, @[@"Discovery_DJElementKit", @"DJMDCView"])) return nil;
+        if (containsElement(content, @[@"Discovery_PreviewElementImpl", @"MediumCardAnimatingLayout", @"WatchFeedCarouselEntryPointElement"])) return @"homePreviews";
+    } else if ([scope containsString:@"Browse_BrowsePageImpl"] && [scope containsString:@"BrowseStructure"]) {
+        if (containsElement(content, @[@"WatchFeedCarouselEntryPointElement", @"Discovery_PreviewElementImpl"])) return @"searchPreviews";
+    } else if ([scope containsString:@"NowPlaying_ScrollAPI"]) {
+        if (containsElement(content, @[@"RelatedContentRecommendations", @"ArtistRecommendation", @"MusicRecommendations"])) return @"playerExtras";
+        if (containsElement(content, @[@"Martini_NPVCardProviderImpl"])) return @"playerAssistant";
+    }
+    return nil;
+}
+
+static IMP originalFitCell;
+static IMP originalApplyCell;
+static IMP originalReuseCell;
+
+static UICollectionViewLayoutAttributes *fitCell(UICollectionViewCell *cell, SEL selector, UICollectionViewLayoutAttributes *input) {
+    UICollectionViewLayoutAttributes *result =
+        ((id (*)(id, SEL, id))originalFitCell)(cell, selector, input);
+    if (!suppresses(clutterItem(cell)) || !result) return result;
+    UICollectionViewLayoutAttributes *collapsed = [result copy];
+    collapsed.size = CGSizeMake(result.size.width, 0.25);
+    return collapsed;
+}
+
+static void applyCell(UICollectionViewCell *cell, SEL selector, UICollectionViewLayoutAttributes *attributes) {
+    ((void (*)(id, SEL, id))originalApplyCell)(cell, selector, attributes);
+    NSString *item = clutterItem(cell);
+    setSuppressed(cell, suppresses(item));
+    if (!item) return;
+    if (!measuredLists) measuredLists = [NSHashTable weakObjectsHashTable];
+    for (UIView *parent = cell.superview; parent; parent = parent.superview) {
+        if ([parent isKindOfClass:UICollectionView.class]) {
+            [measuredLists addObject:(UICollectionView *)parent];
+            break;
+        }
+    }
+}
+
+static void reuseCell(UICollectionViewCell *cell, SEL selector) {
+    setSuppressed(cell, NO);
+    ((void (*)(id, SEL))originalReuseCell)(cell, selector);
+}
+
+static BOOL insidePlayer(UIView *view) {
+    for (UIResponder *node = view.nextResponder; node; node = node.nextResponder) {
+        if (hasMarker(NSStringFromClass(node.class), @[@"NowPlaying_ContentLayerPlatformImpl", @"NowPlaying_ScrollImpl", @"NowPlaying_ModesImpl"])) return YES;
+    }
+    return NO;
+}
+
+static BOOL hookPanel(NSString *className, NSString *item, BOOL playerOnly) {
+    Class cls = NSClassFromString(className);
+    if (![cls isSubclassOfClass:UIView.class]) return NO;
+    SEL selector = @selector(layoutSubviews);
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(UIView *view) {
+        ((void (*)(id, SEL))original)(view, selector);
+        if (!view.window || (playerOnly && !insidePlayer(view))) {
+            setSuppressed(view, NO);
+            return;
+        }
+        if (!knownPanels) knownPanels = [NSMapTable weakToStrongObjectsMapTable];
+        [knownPanels setObject:item forKey:view];
+        setSuppressed(view, suppresses(item));
+    });
+    if (installMethod(cls, selector, "v@:", replacement, &original)) return YES;
+    imp_removeBlock(replacement);
+    return NO;
+}
+
+static void observeDeclutter(void) {
+    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil
+        queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *notification) {
+            NSSet *updated = readDeclutter();
+            if ([updated isEqualToSet:hiddenItems]) return;
+            hiddenItems = updated;
+            for (UICollectionView *list in measuredLists.allObjects) {
+                [list.collectionViewLayout invalidateLayout];
+                for (UICollectionViewCell *cell in list.visibleCells) setSuppressed(cell, suppresses(clutterItem(cell)));
+            }
+            for (UIView *panel in knownPanels) {
+                [panel setNeedsLayout];
+            }
+        }];
+}
+
+#pragma mark - Share links
+
+static BOOL cleanLinks(void) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    return [defaults objectForKey:@"Lyssna.cleanLinks"] == nil || [defaults boolForKey:@"Lyssna.cleanLinks"];
+}
+
+static NSURL *cleanURL(NSURL *url) {
+    NSURLComponents *parts = [NSURLComponents componentsWithURL:url resolvingAgainstBaseURL:NO];
+    if (![parts.host.lowercaseString isEqualToString:@"open.spotify.com"] ||
+        ![@[@"https", @"http"] containsObject:parts.scheme.lowercaseString ?: @""]) return url;
+    NSArray<NSURLQueryItem *> *items = parts.percentEncodedQueryItems;
+    NSMutableArray<NSURLQueryItem *> *kept = [NSMutableArray arrayWithCapacity:items.count];
+    for (NSURLQueryItem *item in items) {
+        NSString *key = (item.name.stringByRemovingPercentEncoding ?: item.name).lowercaseString;
+        if (![key isEqualToString:@"si"] && ![key hasPrefix:@"utm_"]) [kept addObject:item];
+    }
+    if (kept.count == items.count) return url;
+    parts.percentEncodedQueryItems = kept.count ? kept : nil;
+    return parts.URL ?: url;
+}
+
+static NSString *cleanText(NSString *string) {
+    if ([string rangeOfString:@"open.spotify.com/" options:NSCaseInsensitiveSearch].location == NSNotFound) return string;
+    static NSRegularExpression *pattern;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        pattern = [NSRegularExpression regularExpressionWithPattern:@"https?://open[.]spotify[.]com/[^\\s<>\"'()\\[\\]{}]+"
+                                                             options:NSRegularExpressionCaseInsensitive error:NULL];
+    });
+    NSMutableString *updated = nil;
+    for (NSTextCheckingResult *match in [[pattern matchesInString:string options:0 range:NSMakeRange(0, string.length)] reverseObjectEnumerator]) {
+        NSRange range = match.range;
+        NSCharacterSet *punctuation = [NSCharacterSet characterSetWithCharactersInString:@".,!?"];
+        while (range.length && [punctuation characterIsMember:[string characterAtIndex:NSMaxRange(range) - 1]]) range.length--;
+        NSString *original = [string substringWithRange:range];
+        NSURL *url = [NSURL URLWithString:original];
+        NSString *cleaned = url ? cleanURL(url).absoluteString : original;
+        if ([cleaned isEqualToString:original]) continue;
+        if (!updated) updated = [string mutableCopy];
+        [updated replaceCharactersInRange:range withString:cleaned];
+    }
+    return updated ?: string;
+}
+
+static id cleanItem(id value) {
+    if ([value isKindOfClass:NSString.class]) return cleanText(value);
+    if ([value isKindOfClass:NSURL.class]) return cleanURL(value);
+    return value;
+}
+
+static NSArray *cleanItems(NSArray *items, BOOL pasteboard) {
+    NSMutableArray *updated = [NSMutableArray arrayWithCapacity:items.count];
+    BOOL changed = NO;
+    for (id item in items) {
+        id cleaned = cleanItem(item);
+        if (pasteboard && [item isKindOfClass:NSDictionary.class]) {
+            NSDictionary *entry = item;
+            NSMutableDictionary *replacement = nil;
+            for (id key in entry) {
+                id original = entry[key];
+                id value = cleanItem(original);
+                if (value == original) continue;
+                if (!replacement) replacement = [entry mutableCopy];
+                replacement[key] = value;
+            }
+            cleaned = replacement ?: item;
+        }
+        changed = changed || cleaned != item;
+        [updated addObject:cleaned];
+    }
+    return changed ? updated : items;
+}
+
+static IMP originalPasteString;
+static IMP originalPasteURL;
+static IMP originalPasteItems;
+static IMP originalShareInit;
+
+static void pasteString(id board, SEL selector, NSString *string) {
+    ((void (*)(id, SEL, id))originalPasteString)(board, selector, cleanLinks() && string ? cleanText(string) : string);
+}
+
+static void pasteURL(id board, SEL selector, NSURL *url) {
+    ((void (*)(id, SEL, id))originalPasteURL)(board, selector, cleanLinks() && url ? cleanURL(url) : url);
+}
+
+static void pasteItems(id board, SEL selector, NSArray *items, NSDictionary *options) {
+    ((void (*)(id, SEL, id, id))originalPasteItems)(board, selector, cleanLinks() ? cleanItems(items, YES) : items, options);
+}
+
+typedef id (*ShareInitializer)(__attribute__((ns_consumed)) id, SEL, id, id) __attribute__((ns_returns_retained));
+
+static id shareSheet(__attribute__((ns_consumed)) id object, SEL selector, NSArray *items, NSArray *activities)
+    __attribute__((ns_returns_retained)) {
+    return ((ShareInitializer)originalShareInit)(object, selector, cleanLinks() ? cleanItems(items, NO) : items, activities);
+}
+
+#pragma mark - Stock lyrics
+
+static char lyricsBodyKey;
+static IMP originalReceiveData;
+static IMP originalFinishTask;
+static const NSUInteger maximumLyricsBytes = 512 * 1024;
+
+static NSString *colorLyricsURI(NSURL *url) {
+    NSString *host = url.host.lowercaseString;
+    if (![url.scheme.lowercaseString isEqualToString:@"https"] ||
+        ![host hasPrefix:@"spclient."] || ![host hasSuffix:@".spotify.com"]) return nil;
+    NSArray<NSString *> *path = url.pathComponents;
+    if (path.count != 5 || ![path[1] isEqualToString:@"color-lyrics"] ||
+        ![path[2] isEqualToString:@"v2"] || ![path[3] isEqualToString:@"track"]) return nil;
+    NSString *track = path[4];
+    if (track.length != 22 ||
+        [track rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].invertedSet].location != NSNotFound) return nil;
+    return [@"spotify:track:" stringByAppendingString:track];
+}
+
+static void receiveData(id delegate, SEL selector, NSURLSession *session, NSURLSessionDataTask *task, NSData *data) {
+    if (colorLyricsURI(task.response.URL)) {
+        @synchronized (task) {
+            id buffered = objc_getAssociatedObject(task, &lyricsBodyKey);
+            if (buffered != NSNull.null) {
+                NSMutableData *body = buffered ?: [NSMutableData data];
+                if (data.length <= maximumLyricsBytes - body.length) {
+                    [body appendData:data];
+                    if (!buffered) objc_setAssociatedObject(task, &lyricsBodyKey, body, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                } else {
+                    objc_setAssociatedObject(task, &lyricsBodyKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+                }
+            }
+        }
+    }
+    ((void (*)(id, SEL, id, id, id))originalReceiveData)(delegate, selector, session, task, data);
+}
+
+static void finishTask(id delegate, SEL selector, NSURLSession *session, NSURLSessionTask *task, NSError *error) {
+    NSData *data = nil;
+    NSString *uri = nil;
+    id buffered = objc_getAssociatedObject(task, &lyricsBodyKey);
+    if (buffered) {
+        @synchronized (task) {
+            objc_setAssociatedObject(task, &lyricsBodyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            if (!error && [buffered isKindOfClass:NSData.class] && [task.response isKindOfClass:NSHTTPURLResponse.class]) {
+                NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+                if (response.statusCode == 200) {
+                    uri = colorLyricsURI(response.URL);
+                    data = [buffered copy];
+                }
+            }
+        }
+    }
+    ((void (*)(id, SEL, id, id, id))originalFinishTask)(delegate, selector, session, task, error);
+    if (uri && data.length) {
+        dispatch_async(dispatch_get_main_queue(), ^{
+            [LyssnaSpotifyBridge receiveLyrics:data forURI:uri];
+        });
+    }
+}
+
+#pragma mark - Launch
+
+__attribute__((constructor))
+static void installLyssna(void) {
+    @autoreleasepool {
+        NSBundle *bundle = NSBundle.mainBundle;
+        if (![bundle.executableURL.lastPathComponent isEqualToString:@"Spotify"] ||
+            ![[bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"] isEqual:@"9.2.2"] ||
+            ![[bundle objectForInfoDictionaryKey:@"CFBundleVersion"] isEqual:@"920202587"]) return;
+
+        BOOL state = installMethod(NSClassFromString(StatefulPlayer),
+            NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);
+        BOOL controls = installMethod(NSClassFromString(@"SPTNowPlayingPlaybackControllerImplementation"),
+            NSSelectorFromString(@"initWithPlayer:testManager:inStreamClient:"), "@@:@@@", (IMP)capturePlayback, &originalPlaybackInit);
+        BOOL footer = hookLayout(PlayerFooter, ^(UIViewController *controller) { placeFooterEntry(controller); });
+        hookLayout(PlayerPage, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
+        hookLayout(CompactPlayer, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
+        BOOL settings = hookLayout(PreferencesPage, ^(UIViewController *controller) { placeSettingsEntry(controller); });
+        hookLayout(ProfilePage, ^(UIViewController *controller) {
+            if (!controllerAncestor(controller.parentViewController, PreferencesPage)) placeSettingsEntry(controller);
+        });
+
+        Class cell = NSClassFromString(ElementCell);
+        installMethod(cell, @selector(preferredLayoutAttributesFittingAttributes:), "@@:@", (IMP)fitCell, &originalFitCell);
+        installMethod(cell, @selector(applyLayoutAttributes:), "v@:@", (IMP)applyCell, &originalApplyCell);
+        installMethod(cell, @selector(prepareForReuse), "v@:", (IMP)reuseCell, &originalReuseCell);
+        hookPanel(@"_TtC14Home_PillUIKit14PillScrollView", @"homePills", NO);
+        hookPanel(@"_TtC17Canvas_PlayerImpl16CanvasPlayerView", @"canvas", YES);
+        hookPanel(@"_TtC27Martini_NPVCardProviderImpl18ChatEntryPointView", @"playerAssistant", YES);
+        hookPanel(@"_TtC27Martini_NPVCardProviderImpl28ChatEntryPointBackgroundView", @"playerAssistant", YES);
+
+        Class pasteboard = UIPasteboard.class;
+        installMethod(pasteboard, @selector(setString:), "v@:@", (IMP)pasteString, &originalPasteString);
+        installMethod(pasteboard, @selector(setURL:), "v@:@", (IMP)pasteURL, &originalPasteURL);
+        installMethod(pasteboard, @selector(setItems:options:), "v@:@@", (IMP)pasteItems, &originalPasteItems);
+        installMethod(UIActivityViewController.class, @selector(initWithActivityItems:applicationActivities:), "@@:@@", (IMP)shareSheet, &originalShareInit);
+
+        Class loader = NSClassFromString(@"SPTDataLoaderService");
+        SEL data = @selector(URLSession:dataTask:didReceiveData:);
+        SEL finish = @selector(URLSession:task:didCompleteWithError:);
+        BOOL lyrics = compatibleMethod(loader, data, "v@:@@@") && compatibleMethod(loader, finish, "v@:@@@");
+        if (lyrics) {
+            installMethod(loader, data, "v@:@@@", (IMP)receiveData, &originalReceiveData);
+            installMethod(loader, finish, "v@:@@@", (IMP)finishTask, &originalFinishTask);
+        }
+
+        dispatch_async(dispatch_get_main_queue(), ^{ observeDeclutter(); });
+        os_log_info(os_log_create("org.lyssna.spotify", "host"),
+                    "Spotify 9.2.2 hooks state=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d nativeLyrics=%{public}d",
+                    state, controls, footer, settings, lyrics);
+    }
+}

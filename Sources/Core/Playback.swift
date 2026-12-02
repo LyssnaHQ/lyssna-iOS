@@ -1,0 +1,73 @@
+import Foundation
+import Observation
+
+enum PlaybackCommand: String {
+    case toggle, previous, next
+}
+
+enum HostAction: String {
+    case queue, devices
+}
+
+@MainActor @Observable final class Playback {
+    private(set) var song: Song?
+    private(set) var queue = [Song]()
+    private(set) var rate: Double = 0
+    private var position: TimeInterval = 0
+    private var anchor: TimeInterval = 0
+    private var pendingSeek: TimeInterval?
+
+    var seekAction: ((TimeInterval) -> Bool)?
+    var commandAction: ((PlaybackCommand) -> Bool)?
+    @ObservationIgnored var trackChanged: ((Song?) -> Void)?
+
+    var playing: Bool { rate > 0 }
+    var elapsed: TimeInterval { time(at: ProcessInfo.processInfo.systemUptime) }
+
+    func time(at now: TimeInterval) -> TimeInterval {
+        limit(position + max(0, now - anchor) * rate)
+    }
+
+    func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = []) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let changed = self.song?.id != song?.id
+        let current = self.time(at: now)
+        if self.song != song { self.song = song }
+        if changed { trackChanged?(song) }
+        if self.queue != queue { self.queue = queue }
+        let reported = time.isFinite ? limit(time) : current
+        let nextRate = song != nil && rate.isFinite ? min(8, max(0, rate)) : 0
+        if !changed, let pendingSeek, now - pendingSeek < 0.8, abs(reported - current) > 0.9 {
+            position = current
+        } else if !changed, nextRate > 0, rate == self.rate, abs(reported - current) < 0.25 {
+            position = current + (reported - current) * 0.16
+            pendingSeek = nil
+        } else {
+            position = song == nil ? 0 : reported
+            pendingSeek = nil
+        }
+        anchor = now
+        if self.rate != nextRate { self.rate = nextRate }
+    }
+
+    @discardableResult
+    func seek(_ target: TimeInterval) -> Bool {
+        let seconds = limit(target)
+        guard song != nil, seekAction?(seconds) == true else { return false }
+        position = seconds
+        anchor = ProcessInfo.processInfo.systemUptime
+        pendingSeek = anchor
+        return true
+    }
+
+    @discardableResult
+    func command(_ command: PlaybackCommand) -> Bool {
+        commandAction?(command) == true
+    }
+
+    private func limit(_ value: TimeInterval) -> TimeInterval {
+        guard value.isFinite else { return 0 }
+        let duration = song?.duration ?? 0
+        return max(0, duration > 0 ? min(value, duration) : value)
+    }
+}
