@@ -4,6 +4,7 @@ enum LyricFileError: LocalizedError {
     case tooLarge
     case invalidText
     case invalidTTML
+    case invalidDesktopJSON
     case noLyrics
 
     var errorDescription: String? {
@@ -11,6 +12,7 @@ enum LyricFileError: LocalizedError {
         case .tooLarge: return "Choose a lyric file under 2 MB."
         case .invalidText: return "Could not read the text encoding of this lyric file."
         case .invalidTTML: return "Choose a valid TTML lyrics file without a document type declaration."
+        case .invalidDesktopJSON: return "Choose a valid Lyssna for Windows lyrics JSON file."
         case .noLyrics: return "No lyric lines found in this file."
         }
     }
@@ -50,6 +52,8 @@ enum LyricFiles {
         if text.hasPrefix("<") {
             guard text.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil else { throw LyricFileError.invalidTTML }
             result = try TTML.read(data, duration: duration, source: source)
+        } else if text.hasPrefix("{") && text.range(of: #""lines"\s*:"#, options: .regularExpression) != nil {
+            result = try DesktopLyrics.decode(Data(text.utf8), duration: duration, source: source)
         } else {
             result = lrc(text, duration: duration, source: source)
         }

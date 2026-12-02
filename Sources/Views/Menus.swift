@@ -421,7 +421,7 @@ private struct LyricFilesView: View {
             } header: {
                 Text("TTML, XML and LRC")
             } footer: {
-                Text("Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
+                Text("Also supports Lyssna for Windows lyric JSON. Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
             }
             if !unassigned.isEmpty {
                 Section("Unmatched files") {
@@ -579,7 +579,8 @@ private struct SettingsTransferScreen: View {
             do {
                 let url = try result.get()
                 let data = try externalData(url, maxBytes: 100_000_000)
-                let report = try session.library.importTransfer(data, into: session.preferences)
+                let songs = [session.playback.song].compactMap { $0 } + session.playback.queue
+                let report = try session.library.importTransfer(data, into: session.preferences, matching: songs)
                 session.localLyricsChanged()
                 notice = importReport(report)
             } catch { notice = error.localizedDescription }
@@ -593,7 +594,7 @@ private struct SettingsTransferScreen: View {
     }
 }
 
-let lyricTypes: [UTType] = [.xml, .plainText] + ["ttml", "lrc"].compactMap { UTType(filenameExtension: $0) }
+let lyricTypes: [UTType] = [.xml, .plainText, .json] + ["ttml", "lrc"].compactMap { UTType(filenameExtension: $0) }
 
 func present<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
     Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })

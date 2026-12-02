@@ -26,7 +26,7 @@ struct SavedLyrics: Codable, Equatable, Identifiable {
     var id: String { song.uri }
 
     var filename: String {
-        if original != nil, ["ttml", "xml", "lrc"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) {
+        if original != nil, ["ttml", "xml", "lrc", "json"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) {
             return name
         }
         let title = song.displayName.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
@@ -35,10 +35,16 @@ struct SavedLyrics: Codable, Equatable, Identifiable {
 
     var fileData: Data { original ?? Data(LyricFiles.ttml(document, song: song).utf8) }
 
+    fileprivate var desktopJSON: String? {
+        guard filename.lowercased().hasSuffix(".json"), let original else { return nil }
+        return String(data: original, encoding: .utf8)
+    }
+
     fileprivate var transferText: (kind: String, text: String) {
         if filename.lowercased().hasSuffix(".lrc"), let original, let text = String(data: original, encoding: .utf8) {
             return ("lrc", text)
         }
+        if document.instrumental, let desktopJSON { return ("json", desktopJSON) }
         return ("ttml", LyricFiles.desktopTTML(document, song: song))
     }
 }
@@ -84,7 +90,7 @@ private enum LibraryError: LocalizedError {
         case .invalidTransfer: return "Choose a supported Lyssna settings export (version 1)."
         case .largeTransfer: return "Lyssna settings exports must be under 100 MB."
         case .tooManySongs: return "The library supports up to 10,000 saved songs."
-        case .unsupportedLyrics: return "Choose lyrics in TTML, XML, or LRC format."
+        case .unsupportedLyrics: return "Choose TTML, XML, LRC, or Lyssna for Windows JSON lyrics."
         case .duplicateTrack: return "Another file in this import already matched the song."
         case .unreadableStorage: return "Lyssna could not read the lyrics library stored on this device."
         }
@@ -249,7 +255,10 @@ final class LyricLibrary: ObservableObject {
             guard export.text.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
             var track: [String: Any] = ["uri": entry.id, "kind": export.kind, "text": export.text,
                                         "name": entry.song.title, "artists": entry.song.artist]
-            if export.kind == "ttml", entry.document.timing != .text, entry.document.offset != 0 {
+            if export.kind == "ttml", let json = entry.desktopJSON {
+                guard json.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+                track["iosLyricsJSON"] = json
+            } else if export.kind == "ttml", entry.document.timing != .text, entry.document.offset != 0 {
                 let native = LyricFiles.ttml(entry.document, song: entry.song)
                 guard native.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
                 track["iosTTML"] = native
@@ -268,7 +277,7 @@ final class LyricLibrary: ObservableObject {
         return data
     }
 
-    func importTransfer(_ data: Data, into preferences: LyssnaPreferences) throws -> BulkImportResult {
+    func importTransfer(_ data: Data, into preferences: LyssnaPreferences, matching songs: [Song] = []) throws -> BulkImportResult {
         guard data.count <= Self.transferLimit else { throw LibraryError.largeTransfer }
         guard let export = try JSONSerialization.jsonObject(with: data) as? [String: Any],
               export["format"] as? String == "lyssna-settings", export["version"] as? Int == 1,
@@ -291,32 +300,48 @@ final class LyricLibrary: ObservableObject {
         var entries = [SavedLyrics]()
         var seen = Set<String>()
         var result = BulkImportResult()
+        let knownKeys = transferTrackKeys(songs)
         for item in items {
             let name = (item["name"] as? String).flatMap { $0.stripped.isEmpty ? nil : $0 } ?? item["uri"] as? String ?? "Lyrics"
             do {
-                guard let value = item["uri"] as? String, let uri = association(value) else { throw LibraryError.unknownTrack }
+                let uriValue = item["uri"] as? String ?? ""
+                let linkedURI = uriValue.isEmpty ? ((item["key"] as? String).flatMap { knownKeys[$0] }) : association(uriValue)
+                guard let uri = linkedURI else { throw LibraryError.unknownTrack }
                 guard !seen.contains(uri) else { throw LibraryError.duplicateTrack }
-                guard let kind = item["kind"] as? String, ["ttml", "lrc"].contains(kind),
+                guard let kind = item["kind"] as? String, ["ttml", "lrc", "json"].contains(kind),
                       let text = item["text"] as? String else { throw LibraryError.unsupportedLyrics }
                 let nativeText = kind == "ttml" && nativeSettings != nil ? item["iosTTML"] as? String : nil
                 let nativeData = nativeText.map { Data($0.utf8) }
                 let original: Data
                 let imported: LyricDocument
-                if let nativeData, let native = try? LyricFiles.parse(nativeData) {
+                let fileKind: String
+                if kind == "ttml", nativeSettings != nil, let json = item["iosLyricsJSON"] as? String,
+                   let native = try? DesktopLyrics.decode(Data(json.utf8), duration: 0, source: .local) {
+                    original = Data(json.utf8)
+                    imported = native
+                    fileKind = "json"
+                } else if let nativeData, let native = try? LyricFiles.parse(nativeData) {
                     original = nativeData
                     imported = native
+                    fileKind = "ttml"
                 } else {
                     original = Data(text.utf8)
-                    imported = try LyricFiles.parse(original)
+                    imported = try kind == "json"
+                        ? DesktopLyrics.decode(original, duration: 0, source: .local)
+                        : LyricFiles.parse(original)
+                    fileKind = kind
                 }
                 let artwork = (item["image"] as? String).flatMap(URL.init(string:)).flatMap { url in
                     url.scheme?.lowercased() == "https" ? url : nil
                 }
-                let title = item["name"] as? String ?? imported.title ?? uri
-                let song = Song(uri: uri, title: title, artist: item["artists"] as? String ?? imported.artist ?? "",
-                                isrc: imported.isrc, artwork: artwork)
+                let known = songs.first { $0.uri == uri } ?? persistent[uri]?.song
+                let title = (item["name"] as? String).flatMap { $0.stripped.isEmpty ? nil : $0 } ?? imported.title
+                let song = Song(uri: uri, title: title ?? known?.title ?? uri,
+                                artist: (item["artists"] as? String).flatMap { $0.stripped.isEmpty ? nil : $0 }
+                                    ?? imported.artist ?? known?.artist ?? "", album: known?.album ?? "",
+                                duration: known?.duration ?? 0, isrc: imported.isrc ?? known?.isrc, artwork: artwork ?? known?.artwork)
                 seen.insert(uri)
-                entries.append(entry(for: song, document: imported, name: name + "." + kind, original: original))
+                entries.append(entry(for: song, document: imported, name: name + "." + fileKind, original: original))
             } catch {
                 result.issues.append(BulkImportIssue(name: name, reason: error.localizedDescription))
             }
@@ -325,6 +350,15 @@ final class LyricLibrary: ObservableObject {
         preferences.values = newSettings
         result.imported = entries.count
         return result
+    }
+
+    private func transferTrackKeys(_ songs: [Song]) -> [String: String] {
+        let uris = Set(songs.map(\.uri) + Array(persistent.keys))
+        return uris.reduce(into: [:]) { keys, uri in
+            guard let uri = association(uri) else { return }
+            let digest = SHA256.hash(data: Data(uri.utf8)).map { String(format: "%02x", $0) }.joined()
+            keys[digest] = uri
+        }
     }
 
     static func readTransferFile(_ url: URL) throws -> Data {
