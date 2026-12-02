@@ -101,6 +101,7 @@ private struct StageView: View {
     @State private var dragOffset = CGSize.zero
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
+    @State private var showSync = false
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
@@ -145,7 +146,10 @@ private struct StageView: View {
         }
         .foregroundStyle(LyssnaColor.paper)
         .modifier(LyricTranslationModifier(request: translation, completed: finishTranslation))
-        .onChange(of: song?.uri) { _, _ in translation = nil }
+        .onChange(of: song?.uri) { _, _ in
+            translation = nil
+            showSync = false
+        }
         .alert("Translation", isPresented: present($translationNotice), actions: {
             Button("OK", role: .cancel) { translationNotice = nil }
         }, message: { Text(translationNotice ?? "") })
@@ -167,6 +171,14 @@ private struct StageView: View {
             }
             Spacer(minLength: 2)
             if modeOverride == nil { layoutMenu }
+            if let song, session.document.map({ $0.timing != .text || settings.estimateWords }) == true {
+                GlassIcon(icon: "metronome", label: "Adjust lyrics timing", glass: settings.glass,
+                          selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
+                    .popover(isPresented: $showSync, arrowEdge: .top) {
+                        SongSyncPanel(preferences: preferences, song: song)
+                            .presentationCompactAdaptation(.popover)
+                    }
+            }
             stageMenu
         }
     }
@@ -477,6 +489,52 @@ private struct StageView: View {
                     y: min(max(dragOffset.height + dragging.height, -maxY), maxY))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+}
+
+private struct SongSyncPanel: View {
+    @ObservedObject var preferences: LyssnaPreferences
+    let song: Song
+    @Environment(\.dismiss) private var dismiss
+
+    private var millisecondDelay: Int {
+        Int(((preferences.values.songOffsets[song.uri] ?? 0) * 1_000).rounded())
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                Text("Song timing").font(.headline).accessibilityAddTraits(.isHeader)
+                Spacer()
+                Button("Done") { dismiss() }
+            }
+            Text(song.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text(String(format: "%+d ms", millisecondDelay))
+                .font(.title2.monospacedDigit().weight(.semibold))
+                .accessibilityLabel("Song delay")
+                .accessibilityValue(Text(String(format: "%+d milliseconds", millisecondDelay)))
+            HStack {
+                Button("Earlier", systemImage: "minus") { nudge(-50) }
+                    .disabled(millisecondDelay <= -10_000)
+                Spacer()
+                Button("Later", systemImage: "plus") { nudge(50) }
+                    .disabled(millisecondDelay >= 10_000)
+            }
+            .buttonStyle(.bordered)
+            .accessibilityHint("Adjust by 50 milliseconds")
+            Button("Reset song timing") { setDelay(0) }
+                .disabled(millisecondDelay == 0)
+        }
+        .padding(16)
+        .frame(idealWidth: 258)
+        .tint(LyssnaColor.mint)
+    }
+
+    private func nudge(_ delta: Int) { setDelay(min(10_000, max(-10_000, millisecondDelay + delta))) }
+
+    private func setDelay(_ milliseconds: Int) {
+        if milliseconds == 0 { preferences.values.songOffsets.removeValue(forKey: song.uri) }
+        else { preferences.values.songOffsets[song.uri] = Double(milliseconds) / 1_000 }
     }
 }
 

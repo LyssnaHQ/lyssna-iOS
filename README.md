@@ -3,6 +3,7 @@
 Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from Now Playing or **Lyssna** from Spotify’s profile and settings pages.
 
 - Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
+- Use the metronome in the lyrics stage to adjust timing for the current song while it plays.
 - Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, animation, and pinned credits. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
 - Floating captions follow word timing and can show translations and romanization under the current line.
 - Translate missing lines into the device language where Apple Translation is available. Lyric pulse follows lyric timestamps.
