@@ -233,10 +233,13 @@ struct SettingsScreen: View {
 
     private var declutter: some View {
         Form {
+            Section("Home and Search") {
+                declutterRows([.homePromos, .homePreviews, .homePills, .homeEpisodeShelves, .searchPreviews])
+            }
             Section {
-                ForEach(DeclutterItem.allCases) { item in
-                    Toggle(item.title, isOn: membership($preferences.values.declutter, item))
-                }
+                declutterRows([.playerExtras, .playerAssistant, .playerArtistInfo, .playerPromotions, .playerStockLyrics, .canvas])
+            } header: {
+                Text("Now Playing")
             } footer: {
                 Text("Reopen the Spotify page to refresh its layout.")
             }
@@ -245,6 +248,12 @@ struct SettingsScreen: View {
             }
         }
         .navigationTitle("Declutter")
+    }
+
+    private func declutterRows(_ items: [DeclutterItem]) -> some View {
+        ForEach(items) { item in
+            Toggle(item.title, isOn: membership($preferences.values.declutter, item))
+        }
     }
 }
 

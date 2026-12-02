@@ -457,30 +457,58 @@ static BOOL hasMarker(NSString *name, NSArray<NSString *> *markers) {
     return NO;
 }
 
-static BOOL containsElement(UIView *root, NSArray<NSString *> *markers) {
+// Each rule starts with its preference key. An empty key keeps a matching
+// surface visible and takes precedence over the rules following it.
+static NSString *matchingClutter(UIView *root, NSArray<NSArray<NSString *> *> *rules) {
+    NSUInteger winner = rules.count;
     NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:root];
-    for (NSUInteger index = 0; index < pending.count && index < 100; index++) {
+    for (NSUInteger index = 0; winner > 0 && index < pending.count && index < 100; index++) {
         UIView *node = pending[index];
-        if (hasMarker(NSStringFromClass(node.class), markers) ||
-            (node.accessibilityIdentifier && hasMarker(node.accessibilityIdentifier, markers))) return YES;
+        NSString *type = NSStringFromClass(node.class);
+        NSString *identifier = node.accessibilityIdentifier;
+        for (NSUInteger ruleIndex = 0; ruleIndex < winner; ruleIndex++) {
+            NSArray<NSString *> *rule = rules[ruleIndex];
+            for (NSUInteger marker = 1; marker < rule.count; marker++) {
+                if ([type containsString:rule[marker]] || [identifier containsString:rule[marker]]) {
+                    winner = ruleIndex;
+                    break;
+                }
+            }
+        }
         if (pending.count < 100) [pending addObjectsFromArray:node.subviews];
     }
-    return NO;
+    NSString *item = winner < rules.count ? rules[winner].firstObject : nil;
+    return item.length ? item : nil;
 }
 
 static NSString *clutterItem(UICollectionViewCell *cell) {
     UIView *content = cell.contentView.subviews.firstObject;
     if (!content) return nil;
     NSString *scope = NSStringFromClass(content.class);
+    static NSArray<NSArray<NSString *> *> *home, *browse, *player;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        home = @[
+            @[@"homePromos", @"Discovery_PromoElementImpl", @"Home_PromoElement"],
+            @[@"", @"Discovery_DJElementKit", @"DJMDCView"],
+            @[@"homeEpisodeShelves", @"ActionCardCarouselElement"],
+            @[@"homePreviews", @"Discovery_PreviewElementImpl", @"MediumCardAnimatingLayout", @"WatchFeedCarouselEntryPointElement"]
+        ];
+        browse = @[@[@"searchPreviews", @"WatchFeedCarouselEntryPointElement", @"Discovery_PreviewElementImpl"]];
+        player = @[
+            @[@"playerStockLyrics", @"Lyrics_CardElementImpl"],
+            @[@"playerAssistant", @"Martini_NPVCardProviderImpl"],
+            @[@"playerArtistInfo", @"ArtistAbout", @"CreatorBiographyCard"],
+            @[@"playerPromotions", @"VideoRecommendations_", @"OnTourEventCard", @"Merch_CardElementImpl"],
+            @[@"playerExtras", @"RelatedContentRecommendations", @"ArtistRecommendation", @"MusicRecommendations"]
+        ];
+    });
     if ([scope containsString:@"Home_EvoPageImpl"] && [scope containsString:@"HomeStructure"]) {
-        if (containsElement(content, @[@"Discovery_PromoElementImpl", @"Home_PromoElement"])) return @"homePromos";
-        if (containsElement(content, @[@"Discovery_DJElementKit", @"DJMDCView"])) return nil;
-        if (containsElement(content, @[@"Discovery_PreviewElementImpl", @"MediumCardAnimatingLayout", @"WatchFeedCarouselEntryPointElement"])) return @"homePreviews";
+        return matchingClutter(content, home);
     } else if ([scope containsString:@"Browse_BrowsePageImpl"] && [scope containsString:@"BrowseStructure"]) {
-        if (containsElement(content, @[@"WatchFeedCarouselEntryPointElement", @"Discovery_PreviewElementImpl"])) return @"searchPreviews";
+        return matchingClutter(content, browse);
     } else if ([scope containsString:@"NowPlaying_ScrollAPI"]) {
-        if (containsElement(content, @[@"RelatedContentRecommendations", @"ArtistRecommendation", @"MusicRecommendations"])) return @"playerExtras";
-        if (containsElement(content, @[@"Martini_NPVCardProviderImpl"])) return @"playerAssistant";
+        return matchingClutter(content, player);
     }
     return nil;
 }

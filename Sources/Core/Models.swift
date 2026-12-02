@@ -297,7 +297,8 @@ struct MotionPreset: Codable, Equatable {
 }
 
 enum DeclutterItem: String, CaseIterable, Codable, Identifiable {
-    case homePromos, homePreviews, homePills, playerExtras, playerAssistant, canvas, searchPreviews
+    case homePromos, homePreviews, homePills, homeEpisodeShelves, searchPreviews
+    case playerExtras, playerAssistant, playerArtistInfo, playerPromotions, playerStockLyrics, canvas
 
     var id: Self { self }
 
@@ -306,9 +307,13 @@ enum DeclutterItem: String, CaseIterable, Codable, Identifiable {
         case .homePromos: return "Home promos"
         case .homePreviews: return "Home previews"
         case .homePills: return "Home filter pills"
-        case .playerExtras: return "Now Playing recommendations"
-        case .playerAssistant: return "Now Playing assistant"
-        case .canvas: return "Now Playing Canvas"
+        case .homeEpisodeShelves: return "Episode shelves"
+        case .playerExtras: return "Recommendations"
+        case .playerAssistant: return "Assistant"
+        case .playerArtistInfo: return "Artist biographies"
+        case .playerPromotions: return "Videos, live events and merch"
+        case .playerStockLyrics: return "Spotify lyrics card"
+        case .canvas: return "Canvas"
         case .searchPreviews: return "Search previews"
         }
     }
