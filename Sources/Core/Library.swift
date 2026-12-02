@@ -39,7 +39,7 @@ struct SavedLyrics: Codable, Equatable, Identifiable {
         if filename.lowercased().hasSuffix(".lrc"), let original, let text = String(data: original, encoding: .utf8) {
             return ("lrc", text)
         }
-        return ("ttml", LyricFiles.ttml(document, song: song))
+        return ("ttml", LyricFiles.desktopTTML(document, song: song))
     }
 }
 
@@ -128,11 +128,15 @@ final class LyricLibrary: ObservableObject {
     }
 
     func document(for song: Song) -> LyricDocument? {
-        if let temporary, temporary.id == song.uri { return temporary.document }
-        return session[song.uri] ?? persistent[song.uri]?.document
+        temporaryDocument(for: song) ?? session[song.uri] ?? persistent[song.uri]?.document
     }
 
-    func isTemporary(_ song: Song) -> Bool { temporary?.id == song.uri }
+    func temporaryDocument(for song: Song) -> LyricDocument? {
+        guard temporary?.id == song.uri else { return nil }
+        return temporary?.document
+    }
+
+    func isTemporary(_ song: Song) -> Bool { temporaryDocument(for: song) != nil }
 
     func trackChanged(to song: Song?) {
         guard let temporary, temporary.id != song?.uri else { return }
@@ -245,6 +249,11 @@ final class LyricLibrary: ObservableObject {
             guard export.text.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
             var track: [String: Any] = ["uri": entry.id, "kind": export.kind, "text": export.text,
                                         "name": entry.song.title, "artists": entry.song.artist]
+            if export.kind == "ttml", entry.document.timing != .text, entry.document.offset != 0 {
+                let native = LyricFiles.ttml(entry.document, song: entry.song)
+                guard native.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+                track["iosTTML"] = native
+            }
             if let artwork = entry.song.artwork { track["image"] = artwork.absoluteString }
             return track
         }
@@ -271,8 +280,9 @@ final class LyricLibrary: ObservableObject {
         let plugin = source == "plugin" ? export["plugin"] as? [String: Any] : nil
         guard source == "plugin" ? plugin != nil : standalone != nil else { throw LibraryError.invalidTransfer }
 
+        let nativeSettings = export["ios"] as? [String: Any]
         let newSettings: LyssnaSettings
-        if let native = export["ios"] as? [String: Any] {
+        if let native = nativeSettings {
             newSettings = try JSONDecoder().decode(LyssnaSettings.self, from: JSONSerialization.data(withJSONObject: native))
         } else {
             newSettings = DesktopPreferences.update(preferences.values, standalone: standalone ?? [:], plugin: plugin)
@@ -288,8 +298,17 @@ final class LyricLibrary: ObservableObject {
                 guard !seen.contains(uri) else { throw LibraryError.duplicateTrack }
                 guard let kind = item["kind"] as? String, ["ttml", "lrc"].contains(kind),
                       let text = item["text"] as? String else { throw LibraryError.unsupportedLyrics }
-                let original = Data(text.utf8)
-                let imported = try LyricFiles.parse(original)
+                let nativeText = kind == "ttml" && nativeSettings != nil ? item["iosTTML"] as? String : nil
+                let nativeData = nativeText.map { Data($0.utf8) }
+                let original: Data
+                let imported: LyricDocument
+                if let nativeData, let native = try? LyricFiles.parse(nativeData) {
+                    original = nativeData
+                    imported = native
+                } else {
+                    original = Data(text.utf8)
+                    imported = try LyricFiles.parse(original)
+                }
                 let artwork = (item["image"] as? String).flatMap(URL.init(string:)).flatMap { url in
                     url.scheme?.lowercased() == "https" ? url : nil
                 }

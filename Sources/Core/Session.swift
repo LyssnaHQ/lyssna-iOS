@@ -24,15 +24,37 @@ import Observation
     @ObservationIgnored private var cache = [Lookup: Entry]()
     @ObservationIgnored private var displayedSong: String?
     @ObservationIgnored private var readings = [String: [String: String]]()
+    @ObservationIgnored private var activeLoad: Load?
 
     private struct Lookup: Hashable {
         var uri: String
         var source: LyricSource
+        var title: String
+        var artist: String
+        var album: String
+        var isrc: String?
+        var duration: TimeInterval
+
+        init(_ source: LyricSource, song: Song) {
+            uri = song.uri
+            self.source = source
+            title = song.title
+            artist = song.artist
+            album = song.album
+            isrc = song.recordingCode
+            duration = song.duration.isFinite ? max(0, song.duration) : 0
+        }
     }
 
     private struct Entry {
         var document: LyricDocument?
         var expires: Date
+    }
+
+    private struct Load {
+        var id: UUID
+        var request: Request
+        var task: Task<Void, Never>
     }
 
     struct Request: Equatable {
@@ -41,6 +63,11 @@ import Observation
         var disabled: Set<LyricSource>
         var preferred: LyricSource?
         var revision: Int
+
+        var sources: [LyricSource] {
+            var excluded = disabled
+            return ([preferred].compactMap { $0 } + order).filter { excluded.insert($0).inserted }
+        }
     }
 
     init(playback: Playback? = nil, preview: Bool = false) {
@@ -49,7 +76,7 @@ import Observation
         preferences = .shared
         library = .shared
         service = .shared
-        self.playback.trackChanged = { [library] song in library.trackChanged(to: song) }
+        self.playback.trackChanged = { [weak self] song in self?.trackChanged(to: song) }
     }
 
     var request: Request {
@@ -64,6 +91,26 @@ import Observation
     }
 
     func load(_ request: Request) async {
+        guard isCurrent(request) else { return }
+        if let activeLoad, activeLoad.request == request {
+            await activeLoad.task.value
+            return
+        }
+        cancelLoad()
+        let id = UUID()
+        // The stage and floating captions may await the same lookup. Closing
+        // one view must not cancel the other view's lyrics.
+        let task = Task { [weak self] in
+            guard let self else { return }
+            await self.resolve(request)
+            if self.activeLoad?.id == id { self.activeLoad = nil }
+        }
+        activeLoad = Load(id: id, request: request, task: task)
+        await task.value
+    }
+
+    private func resolve(_ request: Request) async {
+        guard isCurrent(request) else { return }
         guard let song = request.song else {
             document = nil
             motionCover = nil
@@ -76,40 +123,36 @@ import Observation
             document = nil
         }
         displayedSong = song.uri
-        if let local = library.document(for: song), !request.disabled.contains(.local), request.preferred == nil || request.preferred == .local {
-            install(local, song: song)
+        if let temporary = library.temporaryDocument(for: song) {
+            install(temporary, song: song)
             return
         }
+        if document == nil { state = .loading }
+        let sources = request.sources
+        var reachedSource = false
+        var failure: String?
+        for source in sources {
+            guard isCurrent(request) else { return }
+            do {
+                let result = try await lyrics(from: source, for: song, request: request)
+                guard isCurrent(request) else { return }
+                reachedSource = true
+                if let result, result.usable {
+                    let resolved = await preferWordSync(over: result, song: song, request: request, sources: sources)
+                    guard isCurrent(request) else { return }
+                    install(resolved, song: song)
+                    return
+                }
+            } catch {
+                guard isCurrent(request) else { return }
+                failure = error.localizedDescription
+            }
+        }
+        guard isCurrent(request) else { return }
         if preview, let fixture = fixtures[song.uri] {
             install(fixture, song: song)
             return
         }
-        state = .loading
-        let sources = ([request.preferred].compactMap { $0 } + request.order)
-            .reduce(into: [LyricSource]()) { order, source in
-                if !order.contains(source), !request.disabled.contains(source) { order.append(source) }
-            }
-        var reachedSource = false
-        var failure: String?
-        for source in sources {
-            guard !Task.isCancelled, playback.song?.uri == song.uri else { return }
-            do {
-                let result = try await lyrics(from: source, for: song)
-                guard !Task.isCancelled, playback.song?.uri == song.uri else { return }
-                reachedSource = true
-                if let result, result.usable {
-                    let resolved = await preferWordSync(over: result, song: song, request: request, sources: sources)
-                    guard !Task.isCancelled, playback.song?.uri == song.uri else { return }
-                    install(resolved, song: song)
-                    return
-                }
-            } catch is CancellationError {
-                return
-            } catch {
-                failure = error.localizedDescription
-            }
-        }
-        guard !Task.isCancelled, playback.song?.uri == song.uri else { return }
         document = nil
         if let failure, !reachedSource { state = .failed(failure) }
         else { state = .unavailable }
@@ -122,10 +165,10 @@ import Observation
             library.reload(song)
             cache = cache.filter { $0.key.uri != song.uri }
         }
-        revision += 1
+        invalidateLoad()
     }
 
-    func localLyricsChanged() { revision += 1 }
+    func localLyricsChanged() { invalidateLoad() }
 
     func acceptPreviewLyrics(_ document: LyricDocument, for song: Song) {
         fixtures[song.uri] = document
@@ -154,36 +197,77 @@ import Observation
         }
         nativePayloads[uri] = data.hashValue
         native[uri] = document
-        let currentOrder = [request.preferred].compactMap { $0 } + request.order
-        let nativeRank = currentOrder.firstIndex(of: .spotify) ?? Int.max
+        let current = request
+        let currentOrder = current.sources
+        guard let song = current.song, song.uri == uri, !library.isTemporary(song),
+              let nativeRank = currentOrder.firstIndex(of: .spotify) else { return }
         let shownRank = self.document.flatMap { currentOrder.firstIndex(of: $0.source) } ?? Int.max
-        if playback.song?.uri == uri, !request.disabled.contains(.spotify), nativeRank <= shownRank {
-            revision += 1
+        if activeLoad?.request == current || nativeRank <= shownRank {
+            invalidateLoad()
+        }
+    }
+
+    func invalidateNativeLyrics(for uri: String) {
+        guard let uri = uri.spotifyTrackURI else { return }
+        let removed = native.removeValue(forKey: uri)
+        nativePayloads.removeValue(forKey: uri)
+        let current = request
+        guard current.song?.uri == uri else { return }
+        let visible = displayedSong == uri && document?.source == .spotify
+        if visible {
+            document = nil
+            state = .loading
+        }
+        if visible || (removed != nil && current.sources.contains(.spotify) && activeLoad?.request == current) {
+            invalidateLoad()
         }
     }
 
     func loadMotionCover(for song: Song) async {
         guard !preview, song.motionCover == nil,
               let url = try? await remote.motionCover(for: song),
-              !Task.isCancelled, playback.song?.uri == song.uri else { return }
+              !Task.isCancelled, playback.song == song else { return }
         motionCover = url
     }
 
-    private func lyrics(from source: LyricSource, for song: Song) async throws -> LyricDocument? {
+    private func trackChanged(to song: Song?) {
+        cancelLoad()
+        library.trackChanged(to: song)
+        displayedSong = song?.uri
+        document = nil
+        motionCover = song?.motionCover
+        state = song == nil ? .noSong : .loading
+    }
+
+    private func isCurrent(_ request: Request) -> Bool {
+        !Task.isCancelled && request == self.request
+    }
+
+    private func cancelLoad() {
+        activeLoad?.task.cancel()
+        activeLoad = nil
+    }
+
+    private func invalidateLoad() {
+        cancelLoad()
+        revision &+= 1
+    }
+
+    private func lyrics(from source: LyricSource, for song: Song, request: Request) async throws -> LyricDocument? {
         switch source {
         case .local: return library.document(for: song)
         case .spotify: return native[song.uri]
         default:
             guard !preview else { return nil }
-            let key = Lookup(uri: song.uri, source: source)
+            let key = Lookup(source, song: song)
             if let hit = cache[key], hit.expires > Date() { return hit.document }
             let result = try await remote.fetch(source, for: song)
-            if !Task.isCancelled {
-                if cache.count >= 128, let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {
-                    cache.removeValue(forKey: oldest)
-                }
-                cache[key] = Entry(document: result, expires: Date().addingTimeInterval(result == nil ? 40 : 240))
+            guard isCurrent(request) else { return nil }
+            if cache[key] == nil, cache.count >= 128,
+               let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {
+                cache.removeValue(forKey: oldest)
             }
+            cache[key] = Entry(document: result, expires: Date().addingTimeInterval(result == nil ? 40 : 240))
             return result
         }
     }
@@ -197,8 +281,8 @@ import Observation
         guard result.source == .apple, result.timing != .word, !result.instrumental,
               request.preferred != .apple, let index = sources.firstIndex(of: .apple) else { return result }
         for candidate in sources.dropFirst(index + 1) where candidate == .spicy || candidate == .lrcred {
-            guard !Task.isCancelled else { break }
-            if let alternate = try? await lyrics(from: candidate, for: song), alternate.timing == .word {
+            guard isCurrent(request) else { break }
+            if let alternate = try? await lyrics(from: candidate, for: song, request: request), alternate.timing == .word {
                 return alternate
             }
         }
@@ -217,25 +301,85 @@ import Observation
     private static func decodeSpotify(_ data: Data) -> LyricDocument? {
         struct Payload: Decodable {
             struct Line: Decodable {
-                var startTimeMs: String
-                var endTimeMs: String?
+                var start: TimeInterval?
+                var end: TimeInterval?
                 var words: String
+                var translation: String?
+
+                private enum CodingKeys: String, CodingKey { case startTimeMs, endTimeMs, words, translation }
+
+                init(from decoder: any Decoder) throws {
+                    guard let fields = try? decoder.container(keyedBy: CodingKeys.self) else {
+                        words = ""
+                        return
+                    }
+                    func timestamp(_ key: CodingKeys) -> TimeInterval? {
+                        let milliseconds = (try? fields.decode(Double.self, forKey: key))
+                            ?? (try? fields.decode(String.self, forKey: key)).flatMap(Double.init)
+                        guard let milliseconds, milliseconds.isFinite, milliseconds >= 0 else { return nil }
+                        return milliseconds / 1_000
+                    }
+                    start = timestamp(.startTimeMs)
+                    end = timestamp(.endTimeMs)
+                    words = (try? fields.decode(String.self, forKey: .words)) ?? ""
+                    translation = try? fields.decode(String.self, forKey: .translation)
+                }
             }
-            var syncType: String
-            var lines: [Line]
+
+            struct Alternative: Decodable {
+                var language: String?
+                var lines: [String]
+
+                private enum CodingKeys: String, CodingKey { case language, lines }
+
+                init(from decoder: any Decoder) throws {
+                    let fields = try? decoder.container(keyedBy: CodingKeys.self)
+                    language = try? fields?.decode(String.self, forKey: .language)
+                    lines = (try? fields?.decode([String].self, forKey: .lines)) ?? []
+                }
+            }
+
+            var syncType: String?
+            var lines: [Line]?
             var providerDisplayName: String?
             var isInstrumental: Bool?
+            var alternatives: [Alternative]?
+
+            private enum CodingKeys: String, CodingKey { case syncType, lines, providerDisplayName, isInstrumental, alternatives }
+
+            init(from decoder: any Decoder) throws {
+                let fields = try decoder.container(keyedBy: CodingKeys.self)
+                syncType = try? fields.decode(String.self, forKey: .syncType)
+                lines = try? fields.decode([Line].self, forKey: .lines)
+                providerDisplayName = try? fields.decode(String.self, forKey: .providerDisplayName)
+                isInstrumental = try? fields.decode(Bool.self, forKey: .isInstrumental)
+                alternatives = try? fields.decode([Alternative].self, forKey: .alternatives)
+            }
         }
         struct Envelope: Decodable { var lyrics: Payload }
         guard data.count <= 4_194_304 else { return nil }
         let decoder = JSONDecoder()
         guard let lyrics = (try? decoder.decode(Envelope.self, from: data))?.lyrics
             ?? (try? decoder.decode(Payload.self, from: data)) else { return nil }
-        let lines = lyrics.lines.map {
-            LyricLine(text: $0.words, start: (Double($0.startTimeMs) ?? 0) / 1_000,
-                      end: (Double($0.endTimeMs ?? "") ?? 0) / 1_000)
+        let original = lyrics.lines ?? []
+        let aligned = (lyrics.alternatives ?? []).filter { $0.lines.count == original.count }
+        func languageCode(_ identifier: String?) -> String? {
+            identifier?.split(whereSeparator: { $0 == "-" || $0 == "_" }).first?.lowercased()
         }
-        return LyricDocument(lines: lines, timing: lyrics.syncType == "LINE_SYNCED" ? .line : .text,
+        let preferred = Locale.preferredLanguages.lazy.compactMap { language in
+            aligned.first { languageCode($0.language) == languageCode(language) }
+        }.first ?? aligned.first
+        let timed = lyrics.syncType == "LINE_SYNCED"
+        let lines = original.prefix(2_000).enumerated().compactMap { index, entry -> LyricLine? in
+            let words = entry.words.stripped
+            guard words.contains(where: { !$0.isWhitespace && !"♪♫♬".contains($0) }),
+                  !timed || entry.start != nil else { return nil }
+            let translated = entry.translation?.stripped ?? ""
+            return LyricLine(text: words, start: timed ? entry.start ?? 0 : 0,
+                             end: timed ? entry.end ?? 0 : 0,
+                             translation: translated.isEmpty ? preferred?.lines[index].stripped ?? "" : translated)
+        }
+        return LyricDocument(lines: lines, timing: timed ? .line : .text,
                              source: .spotify, instrumental: lyrics.isInstrumental == true,
                              credit: lyrics.providerDisplayName)
     }

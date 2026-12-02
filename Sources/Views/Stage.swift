@@ -43,7 +43,7 @@ struct LyssnaRoot: View {
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
                         case .files: LyricFilesScreen(session: session)
-                        case .creator: CreatorScreen(session: session)
+                        case .creator: CreatorSheet(session: session)
                         case .track: TrackScreen(session: session, hostActions: hostActions)
                         }
                     }
@@ -66,6 +66,22 @@ struct LyssnaRoot: View {
     private struct MotionRequest: Equatable {
         var song: Song?
         var enabled: Bool
+    }
+}
+
+struct CreatorSheet: View {
+    let session: LyssnaSession
+
+    var body: some View {
+        if #available(iOS 18.0, *) {
+            creator.presentationSizing(.page)
+        } else {
+            creator
+        }
+    }
+
+    private var creator: some View {
+        CreatorScreen(session: session).tint(LyssnaColor.mint)
     }
 }
 
@@ -119,9 +135,9 @@ private struct StageView: View {
                           gravity: settings.effects.contains(.gravity), focus: focus,
                           brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur)
                 .overlay(alignment: .bottom) {
-                    if settings.effects.contains(.pulse), !reduceMotion, let document = session.document {
+                    if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
                         LyricPulse(playback: session.playback, lines: document.lines,
-                                   offset: session.offset + document.offset)
+                                   offset: session.offset + document.offset, opacity: settings.pulseOpacity)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -345,7 +361,8 @@ private struct StageView: View {
         if let document = session.document {
             if settings.pinnedCredits || !(document.creditLinks ?? []).isEmpty {
                 ScrollView {
-                    LyricCredits(document: document, showsDetails: settings.pinnedCredits)
+                    LyricCredits(document: document, showsDetails: settings.pinnedCredits,
+                                 showsWriters: settings.pinnedWriters)
                         .frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .scrollBounceBehavior(.basedOnSize)

@@ -15,6 +15,14 @@ enum LyricReviewerMode: String, CaseIterable, Codable, Identifiable {
     }
 }
 
+enum PinnedCreditMode: String, CaseIterable, Identifiable {
+    case off = "Off"
+    case contributors = "Without songwriters"
+    case full = "Full credits"
+
+    var id: Self { self }
+}
+
 struct LyssnaSettings: Codable, Equatable {
     var mode: StageMode = .stage
     var background: StageBackground = .animated
@@ -26,6 +34,7 @@ struct LyssnaSettings: Codable, Equatable {
     var glass = true
     var follow = true
     var followLead = 0.2
+    var smoothScroll = true
     var lyricAlignment: LyricAlignment = .natural
     var flipDuet = false
     var wideDuet = true
@@ -34,7 +43,13 @@ struct LyssnaSettings: Codable, Equatable {
     var showArtwork = true
     var showUpcoming = true
     var compactLyrics = false
+    var simpleLyrics = false
+    var minimalLyrics = false
+    var keepOverlaps = true
+    var highlighterRGB: Int?
+    var pulseOpacity = 0.4
     var pinnedCredits = true
+    var pinnedWriters = true
     var offset: TimeInterval = 0
     var songOffsets = [String: TimeInterval]()
     var effects: Set<LyricEffect> = [.translations, .romanization]
@@ -50,6 +65,13 @@ struct LyssnaSettings: Codable, Equatable {
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
+    var pinnedCreditMode: PinnedCreditMode {
+        get { !pinnedCredits ? .off : (pinnedWriters ? .full : .contributors) }
+        set {
+            pinnedCredits = newValue != .off
+            pinnedWriters = newValue == .full
+        }
+    }
 
     init() {}
 
@@ -69,6 +91,7 @@ struct LyssnaSettings: Codable, Equatable {
         glass = value(.glass, glass)
         follow = value(.follow, follow)
         followLead = value(.followLead, followLead)
+        smoothScroll = value(.smoothScroll, smoothScroll)
         lyricAlignment = value(.lyricAlignment, lyricAlignment)
         flipDuet = value(.flipDuet, flipDuet)
         wideDuet = value(.wideDuet, wideDuet)
@@ -77,7 +100,13 @@ struct LyssnaSettings: Codable, Equatable {
         showArtwork = value(.showArtwork, showArtwork)
         showUpcoming = value(.showUpcoming, showUpcoming)
         compactLyrics = value(.compactLyrics, compactLyrics)
+        simpleLyrics = value(.simpleLyrics, simpleLyrics)
+        minimalLyrics = value(.minimalLyrics, minimalLyrics)
+        keepOverlaps = value(.keepOverlaps, keepOverlaps)
+        highlighterRGB = try? container.decode(Int.self, forKey: .highlighterRGB)
+        pulseOpacity = value(.pulseOpacity, pulseOpacity)
         pinnedCredits = value(.pinnedCredits, pinnedCredits)
+        pinnedWriters = value(.pinnedWriters, pinnedWriters)
         offset = value(.offset, offset)
         songOffsets = value(.songOffsets, songOffsets)
         effects = value(.effects, effects)
@@ -101,6 +130,8 @@ struct LyssnaSettings: Codable, Equatable {
         backgroundBrightness = bounded(backgroundBrightness, within: 0.2...1.5, fallback: 1)
         backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)
         followLead = bounded(followLead, within: 0...1, fallback: 0.2)
+        pulseOpacity = bounded(pulseOpacity, within: 0...1, fallback: 0.4)
+        if let highlighterRGB, !(0...0xffffff).contains(highlighterRGB) { self.highlighterRGB = nil }
         offset = bounded(offset, within: -10...10, fallback: 0)
         songOffsets = songOffsets.filter { key, value in
             !key.isEmpty && key.utf8.count <= 512 && value.isFinite && abs(value) <= 10
@@ -167,7 +198,8 @@ enum DesktopPreferences {
         "color": "color", "none": "none", "legacy": "static", "default": "animated", "auto": "artist"
     ]
     private static let effectKeys: [LyricEffect: String] = [
-        .highlighter: "lyrics_highlighter", .gravity: "space_gravity", .translations: "lyrics_translations", .romanization: "romanized"
+        .highlighter: "lyrics_highlighter", .gravity: "space_gravity", .translations: "lyrics_translations",
+        .romanization: "romanized", .pulse: "lyrics_visualiser"
     ]
     private static let desktopFonts: [StageFont: String] = [
         .system: "", .rounded: "Arial Rounded MT Bold", .serif: "Times New Roman", .mono: "Courier New"
@@ -202,7 +234,7 @@ enum DesktopPreferences {
             "lyrics_font_enabled": settings.font != .system,
             "lyric_offset_ms": -settings.offset * 1_000,
             "lyric_song_offsets": settings.songOffsets.mapValues { -$0 * 1_000 },
-            "lyrics_pinned_footer": settings.pinnedCredits ? "full" : "off",
+            "lyrics_pinned_footer": !settings.pinnedCredits ? "off" : (settings.pinnedWriters ? "full" : "no_writers"),
             "lyrics_background": background,
             "lyrics_background_brightness": settings.backgroundBrightness * 100,
             "lyrics_background_blur": settings.backgroundBlur * maximumBlur,
@@ -214,7 +246,12 @@ enum DesktopPreferences {
             "lyrics_word_filter": wordCase,
             "lyrics_early_scroll": settings.followLead > 0,
             "lyrics_early_scroll_ms": settings.followLead * 1_000,
+            "lyrics_smooth_scroll": settings.smoothScroll,
             "lyrics_compact": settings.compactLyrics,
+            "lyrics_simple": settings.simpleLyrics,
+            "lyrics_minimal": settings.minimalLyrics,
+            "lyrics_keep_overlaps": settings.keepOverlaps,
+            "lyrics_visualiser_opacity": settings.pulseOpacity * 100,
             "lyrics_hide_artwork": !settings.showArtwork,
             "canvas_lyrics": settings.background == .canvas,
             "animated_covers": settings.background == .motionCover,
@@ -224,6 +261,7 @@ enum DesktopPreferences {
             "lyrics_sources_disabled": settings.disabledSources.map(\.rawValue).sorted(),
             "pinned_lyric_effects": settings.pinnedEffects.compactMap { effectKeys[$0] }.sorted()
         ]
+        if let color = settings.highlighterRGB { result["lyrics_highlighter_color"] = String(format: "#%06x", color) }
         for (effect, key) in effectKeys { result[key] = settings.effects.contains(effect) }
         return result
     }
@@ -274,6 +312,13 @@ enum DesktopPreferences {
             settings.followLead = LyssnaSettings().followLead
         }
         if let compact = values["lyrics_compact"] as? Bool { settings.compactLyrics = compact }
+        if let smooth = values["lyrics_smooth_scroll"] as? Bool { settings.smoothScroll = smooth }
+        if let simple = values["lyrics_simple"] as? Bool { settings.simpleLyrics = simple }
+        if let minimal = values["lyrics_minimal"] as? Bool { settings.minimalLyrics = minimal }
+        if let overlaps = values["lyrics_keep_overlaps"] as? Bool { settings.keepOverlaps = overlaps }
+        if let opacity = values["lyrics_visualiser_opacity"] as? Double { settings.pulseOpacity = opacity / 100 }
+        if let color = values["lyrics_highlighter_color"] as? String, color.count == 7, color.hasPrefix("#"),
+           let rgb = Int(color.dropFirst(), radix: 16) { settings.highlighterRGB = rgb }
         if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
         if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
@@ -282,7 +327,14 @@ enum DesktopPreferences {
         else if let font = font(from: values["lyric_font"]) { settings.font = font }
         if let font = font(from: values["ui_font"]) { settings.interfaceFont = font }
         if let value = values["lyric_offset_ms"] as? Double { settings.offset = -value / 1_000 }
-        if let value = values["lyrics_pinned_footer"] as? String { settings.pinnedCredits = value.lowercased() != "off" }
+        if let value = values["lyrics_pinned_footer"] as? String {
+            switch value.lowercased() {
+            case "off": settings.pinnedCreditMode = .off
+            case "no_writers", "no writers": settings.pinnedCreditMode = .contributors
+            case "full": settings.pinnedCreditMode = .full
+            default: break
+            }
+        }
         if let raw = values["ttml_reviewer"] as? String, let value = LyricReviewerMode(rawValue: raw) { settings.reviewer = value }
         if let value = values["experimental_word_sync"] as? Bool { settings.estimateWords = value }
         if let offsets = values["lyric_song_offsets"] as? [String: Double] {

@@ -3,10 +3,10 @@
 Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from Now Playing or **Lyssna** from Spotify’s profile and settings pages.
 
 - Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
-- Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, and animation. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
+- Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, animation, and pinned credits. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
 - Translate missing lines into the device language where Apple Translation is available. Lyric pulse follows lyric timestamps.
 - Import TTML, XML, and LRC for one load, one session, or persistent use. Bulk load with manual track matching or transfer compatible preferences and saved lyrics with Lyssna for Desktop.
-- Time lines, words, and syllables in TTML Creator. Open local audio for waveform and spectrogram views, review drafts, save for playback, or export TTML.
+- Time lines, words, and syllables in TTML Creator. Edit individual cue boundaries, seek to a cue, and resume timing from saved drafts. Open local audio for waveform and spectrogram views, review drafts, save for playback, or export TTML.
 - Hide selected Home, Search, and Now Playing surfaces. The track menu offers clean links, track details, queue, and audio routes.
 
 Spotify still handles playback, subscriptions, and account access.
@@ -22,6 +22,8 @@ xcrun simctl launch booted org.lyssna.preview
 ```
 
 Select one booted device or replace `booted` with a device ID if several are running. The preview uses original fixture lyrics and a playback clock. It supports iPhone, iPad, and an extra Cinema window when the Simulator supports multiple windows. The Spotify device IPA needs physical hardware. [Apple’s Simulator and device guide](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices)
+
+Append `--play`, `--creator`, or `--cinema` to the launch command to play the fixture or open a specific surface.
 
 Build a local package with Python 3, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
 

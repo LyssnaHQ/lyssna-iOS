@@ -8,6 +8,26 @@ enum LyssnaColor {
     static let lilac = Color(red: 0.86, green: 0.80, blue: 1)
     static let citron = Color(red: 0.99, green: 0.90, blue: 0.58)
 
+    static func rgb(_ value: Int) -> Color {
+        Color(red: Double((value >> 16) & 255) / 255, green: Double((value >> 8) & 255) / 255,
+              blue: Double(value & 255) / 255)
+    }
+
+    static func rgb(of color: Color) -> Int? {
+        var red: CGFloat = 0
+        var green: CGFloat = 0
+        var blue: CGFloat = 0
+        guard UIColor(color).getRed(&red, green: &green, blue: &blue, alpha: nil) else { return nil }
+        func byte(_ value: CGFloat) -> Int { Int((min(max(value, 0), 1) * 255).rounded()) }
+        return (byte(red) << 16) | (byte(green) << 8) | byte(blue)
+    }
+
+    static func markerInk(for color: Int?) -> Color {
+        guard let color else { return ink }
+        let luma = 0.2126 * Double((color >> 16) & 255) + 0.7152 * Double((color >> 8) & 255) + 0.0722 * Double(color & 255)
+        return luma < 125 ? paper : ink
+    }
+
     static func singer(_ singer: Singer) -> Color {
         switch singer {
         case .lead: return mint

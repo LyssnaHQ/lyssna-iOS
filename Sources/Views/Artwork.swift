@@ -153,6 +153,7 @@ struct LyricPulse: View {
     let playback: Playback
     let lines: [LyricLine]
     let offset: TimeInterval
+    let opacity: Double
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -172,7 +173,7 @@ struct LyricPulse: View {
                     let height = size.height * (0.035 + shape * emphasis * (0.28 + 0.23 * sin(phase)))
                     let rect = CGRect(x: Double(bar) * width + width * 0.21, y: size.height - height,
                                       width: width * 0.58, height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: width / 4), with: .color(tint.opacity(0.21)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: width / 4), with: .color(tint.opacity(opacity * 0.52)))
                 }
             }
             .frame(height: 144)

@@ -28,6 +28,8 @@ struct LyricReader: View {
         if document.instrumental {
             ContentUnavailableView("Instrumental", systemImage: "music.note", description: Text("This track has no vocals."))
         } else {
+            let duet = document.lines.contains { $0.singer == .duet && !$0.backing }
+            let foreground = document.lines.last { !$0.backing && $0.contains(time) }
             GeometryReader { bounds in
                 ScrollViewReader { reader in
                     ScrollView {
@@ -36,7 +38,7 @@ struct LyricReader: View {
                                 Color.clear.frame(height: max(14, bounds.size.height * 0.19))
                             }
                             ForEach(document.lines) { line in
-                                lyricRow(line).id(line.id)
+                                lyricRow(line, duet: duet, foreground: foreground).id(line.id)
                             }
                             if document.timing != .text {
                                 Color.clear.frame(height: max(32, bounds.size.height * 0.42))
@@ -89,7 +91,7 @@ struct LyricReader: View {
                     .overlay(alignment: .topLeading) {
                         if document.timing != .text, time >= 0, let nextLine,
                            nextLine.start - time >= 1, nextLine.start - time <= 5,
-                           !document.lines.contains(where: { !$0.backing && $0.contains(time) }) {
+                           foreground == nil {
                             ProgressView(value: max(0, 1 - (nextLine.start - time) / 5))
                                 .tint(LyssnaColor.mint)
                                 .frame(width: 44)
@@ -102,25 +104,36 @@ struct LyricReader: View {
         }
     }
 
-    @ViewBuilder private func lyricRow(_ line: LyricLine) -> some View {
-        let active = document.timing == .text || line.contains(time)
-        let row = LyricRow(line: line, time: time, active: active, timed: document.timing != .text,
-                           duet: document.lines.contains { $0.singer == .duet && !$0.backing },
-                           settings: settings, reviewing: reviewing)
-        if let seek, document.timing != .text {
-            Button { seek(line.start) } label: { row }
-                .buttonStyle(.plain)
-                .accessibilityHint("Seek to \(clockText(line.start))")
-                .accessibilityAddTraits(active ? [.isSelected] : [])
-        } else {
-            row
+    @ViewBuilder private func lyricRow(_ line: LyricLine, duet: Bool, foreground: LyricLine?) -> some View {
+        let timed = document.timing != .text
+        let active = !timed || line.contains(time)
+        let overlaps = settings.keepOverlaps && foreground.map { line.start < $0.end && line.end > $0.start } == true
+        let faded = timed && !reviewing && settings.minimalLyrics && settings.follow && following
+            && line.end <= time && !overlaps
+        let row = LyricRow(line: line, time: timed && active ? time : nil, active: active, timed: timed,
+                           duet: duet, settings: settings, reviewing: reviewing)
+            .equatable()
+        Group {
+            if let seek, timed {
+                Button { seek(line.start) } label: { row }
+                    .buttonStyle(.plain)
+                    .accessibilityHint("Seek to \(clockText(line.start))")
+                    .accessibilityAddTraits(active ? [.isSelected] : [])
+            } else {
+                row
+            }
         }
+        .opacity(faded ? 0 : 1)
+        .allowsHitTesting(!faded)
+        .accessibilityHidden(faded)
     }
 
     private func scroll(_ reader: ScrollViewProxy) {
         guard let id = lead?.id else { return }
         if reduceMotion || reviewing {
             reader.scrollTo(id, anchor: .center)
+        } else if !settings.smoothScroll {
+            withAnimation(.easeInOut(duration: 0.24)) { reader.scrollTo(id, anchor: .center) }
         } else {
             let response = 0.22 + min(max(settings.motion.response, 0), 1) * 0.55
             let damping = 0.5 + min(max(settings.motion.damping, 0), 1) * 0.5
@@ -131,9 +144,9 @@ struct LyricReader: View {
     }
 }
 
-private struct LyricRow: View {
+private struct LyricRow: View, Equatable {
     let line: LyricLine
-    let time: TimeInterval
+    let time: TimeInterval?
     let active: Bool
     let timed: Bool
     let duet: Bool
@@ -159,6 +172,13 @@ private struct LyricRow: View {
 
     private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
     private var reading: String { line.romanization.isEmpty ? generatedReading : line.romanization }
+    private var soft: Bool { !reviewing && settings.simpleLyrics }
+    private var rest: Double { active ? 0.58 : (line.backing ? 0.38 : (soft ? 0.38 : 0.50)) }
+
+    static func == (lhs: Self, rhs: Self) -> Bool {
+        lhs.line == rhs.line && lhs.time == rhs.time && lhs.active == rhs.active && lhs.timed == rhs.timed
+            && lhs.duet == rhs.duet && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing
+    }
 
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
@@ -167,20 +187,21 @@ private struct LyricRow: View {
                     .font(.caption.weight(.semibold))
                     .foregroundStyle(.secondary)
             }
-            if !line.words.isEmpty, timed, active {
+            if !line.words.isEmpty, timed {
                 TimedLine(words: line.words, time: time, font: font, accent: accent, alignment: alignment,
                           highlight: !reviewing && settings.effects.contains(.highlighter),
-                          lift: reduceMotion || reviewing ? 0 : settings.motion.lift, wordCase: wordCase)
+                          lift: reduceMotion || reviewing ? 0 : settings.motion.lift * (soft ? 0.33 : 1),
+                          wordCase: wordCase, markerRGB: settings.highlighterRGB, idleOpacity: rest)
             } else {
                 Text(wordCase.apply(line.text))
                     .font(font)
-                    .foregroundStyle(active ? LyssnaColor.paper : LyssnaColor.paper.opacity(line.backing ? 0.38 : 0.50))
+                    .foregroundStyle(active ? LyssnaColor.paper : LyssnaColor.paper.opacity(rest))
                     .fixedSize(horizontal: false, vertical: true)
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {
-                if active, timed, let words = line.romanizedWords, !words.isEmpty {
+                if timed, let words = line.romanizedWords, !words.isEmpty {
                     TimedLine(words: words, time: time, font: .callout.weight(.semibold), accent: accent,
-                              alignment: alignment, highlight: false, lift: 0)
+                              alignment: alignment, highlight: false, lift: 0, idleOpacity: active ? 0.72 : 0.44)
                 } else {
                     Text(reading)
                         .font(.callout.weight(.semibold))
@@ -218,15 +239,30 @@ private struct LyricRow: View {
 
 private struct TimedLine: View {
     let words: [LyricWord]
-    let time: TimeInterval
+    let time: TimeInterval?
     let font: Font
     let accent: Color
     let alignment: HorizontalAlignment
     let highlight: Bool
     let lift: Double
     var wordCase: LyricWordCase = .original
+    var markerRGB: Int?
+    var idleOpacity = 0.58
 
     var body: some View {
+        Group {
+            if #available(iOS 18.0, *) {
+                TimedText(words: words, time: time, accent: accent, highlight: highlight, lift: lift,
+                          wordCase: wordCase, markerRGB: markerRGB, idleOpacity: idleOpacity)
+            } else {
+                groupedText
+            }
+        }
+        .font(font)
+        .accessibilityHidden(true)
+    }
+
+    private var groupedText: some View {
         WordWrap(alignment: alignment) {
             ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
                 HStack(spacing: 0) {
@@ -236,8 +272,6 @@ private struct TimedLine: View {
                 }
             }
         }
-        .font(font)
-        .accessibilityHidden(true)
     }
 
     private var groups: [[LyricWord]] {
@@ -248,23 +282,120 @@ private struct TimedLine: View {
     }
 
     private func fragment(_ word: LyricWord) -> some View {
-        let progress = min(max((time - word.start) / max(0.015, word.end - word.start), 0), 1)
+        let progress = time.map { wordProgress($0, start: word.start, end: word.end) } ?? 0
         let tint = word.singer.map(LyssnaColor.singer) ?? accent
+        let marker = markerRGB.map(LyssnaColor.rgb) ?? tint
         let text = wordCase.apply(word.text)
         return Text(text)
-            .foregroundStyle(LyssnaColor.paper.opacity(0.58))
+            .foregroundStyle(LyssnaColor.paper.opacity(idleOpacity))
             .fixedSize()
             .overlay {
                 GeometryReader { size in
                     Text(text)
-                        .foregroundStyle(highlight ? LyssnaColor.ink : tint)
+                        .foregroundStyle(highlight ? LyssnaColor.markerInk(for: markerRGB) : tint)
                         .fixedSize()
-                        .background(highlight ? tint : .clear)
+                        .background(highlight ? marker : .clear)
                         .frame(width: size.size.width * progress, height: size.size.height, alignment: .leading)
                         .clipped()
                 }
             }
             .offset(y: -sin(progress * .pi) * min(max(lift, 0), 1) * 6)
+    }
+}
+
+private func wordProgress(_ time: TimeInterval, start: TimeInterval, end: TimeInterval) -> Double {
+    guard start.isFinite, end.isFinite, start >= 0, end > start else { return 0 }
+    return min(max((time - start) / max(0.015, end - start), 0), 1)
+}
+
+@available(iOS 18.0, *)
+private struct TimedWordAttribute: TextAttribute {
+    let index: Int
+    let start: TimeInterval
+    let end: TimeInterval
+    let singer: Singer?
+}
+
+@available(iOS 18.0, *)
+private struct TimedText: View {
+    let words: [LyricWord]
+    let time: TimeInterval?
+    let accent: Color
+    let highlight: Bool
+    let lift: Double
+    let wordCase: LyricWordCase
+    let markerRGB: Int?
+    let idleOpacity: Double
+
+    var body: some View {
+        let text = words.enumerated().reduce(Text(verbatim: "")) { text, item in
+            let (index, word) = item
+            let cue = TimedWordAttribute(index: index, start: word.start, end: word.end, singer: word.singer)
+            let piece = Text(verbatim: wordCase.apply(word.text)).customAttribute(cue)
+            return Text("\(text)\(piece)")
+        }
+        text.foregroundStyle(.white)
+            .textRenderer(WordSweep(time: time, accent: accent, highlight: highlight, lift: lift,
+                                    markerRGB: markerRGB, idleOpacity: idleOpacity))
+            .fixedSize(horizontal: false, vertical: true)
+    }
+}
+
+@available(iOS 18.0, *)
+private struct WordSweep: TextRenderer {
+    let time: TimeInterval?
+    let accent: Color
+    let highlight: Bool
+    let lift: Double
+    let markerRGB: Int?
+    let idleOpacity: Double
+
+    var displayPadding: EdgeInsets { EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: 0) }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        // A word can span several font or bidi runs. Carry its cumulative advance so
+        // the sweep traverses each part in reading order.
+        var widths = [Int: CGFloat]()
+        for line in layout {
+            for run in line {
+                if let cue = run[TimedWordAttribute.self] {
+                    widths[cue.index, default: 0] += run.typographicBounds.rect.width
+                }
+            }
+        }
+        var leading = [Int: CGFloat]()
+        for line in layout {
+            for run in line {
+                var muted = context
+                muted.opacity = idleOpacity
+                guard let time, let cue = run[TimedWordAttribute.self] else {
+                    muted.draw(run)
+                    continue
+                }
+                let fullProgress = wordProgress(time, start: cue.start, end: cue.end)
+                let bounds = run.typographicBounds.rect
+                let consumed = leading[cue.index, default: 0]
+                leading[cue.index] = consumed + bounds.width
+                let width = min(bounds.width, max(0, (widths[cue.index] ?? bounds.width) * fullProgress - consumed))
+                let rise = sin(fullProgress * .pi) * min(max(lift, 0), 1) * 6
+                muted.translateBy(x: 0, y: -rise)
+                muted.draw(run)
+                guard width > 0 else { continue }
+
+                let tint = cue.singer.map(LyssnaColor.singer) ?? accent
+                let x = run.layoutDirection == .rightToLeft ? bounds.maxX - width : bounds.minX
+                let clip = CGRect(x: x, y: bounds.minY - 3, width: width, height: bounds.height + 6)
+                var fill = context
+                fill.translateBy(x: 0, y: -rise)
+                fill.clip(to: Path(clip))
+                if highlight {
+                    let marker = markerRGB.map(LyssnaColor.rgb) ?? tint
+                    fill.fill(Path(roundedRect: bounds, cornerRadius: 3), with: .color(marker))
+                }
+                fill.addFilter(.colorMultiply(highlight ? LyssnaColor.markerInk(for: markerRGB) : tint))
+                fill.draw(run)
+            }
+        }
     }
 }
 
@@ -315,6 +446,7 @@ private struct WordWrap: Layout {
 struct LyricCredits: View {
     let document: LyricDocument
     var showsDetails = true
+    var showsWriters = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 5) {
@@ -331,7 +463,9 @@ struct LyricCredits: View {
             }
             if showsDetails {
                 if !document.contributors.isEmpty { Text(document.contributors.joined(separator: " · ")).font(.caption) }
-                if !document.writers.isEmpty { Text("Written by \(document.writers.joined(separator: ", "))").font(.caption) }
+                if showsWriters, !document.writers.isEmpty {
+                    Text("Written by \(document.writers.joined(separator: ", "))").font(.caption)
+                }
             }
         }
         .foregroundStyle(LyssnaColor.paper.opacity(0.78))

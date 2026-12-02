@@ -10,9 +10,11 @@ struct CreatorScreen: View {
     @State private var document = LyricDocument()
     @State private var song: Song?
     @State private var selected: UUID?
-    @State private var wordIndex = 0
+    @State private var selectedWord: Int?
     @State private var wordText = ""
+    @State private var resetWords = false
     @State private var useLocalAudio = false
+    @State private var audioSeekRevision = 0
     @State private var spectrogram = false
     @State private var scrub: Double?
     @State private var showTextEditor = false
@@ -28,6 +30,17 @@ struct CreatorScreen: View {
     @State private var showSubmit = false
     @State private var submitting = false
     @State private var dirty = false
+    @FocusState private var focusedTime: TimeField?
+
+    private static let minimumSpan: TimeInterval = 0.001
+
+    private enum TimeField: Hashable {
+        case lineStart, lineEnd, wordStart, wordEnd
+    }
+
+    private enum Boundary: Equatable {
+        case start, end
+    }
 
     private var matchesHost: Bool { song?.uri == session.playback.song?.uri && song != nil }
     private var live: Bool { useLocalAudio ? audio.playing : matchesHost && session.playback.playing }
@@ -35,9 +48,16 @@ struct CreatorScreen: View {
         max(0, useLocalAudio ? audio.duration : song?.duration ?? 0)
     }
     private var elapsed: Double {
-        useLocalAudio ? audio.elapsed : (matchesHost ? session.playback.elapsed : 0)
+        if useLocalAudio {
+            _ = audioSeekRevision
+            return audio.elapsed
+        }
+        return matchesHost ? session.playback.elapsed : 0
     }
     private var canControl: Bool { useLocalAudio ? audio.loaded : matchesHost }
+    private var canSeek: Bool { useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil }
+    private var lyricTime: TimeInterval { max(0, elapsed - document.offset) }
+    private var timingLimit: TimeInterval { duration > 0 ? min(604_800, max(0, duration - document.offset)) : 604_800 }
     private var selectedIndex: Int? { document.lines.firstIndex { $0.id == selected } }
 
     var body: some View {
@@ -56,13 +76,14 @@ struct CreatorScreen: View {
                     if let index = selectedIndex {
                         let line = document.lines[index]
                         lineTiming(line, index: index)
-                        wordTiming(index)
+                        wordTiming(line)
                         reading(line)
                     }
                 } else {
                     ContentUnavailableView("Play a song", systemImage: "music.note")
                 }
             }
+            .scrollDismissesKeyboard(.interactively)
             .navigationTitle("TTML Creator")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -70,6 +91,12 @@ struct CreatorScreen: View {
                     Button("Done") { saveDraft(); dismiss() }
                 }
                 ToolbarItem(placement: .primaryAction) { actions }
+                ToolbarItemGroup(placement: .keyboard) {
+                    if focusedTime != nil {
+                        Spacer()
+                        Button("Done") { focusedTime = nil }
+                    }
+                }
             }
         }
         .preferredColorScheme(.dark)
@@ -167,8 +194,8 @@ struct CreatorScreen: View {
                     .disabled(!canControl)
             }
             .buttonStyle(.borderless)
-            timestamp("Start", value: lineField(line, \.start))
-            timestamp("End", value: lineField(line, \.end))
+            timestamp("Start", field: .lineStart, value: lineTime(line, .start))
+            timestamp("End", field: .lineEnd, value: lineTime(line, .end))
             HStack {
                 Button("Previous line", systemImage: "chevron.up") { select(document.lines[index - 1]) }
                     .disabled(index == 0)
@@ -180,31 +207,127 @@ struct CreatorScreen: View {
         }
     }
 
-    private func wordTiming(_ index: Int) -> some View {
+    private func wordTiming(_ line: LyricLine) -> some View {
         Section {
             TextField("Words or syllables", text: $wordText, axis: .vertical)
-            Button("Prepare timing", systemImage: "scissors") { prepareWords() }
+            Button(line.words.isEmpty ? "Split for timing" : "Apply word split", systemImage: "scissors") { prepareWords() }
                 .disabled(wordText.stripped.isEmpty)
-            let words = document.lines[index].words
-            if !words.isEmpty {
-                Text(words.indices.contains(wordIndex) ? "Next · \(words[wordIndex].text.stripped)" : "Timing marked")
-                    .font(.subheadline.weight(.semibold))
-                HStack {
-                    Button(wordIndex < words.count ? "Mark onset" : "Mark last end", systemImage: "metronome") { markWord() }
-                        .disabled(!canControl || wordIndex > words.count)
-                    Spacer()
-                    Button("Restart timing", systemImage: "arrow.counterclockwise") { prepareWords() }
+            if !line.words.isEmpty {
+                wordStrip(line.words)
+                if let selectedWord, line.words.indices.contains(selectedWord) {
+                    wordEditor(line, word: selectedWord)
                 }
-                .buttonStyle(.borderless)
-                ForEach(Array(words.enumerated()), id: \.offset) { wordIndex, word in
-                    LabeledContent(word.text.stripped, value: String(format: "%.2f–%.2f s", word.start, word.end))
-                        .font(.caption.monospacedDigit())
-                }
+                wordCapture(line)
             }
         } header: {
             Text("Words and syllables")
         } footer: {
-            Text("Separate syllables with |. Tap once at each onset, then mark the last end.")
+            Text("Split syllables with |. Select a piece to edit its times. Mark each onset while listening, then mark the last end.")
+            if hasUnfinishedTiming(line) {
+                Text("Unfinished pieces stay plain in preview. Finish their timing or reset this line before saving or exporting.")
+            }
+        }
+    }
+
+    private func wordStrip(_ words: [LyricWord]) -> some View {
+        ScrollViewReader { reader in
+            ScrollView(.horizontal) {
+                LazyHStack(spacing: 8) {
+                    ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                        let active = selectedWord == index
+                        Button {
+                            focusedTime = nil
+                            selectedWord = index
+                        } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(word.text.stripped)
+                                    .font(.subheadline.weight(.semibold))
+                                Text(word.timingDescription)
+                                    .font(.caption2.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                            }
+                            .padding(.horizontal, 12)
+                            .frame(minHeight: 44)
+                            .background(active ? LyssnaColor.mint.opacity(0.21) : .white.opacity(0.07), in: Capsule())
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(word.text.stripped)
+                        .accessibilityValue(word.timingDescription)
+                        .accessibilityAddTraits(active ? [.isSelected] : [])
+                        .id(index)
+                    }
+                }
+                .padding(.vertical, 3)
+            }
+            .scrollIndicators(.hidden)
+            .onChange(of: selectedWord, initial: true) { _, next in
+                if let next { reader.scrollTo(next, anchor: .center) }
+            }
+        }
+    }
+
+    @ViewBuilder private func wordEditor(_ line: LyricLine, word index: Int) -> some View {
+        let word = line.words[index]
+        timestamp("Piece start", field: .wordStart, value: wordTime(line, index: index, boundary: .start))
+        timestamp("Piece end", field: .wordEnd, value: wordTime(line, index: index, boundary: .end))
+        HStack(spacing: 16) {
+            Button("Seek to start", systemImage: "play") { seek(word.start + document.offset) }
+                .disabled(!canSeek || !word.hasOnset)
+            Spacer()
+            Menu("Set time", systemImage: "clock") {
+                Button("Start at playhead", systemImage: "flag") {
+                    editWordTime(line.id, index: index, boundary: .start, value: lyricTime, exact: true)
+                }
+                .disabled(!canControl)
+                Button("End at playhead", systemImage: "flag.checkered") {
+                    editWordTime(line.id, index: index, boundary: .end, value: lyricTime, exact: true)
+                }
+                .disabled(!canControl)
+                Button("Clear piece timing", systemImage: "eraser", role: .destructive) {
+                    clearWordTimes(line.id, index: index)
+                }
+                .disabled(!word.hasOnset)
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func wordCapture(_ line: LyricLine) -> some View {
+        HStack {
+            if let index = nextCapture(in: line.words) {
+                let word = line.words[index]
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(word.awaitsEnd ? "End \(word.text.stripped)" : "Start \(word.text.stripped)")
+                        .font(.subheadline.weight(.semibold))
+                        .lineLimit(2)
+                    if word.awaitsEnd, line.words.indices.contains(index + 1), !line.words[index + 1].hasOnset {
+                        Text("Then start \(line.words[index + 1].text.stripped)")
+                            .font(.caption)
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                Spacer(minLength: 10)
+                Button("Mark", systemImage: "metronome") { markWord(line.id) }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(!canControl)
+            } else {
+                Label("All pieces timed", systemImage: "checkmark.circle")
+                    .font(.subheadline)
+                Spacer()
+            }
+            if line.words.contains(where: \.hasOnset) {
+                Button {
+                    resetWords = true
+                } label: {
+                    Image(systemName: "arrow.counterclockwise")
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("Reset word timing")
+                .confirmationDialog("Reset every piece in this line?", isPresented: $resetWords, titleVisibility: .visible) {
+                    Button("Reset word timing", role: .destructive) { clearWordTimes(line.id) }
+                }
+            }
         }
     }
 
@@ -273,15 +396,20 @@ struct CreatorScreen: View {
             Button("Saves", systemImage: "clock.arrow.circlepath") { saveDraft(); showSaves = true }.disabled(song == nil)
             Section {
                 Button("Copy TTML", systemImage: "doc.on.doc") {
-                    UIPasteboard.general.string = LyricFiles.ttml(prepared(), song: song)
+                    guard let result = outputDocument() else { return }
+                    UIPasteboard.general.string = LyricFiles.ttml(result, song: song)
                 }.disabled(!document.usable)
                 Button("Export TTML", systemImage: "square.and.arrow.up") {
-                    export = LyssnaFile(Data(LyricFiles.ttml(prepared(), song: song).utf8))
+                    guard let result = outputDocument() else { return }
+                    export = LyssnaFile(Data(LyricFiles.ttml(result, song: song).utf8))
                     showExport = true
                 }.disabled(!document.usable)
                 if !session.preview {
-                    Button("Submit to Lyssna", systemImage: "paperplane") { showSubmit = true }
-                        .disabled(document.timing == .text || !document.usable || submitting)
+                    Button("Submit to Lyssna", systemImage: "paperplane") {
+                        guard outputDocument() != nil else { return }
+                        showSubmit = true
+                    }
+                    .disabled(document.timing == .text || !document.usable || submitting)
                 }
             }
         } label: { Label("Creator actions", systemImage: "ellipsis.circle") }
@@ -310,7 +438,7 @@ struct CreatorScreen: View {
         return NavigationStack {
             TimelineView(.animation(minimumInterval: reduceMotion ? 0.12 : 1 / 30, paused: !live)) { _ in
                 LyricReader(document: preview, time: elapsed - document.offset, settings: session.preferences.values,
-                            reviewing: reviewer, seek: { seek($0 + document.offset) })
+                            reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
                     .padding(.horizontal, 17)
             }
             .background {
@@ -370,9 +498,14 @@ struct CreatorScreen: View {
     }
 
     private func select(_ line: LyricLine?) {
+        focusedTime = nil
         selected = line?.id
-        wordIndex = (line?.words.isEmpty != false ? 0 : (line?.words.count ?? 0) + 1)
-        wordText = line?.text ?? ""
+        let words = line?.words ?? []
+        selectedWord = nextCapture(in: words) ?? words.indices.first
+        wordText = words.isEmpty ? (line?.text ?? "") : words.reduce(into: "") { text, word in
+            if !text.isEmpty, word.text.first?.isWhitespace == false { text += "|" }
+            text += word.text
+        }
     }
 
     private func lineField<Value>(_ captured: LyricLine, _ key: WritableKeyPath<LyricLine, Value>) -> Binding<Value> {
@@ -385,7 +518,7 @@ struct CreatorScreen: View {
                 document.lines[index].words.removeAll()
                 if captured.id == selected {
                     wordText = document.lines[index].text
-                    wordIndex = 0
+                    selectedWord = nil
                 }
             }
             if key == \LyricLine.romanization { document.lines[index].romanizedWords = nil }
@@ -393,27 +526,51 @@ struct CreatorScreen: View {
         })
     }
 
-    private func timestamp(_ title: String, value: Binding<Double>) -> some View {
+    private func timestamp(_ title: String, field: TimeField, value: Binding<Double>) -> some View {
         HStack {
             Text(title)
             Spacer()
-            TextField(title, value: value, format: .number.precision(.fractionLength(2)))
+            TextField(title, value: value, format: .number.precision(.fractionLength(3)))
                 .keyboardType(.decimalPad)
                 .multilineTextAlignment(.trailing)
                 .font(.body.monospacedDigit())
+                .focused($focusedTime, equals: field)
+                .accessibilityLabel("\(title) in seconds")
             Text("s").foregroundStyle(.secondary)
         }
     }
 
     private func markStart() {
-        guard let index = selectedIndex else { return }
-        document.lines[index].start = max(0, elapsed)
-        changed()
+        if let selected { editLineTime(selected, .start, value: lyricTime) }
     }
 
     private func markEnd() {
-        guard let index = selectedIndex else { return }
-        document.lines[index].end = max(document.lines[index].start + 0.02, elapsed)
+        if let selected { editLineTime(selected, .end, value: lyricTime) }
+    }
+
+    private func lineTime(_ line: LyricLine, _ boundary: Boundary) -> Binding<Double> {
+        Binding(get: {
+            let current = document.lines.first { $0.id == line.id } ?? line
+            return boundary == .start ? current.start : current.end
+        }, set: { editLineTime(line.id, boundary, value: $0) })
+    }
+
+    private func editLineTime(_ id: UUID, _ boundary: Boundary, value: Double) {
+        guard value.isFinite, let index = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        var line = document.lines[index]
+        let known = line.words.filter(\.hasOnset)
+        switch boundary {
+        case .start:
+            let lineLimit = min(line.end > line.start ? line.end : timingLimit, timingLimit) - Self.minimumSpan
+            let lastStart = max(0, min(timingLimit, lineLimit, known.map(\.start).min() ?? timingLimit))
+            line.start = min(max(0, value), lastStart)
+        case .end:
+            let lastWord = known.map { $0.hasTiming ? $0.end : $0.start + Self.minimumSpan }.max() ?? 0
+            let firstEnd = max(line.start + Self.minimumSpan, lastWord)
+            line.end = max(firstEnd, min(timingLimit, value))
+        }
+        guard document.lines[index] != line else { return }
+        document.lines[index] = line
         changed()
     }
 
@@ -425,34 +582,124 @@ struct CreatorScreen: View {
             }
         }
         guard !pieces.isEmpty else { return }
-        document.lines[index].text = pieces.joined()
-        document.lines[index].words = pieces.map { LyricWord(text: $0, start: 0, end: 0) }
-        wordIndex = 0
-        changed()
+        let saved = document.lines[index].words
+        let split = pieces.map { LyricWord(text: $0, start: 0, end: 0) }
+        let edits = split.difference(from: saved) { $0.text == $1.text }
+        let words = saved.applying(edits) ?? split
+        let text = pieces.joined()
+        guard saved != words || document.lines[index].text != text else { return }
+        document.lines[index].text = text
+        selectedWord = nextCapture(in: words) ?? words.indices.first
+        replaceWords(words, line: index)
     }
 
-    private func markWord() {
-        guard let line = selectedIndex else { return }
-        let count = document.lines[line].words.count
-        guard wordIndex <= count, count > 0 else { return }
-        let time = max(0, elapsed)
-        if wordIndex > 0 {
-            let previous = wordIndex - 1
-            let finish = max(time, document.lines[line].words[previous].start + 0.02)
-            document.lines[line].words[previous].end = finish
+    private func nextCapture(in words: [LyricWord]) -> Int? {
+        words.firstIndex(where: \.awaitsEnd) ?? words.firstIndex { !$0.hasTiming }
+    }
+
+    private func markWord(_ id: UUID) {
+        guard let line = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        var words = document.lines[line].words
+        guard let index = nextCapture(in: words) else { return }
+        let mark = lyricTime
+        let ending = words[index].awaitsEnd
+        guard setBoundary(ending ? .end : .start, at: mark, index: index, words: &words, exact: true) else {
+            notice = "Move the playhead between the neighboring piece times."
+            return
         }
-        if wordIndex < count {
-            let previousEnd = wordIndex == 0 ? 0 : document.lines[line].words[wordIndex - 1].end
-            document.lines[line].words[wordIndex].start = max(time, previousEnd)
+        let next = index + 1
+        if ending, words.indices.contains(next), !words[next].hasOnset,
+           setBoundary(.start, at: mark, index: next, words: &words, exact: true) {
+            selectedWord = next
+        } else {
+            selectedWord = index
         }
-        if wordIndex == 0 { document.lines[line].start = time }
-        if wordIndex == count { document.lines[line].end = document.lines[line].words[count - 1].end }
-        wordIndex += 1
+        replaceWords(words, line: line)
+    }
+
+    private func wordTime(_ line: LyricLine, index: Int, boundary: Boundary) -> Binding<Double> {
+        Binding(get: {
+            let current = document.lines.first { $0.id == line.id } ?? line
+            let word = current.words.indices.contains(index) ? current.words[index] : line.words[index]
+            return boundary == .start || !word.hasTiming ? word.start : word.end
+        }, set: { editWordTime(line.id, index: index, boundary: boundary, value: $0, exact: false) })
+    }
+
+    private func editWordTime(_ id: UUID, index: Int, boundary: Boundary, value: Double, exact: Bool) {
+        guard let line = document.lines.firstIndex(where: { $0.id == id }),
+              document.lines[line].words.indices.contains(index) else { return }
+        var words = document.lines[line].words
+        guard setBoundary(boundary, at: value, index: index, words: &words, exact: exact) else {
+            notice = "Choose a valid time between the neighboring pieces."
+            return
+        }
+        replaceWords(words, line: line)
+    }
+
+    private func setBoundary(_ boundary: Boundary, at value: Double, index: Int,
+                             words: inout [LyricWord], exact: Bool) -> Bool {
+        guard value.isFinite else { return false }
+        let minimum = Self.minimumSpan
+        let preceding = words.prefix(index).filter(\.hasOnset)
+        let lower = preceding.map { $0.hasTiming ? $0.end : $0.start + minimum }.max() ?? 0
+        let following = words.dropFirst(index + 1).filter(\.hasOnset)
+        let upper = min(timingLimit, following.map(\.start).min() ?? timingLimit)
+        guard upper - lower >= minimum - 1e-9 else { return false }
+        let lastStart = max(lower, upper - minimum)
+        var word = words[index]
+
+        let range: ClosedRange<Double>
+        switch boundary {
+        case .start:
+            if word.hasTiming {
+                word.end = min(max(word.end, lower + minimum), upper)
+                range = lower...max(lower, word.end - minimum)
+            } else {
+                range = lower...lastStart
+                word.end = -1
+            }
+        case .end:
+            word.start = min(max(word.hasOnset ? word.start : lower, lower), lastStart)
+            range = min(word.start + minimum, upper)...upper
+        }
+        if exact, value < range.lowerBound - 1e-9 || value > range.upperBound + 1e-9 { return false }
+        let time = min(max(value, range.lowerBound), range.upperBound)
+        switch boundary {
+        case .start: word.start = time
+        case .end: word.end = time
+        }
+        words[index] = word
+        return true
+    }
+
+    private func clearWordTimes(_ id: UUID, index: Int? = nil) {
+        guard let line = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        var words = document.lines[line].words
+        let indexes = index.map { [$0] } ?? Array(words.indices)
+        for i in indexes where words.indices.contains(i) {
+            words[i].start = 0
+            words[i].end = 0
+        }
+        selectedWord = index ?? words.indices.first
+        replaceWords(words, line: line)
+    }
+
+    private func replaceWords(_ words: [LyricWord], line index: Int) {
+        var line = document.lines[index]
+        let known = words.filter(\.hasOnset)
+        if let first = known.map(\.start).min() {
+            if line.start > first || line.end <= line.start { line.start = first }
+            if let last = known.filter(\.hasTiming).map(\.end).max() {
+                line.end = max(line.end, last)
+            }
+        }
+        line.words = words
+        document.lines[index] = line
         changed()
     }
 
     private func changed() {
-        if document.lines.contains(where: { $0.words.contains(where: { $0.end > $0.start }) }) {
+        if document.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) {
             document.timing = .word
         } else if document.lines.contains(where: { $0.start > 0 || $0.end > 0 }) {
             document.timing = .line
@@ -462,11 +709,31 @@ struct CreatorScreen: View {
         dirty = true
     }
 
+    private func hasUnfinishedTiming(_ line: LyricLine) -> Bool {
+        line.words.contains(where: \.hasOnset) && line.words.contains { !$0.hasTiming }
+    }
+
+    private func outputDocument() -> LyricDocument? {
+        if let line = document.lines.first(where: hasUnfinishedTiming) {
+            select(line)
+            notice = "Finish timing “\(line.text.prefix(80))” or reset its word timing to keep only line timing."
+            return nil
+        }
+        return prepared()
+    }
+
     private func prepared() -> LyricDocument {
         var result = document
         result.lines = result.lines.map { line in
             var line = line
-            if line.words.contains(where: { $0.end <= $0.start }) { line.words.removeAll() }
+            if line.words.contains(where: \.hasTiming) {
+                line.words = line.words.map { word in
+                    guard !word.hasTiming else { return word }
+                    return LyricWord(text: word.text, start: 0, end: 0, singer: word.singer)
+                }
+            } else {
+                line.words.removeAll()
+            }
             return line
         }
         if result.timing == .word, !result.lines.contains(where: { !$0.words.isEmpty }) { result.timing = .line }
@@ -483,9 +750,9 @@ struct CreatorScreen: View {
     }
 
     private func useForSong() {
-        guard let song else { return }
+        guard let song, let result = outputDocument() else { return }
         do {
-            try session.library.saveLyrics(prepared(), for: song)
+            try session.library.saveLyrics(result, for: song)
             saveDraft()
             session.localLyricsChanged()
             notice = "Saved for \(song.title)."
@@ -521,14 +788,17 @@ struct CreatorScreen: View {
     }
 
     private func seek(_ position: Double) {
-        if useLocalAudio { audio.seek(position) }
-        else if matchesHost, !session.playback.seek(position) { notice = "Spotify seeking is unavailable." }
+        if useLocalAudio {
+            audio.seek(position)
+            audioSeekRevision &+= 1
+        } else if matchesHost, !session.playback.seek(position) {
+            notice = "Spotify seeking is unavailable."
+        }
     }
 
     private func send() {
-        guard let song, !submitting else { return }
+        guard let song, !submitting, let result = outputDocument() else { return }
         saveDraft()
-        let result = prepared()
         submitting = true
         Task {
             defer { submitting = false }
@@ -538,5 +808,19 @@ struct CreatorScreen: View {
                 if response.approved { session.reload(clearSavedLookups: true) }
             } catch { notice = error.localizedDescription }
         }
+    }
+}
+
+private extension LyricWord {
+    var hasTiming: Bool { start.isFinite && end.isFinite && start >= 0 && end > start }
+
+    // A negative end keeps an onset at zero distinct from an unmarked draft piece.
+    var awaitsEnd: Bool { start.isFinite && start >= 0 && (end == -1 || (end == 0 && start > 0)) }
+    var hasOnset: Bool { hasTiming || awaitsEnd }
+
+    var timingDescription: String {
+        if hasTiming { return String(format: "%.3f–%.3f s", start, end) }
+        if awaitsEnd { return String(format: "Starts at %.3f s", start) }
+        return "Untimed"
     }
 }

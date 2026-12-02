@@ -65,9 +65,19 @@ final class LyssnaSpotifyBridge: NSObject {
 
     @objc(receiveLyrics:forURI:)
     static func receiveLyrics(_ data: Data, forURI uri: String) {
-        if let normalized = SpotifyLyricsPacket.json(from: data) {
+        switch SpotifyLyricsPacket.decode(data) {
+        case .available(let normalized):
             session.acceptNativeLyrics(normalized, for: uri)
+        case .restricted:
+            invalidateLyrics(forURI: uri)
+        case nil:
+            break
         }
+    }
+
+    @objc(invalidateLyricsForURI:)
+    static func invalidateLyrics(forURI uri: String) {
+        session.invalidateNativeLyrics(for: uri)
     }
 
     private static func song(_ track: [String: Any]) -> Song? {
@@ -195,8 +205,20 @@ final class LyssnaSpotifyBridge: NSObject {
 // Spotify can deliver the same color-lyrics response as JSON or its native
 // protobuf. Normalize the latter to the session's representation.
 private enum SpotifyLyricsPacket {
-    static func json(from data: Data) -> Data? {
-        if data.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 { return data }
+    enum Result {
+        case available(Data)
+        case restricted
+    }
+
+    static func decode(_ data: Data) -> Result? {
+        if data.first(where: { ![9, 10, 13, 32].contains($0) }) == 123 {
+            guard let envelope = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
+                return nil
+            }
+            let payload = envelope["lyrics"] as? [String: Any]
+            if restricted(envelope["restriction"]) || restricted(payload?["restriction"]) { return .restricted }
+            return .available(data)
+        }
 
         var response = Cursor(data, data.startIndex..<data.endIndex)
         while !response.finished {
@@ -208,24 +230,60 @@ private enum SpotifyLyricsPacket {
         return nil
     }
 
-    private static func lyrics(_ data: Data, range: Range<Int>) -> Data? {
+    private static func restricted(_ raw: Any?) -> Bool {
+        if let number = raw as? Int { return !(0...2).contains(number) }
+        guard let string = raw as? String else { return false }
+        if let number = Int(string.stripped) { return !(0...2).contains(number) }
+        let key = string.lowercased().filter(\.isLetter)
+        return key.hasSuffix("monthlylimitreached") || ["restricted", "unauthorized", "forbidden"].contains(key)
+    }
+
+    private static func lyrics(_ data: Data, range: Range<Int>) -> Result? {
         var payload = Cursor(data, range)
         var synced = false
-        var lines = [[String: String]]()
+        var provider = "Spotify"
+        var translation = [String]()
+        var rawLines = [[String: String]?]()
         while !payload.finished {
             guard let field = payload.take() else { return nil }
             if field.tag == 1, case let .number(value) = field.value {
                 synced = synced || value > 0
-            } else if field.tag == 2, case let .bytes(range) = field.value,
-                      lines.count < 2_000, let row = line(data, range: range) {
-                synced = synced || row["startTimeMs"] != "0"
-                lines.append(row)
+            } else if field.tag == 2, case let .bytes(range) = field.value, rawLines.count < 2_000 {
+                rawLines.append(line(data, range: range))
+            } else if field.tag == 5, case let .bytes(range) = field.value,
+                      let credit = String(data: data[range], encoding: .utf8)?.stripped, !credit.isEmpty {
+                provider = credit
+            } else if field.tag == 9, case let .bytes(range) = field.value {
+                translation = translatedLines(data, range: range)
+            } else if field.tag == 14, case let .number(value) = field.value, value > 2 {
+                // Spotify's restriction values 0–2 allow display. 3 is a reached lyric limit.
+                return .restricted
             }
         }
+        let alignedTranslation = translation.count == rawLines.count
+        let lines = rawLines.enumerated().compactMap { index, value -> [String: String]? in
+            guard var value else { return nil }
+            if alignedTranslation, !translation[index].stripped.isEmpty { value["translation"] = translation[index] }
+            return value
+        }
         guard !lines.isEmpty else { return nil }
-        return try? JSONSerialization.data(withJSONObject: [
-            "lyrics": ["syncType": synced ? "LINE_SYNCED" : "UNSYNCED", "lines": lines, "providerDisplayName": "Spotify"]
-        ])
+        synced = synced || lines.contains { $0["startTimeMs"] != "0" }
+        let normalized = try? JSONSerialization.data(withJSONObject: [
+            "lyrics": ["syncType": synced ? "LINE_SYNCED" : "UNSYNCED", "lines": lines, "providerDisplayName": provider]
+        ], options: .sortedKeys)
+        return normalized.map(Result.available)
+    }
+
+    private static func translatedLines(_ data: Data, range: Range<Int>) -> [String] {
+        var packet = Cursor(data, range)
+        var lines = [String]()
+        while !packet.finished {
+            guard let field = packet.take() else { return [] }
+            if field.tag == 2, case let .bytes(text) = field.value, lines.count < 2_000 {
+                lines.append(String(data: data[text], encoding: .utf8) ?? "")
+            }
+        }
+        return lines
     }
 
     private static func line(_ data: Data, range: Range<Int>) -> [String: String]? {

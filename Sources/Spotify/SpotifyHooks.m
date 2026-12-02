@@ -10,6 +10,7 @@
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
++ (void)invalidateLyricsForURI:(NSString *)uri;
 @end
 
 static NSString *const PlayerPage = @"_TtC21NowPlaying_ScrollImpl23NPVScrollViewController";
@@ -660,63 +661,114 @@ static id shareSheet(__attribute__((ns_consumed)) id object, SEL selector, NSArr
 #pragma mark - Stock lyrics
 
 static char lyricsBodyKey;
-static IMP originalReceiveData;
-static IMP originalFinishTask;
 static const NSUInteger maximumLyricsBytes = 512 * 1024;
+
+@interface LyssnaLyricsTransfer : NSObject
+@property (nonatomic, weak) id delegate;
+@property (nonatomic, strong) NSMutableData *bytes;
+@property (nonatomic) BOOL finished;
+@end
+
+@implementation LyssnaLyricsTransfer
+@end
 
 static NSString *colorLyricsURI(NSURL *url) {
     NSString *host = url.host.lowercaseString;
     if (![url.scheme.lowercaseString isEqualToString:@"https"] ||
         ![host hasPrefix:@"spclient."] || ![host hasSuffix:@".spotify.com"]) return nil;
     NSArray<NSString *> *path = url.pathComponents;
-    if (path.count != 5 || ![path[1] isEqualToString:@"color-lyrics"] ||
-        ![path[2] isEqualToString:@"v2"] || ![path[3] isEqualToString:@"track"]) return nil;
-    NSString *track = path[4];
+    NSUInteger trackPart = path.count == 6 && [path[3] isEqualToString:@"download"] ? 4 : 3;
+    if (path.count != trackPart + 2 || ![path[1] isEqualToString:@"color-lyrics"] ||
+        ![path[2] isEqualToString:@"v2"] || ![path[trackPart] isEqualToString:@"track"]) return nil;
+    NSString *track = path[trackPart + 1];
     if (track.length != 22 ||
         [track rangeOfCharacterFromSet:[NSCharacterSet characterSetWithCharactersInString:@"abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789"].invertedSet].location != NSNotFound) return nil;
     return [@"spotify:track:" stringByAppendingString:track];
 }
 
-static void receiveData(id delegate, SEL selector, NSURLSession *session, NSURLSessionDataTask *task, NSData *data) {
-    if (colorLyricsURI(task.response.URL)) {
-        @synchronized (task) {
-            id buffered = objc_getAssociatedObject(task, &lyricsBodyKey);
-            if (buffered != NSNull.null) {
-                NSMutableData *body = buffered ?: [NSMutableData data];
-                if (data.length <= maximumLyricsBytes - body.length) {
-                    [body appendData:data];
-                    if (!buffered) objc_setAssociatedObject(task, &lyricsBodyKey, body, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                } else {
-                    objc_setAssociatedObject(task, &lyricsBodyKey, NSNull.null, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-                }
-            }
+static void captureLyricsBytes(id delegate, NSURLSessionDataTask *task, NSData *data) {
+    if (![task.response isKindOfClass:NSHTTPURLResponse.class]) return;
+    NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+    if (response.statusCode != 200 || !colorLyricsURI(response.URL) || !data.length) return;
+    @synchronized (task) {
+        LyssnaLyricsTransfer *transfer = objc_getAssociatedObject(task, &lyricsBodyKey);
+        if (!transfer) {
+            transfer = [LyssnaLyricsTransfer new];
+            transfer.delegate = delegate;
+            transfer.bytes = [NSMutableData data];
+            objc_setAssociatedObject(task, &lyricsBodyKey, transfer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
+        // Some delegate paths forward callbacks. The first receiver owns the task body.
+        if (transfer.finished || transfer.delegate != delegate || !transfer.bytes) return;
+        if (data.length > maximumLyricsBytes - transfer.bytes.length) {
+            transfer.bytes = nil;
+            return;
+        }
+        [transfer.bytes appendData:data];
     }
-    ((void (*)(id, SEL, id, id, id))originalReceiveData)(delegate, selector, session, task, data);
 }
 
-static void finishTask(id delegate, SEL selector, NSURLSession *session, NSURLSessionTask *task, NSError *error) {
+static void completeLyricsTask(id delegate, SEL selector, NSURLSession *session, NSURLSessionTask *task,
+                              NSError *error, IMP original) {
     NSData *data = nil;
     NSString *uri = nil;
-    id buffered = objc_getAssociatedObject(task, &lyricsBodyKey);
-    if (buffered) {
+    BOOL restricted = NO;
+    if (!error && [task.response isKindOfClass:NSHTTPURLResponse.class]) {
+        NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
+        uri = colorLyricsURI(response.URL);
+        NSInteger status = response.statusCode;
+        restricted = status == 401 || status == 403 || status == 451;
+        if (status != 200 && !restricted) uri = nil;
+    }
+    if (uri || objc_getAssociatedObject(task, &lyricsBodyKey)) {
         @synchronized (task) {
-            objc_setAssociatedObject(task, &lyricsBodyKey, nil, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
-            if (!error && [buffered isKindOfClass:NSData.class] && [task.response isKindOfClass:NSHTTPURLResponse.class]) {
-                NSHTTPURLResponse *response = (NSHTTPURLResponse *)task.response;
-                if (response.statusCode == 200) {
-                    uri = colorLyricsURI(response.URL);
-                    data = [buffered copy];
-                }
+            LyssnaLyricsTransfer *transfer = objc_getAssociatedObject(task, &lyricsBodyKey);
+            if (!transfer && uri && restricted) {
+                transfer = [LyssnaLyricsTransfer new];
+                transfer.delegate = delegate;
+                objc_setAssociatedObject(task, &lyricsBodyKey, transfer, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+            }
+            if (transfer && !transfer.finished && transfer.delegate == delegate) {
+                transfer.finished = YES;
+                if (uri && !restricted) data = [transfer.bytes copy];
+                transfer.bytes = nil;
+            } else {
+                uri = nil;
             }
         }
     }
-    ((void (*)(id, SEL, id, id, id))originalFinishTask)(delegate, selector, session, task, error);
-    if (uri && data.length) {
+    ((void (*)(id, SEL, id, id, id))original)(delegate, selector, session, task, error);
+    if (uri && (restricted || data.length)) {
         dispatch_async(dispatch_get_main_queue(), ^{
-            [LyssnaSpotifyBridge receiveLyrics:data forURI:uri];
+            if (restricted) [LyssnaSpotifyBridge invalidateLyricsForURI:uri];
+            else [LyssnaSpotifyBridge receiveLyrics:data forURI:uri];
         });
     }
+}
+
+static BOOL hookLyricsTransport(NSString *className) {
+    Class transport = NSClassFromString(className);
+    SEL data = @selector(URLSession:dataTask:didReceiveData:);
+    SEL finish = @selector(URLSession:task:didCompleteWithError:);
+    if (!compatibleMethod(transport, data, "v@:@@@") || !compatibleMethod(transport, finish, "v@:@@@")) return NO;
+
+    __block IMP originalFinish;
+    IMP finishHook = imp_implementationWithBlock(^(id transport, NSURLSession *session, NSURLSessionTask *task, NSError *error) {
+        completeLyricsTask(transport, finish, session, task, error, originalFinish);
+    });
+    if (!installMethod(transport, finish, "v@:@@@", finishHook, &originalFinish)) {
+        imp_removeBlock(finishHook);
+        return NO;
+    }
+
+    __block IMP originalData;
+    IMP dataHook = imp_implementationWithBlock(^(id transport, NSURLSession *session, NSURLSessionDataTask *task, NSData *bytes) {
+        captureLyricsBytes(transport, task, bytes);
+        ((void (*)(id, SEL, id, id, id))originalData)(transport, data, session, task, bytes);
+    });
+    if (installMethod(transport, data, "v@:@@@", dataHook, &originalData)) return YES;
+    imp_removeBlock(dataHook);
+    return NO;
 }
 
 #pragma mark - Launch
@@ -756,18 +808,12 @@ static void installLyssna(void) {
         installMethod(pasteboard, @selector(setItems:options:), "v@:@@", (IMP)pasteItems, &originalPasteItems);
         installMethod(UIActivityViewController.class, @selector(initWithActivityItems:applicationActivities:), "@@:@@", (IMP)shareSheet, &originalShareInit);
 
-        Class loader = NSClassFromString(@"SPTDataLoaderService");
-        SEL data = @selector(URLSession:dataTask:didReceiveData:);
-        SEL finish = @selector(URLSession:task:didCompleteWithError:);
-        BOOL lyrics = compatibleMethod(loader, data, "v@:@@@") && compatibleMethod(loader, finish, "v@:@@@");
-        if (lyrics) {
-            installMethod(loader, data, "v@:@@@", (IMP)receiveData, &originalReceiveData);
-            installMethod(loader, finish, "v@:@@@", (IMP)finishTask, &originalFinishTask);
-        }
+        BOOL loaderLyrics = hookLyricsTransport(@"SPTDataLoaderService");
+        BOOL httpLyrics = hookLyricsTransport(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession");
 
         dispatch_async(dispatch_get_main_queue(), ^{ observeDeclutter(); });
         os_log_info(os_log_create("org.lyssna.spotify", "host"),
-                    "Spotify 9.2.2 hooks state=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d nativeLyrics=%{public}d",
-                    state, controls, footer, settings, lyrics);
+                    "Spotify 9.2.2 hooks state=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
+                    state, controls, footer, settings, loaderLyrics, httpLyrics);
     }
 }

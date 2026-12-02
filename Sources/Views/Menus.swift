@@ -99,7 +99,9 @@ struct SettingsScreen: View {
                     ForEach(StageBackground.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Liquid Glass", isOn: $preferences.values.glass)
-                Toggle("Pin credits", isOn: $preferences.values.pinnedCredits)
+                Picker("Pinned credits", selection: $preferences.values.pinnedCreditMode) {
+                    ForEach(PinnedCreditMode.allCases) { Text($0.rawValue).tag($0) }
+                }
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
@@ -129,11 +131,27 @@ struct SettingsScreen: View {
                 Toggle("Flip duet sides", isOn: $preferences.values.flipDuet)
                 Toggle("Wide duet lines", isOn: $preferences.values.wideDuet)
                 Toggle("Compact spacing", isOn: $preferences.values.compactLyrics)
+                Toggle("Simple word animation", isOn: $preferences.values.simpleLyrics)
+                Toggle("Fade completed lines", isOn: $preferences.values.minimalLyrics)
+                if preferences.values.minimalLyrics {
+                    Toggle("Keep overlapping lines", isOn: $preferences.values.keepOverlaps)
+                }
             }
 
             Section("Effects") {
                 ForEach(LyricEffect.allCases) { effect in
                     Toggle(effect.rawValue, systemImage: effect.icon, isOn: membership($preferences.values.effects, effect))
+                }
+                if preferences.values.effects.contains(.highlighter) {
+                    ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)
+                    if preferences.values.highlighterRGB != nil {
+                        Button("Use singer colors") { preferences.values.highlighterRGB = nil }
+                    }
+                }
+                if preferences.values.effects.contains(.pulse) {
+                    Slider(value: $preferences.values.pulseOpacity, in: 0...1, step: 0.05) {
+                        Text("Lyric pulse opacity")
+                    }
                 }
                 NavigationLink("Pinned effects") {
                     Form {
@@ -150,10 +168,16 @@ struct SettingsScreen: View {
         .navigationTitle("Appearance")
     }
 
+    private var markerColor: Binding<Color> {
+        Binding(get: { preferences.values.highlighterRGB.map(LyssnaColor.rgb) ?? LyssnaColor.mint },
+                set: { preferences.values.highlighterRGB = LyssnaColor.rgb(of: $0) })
+    }
+
     private var timing: some View {
         Form {
             Section("Sync") {
                 Toggle("Follow current line", isOn: $preferences.values.follow)
+                Toggle("Spring scrolling", isOn: $preferences.values.smoothScroll)
                 LabeledContent("Scroll lead", value: "\(Int(preferences.values.followLead * 1_000)) ms")
                 Slider(value: $preferences.values.followLead, in: 0...1, step: 0.05)
                     .accessibilityLabel("Scroll lead")

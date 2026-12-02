@@ -2,15 +2,24 @@ import SwiftUI
 
 @main struct PreviewApp: App {
     @State private var demo = PreviewPlayback()
+    @State private var showCreator = false
+    private let arguments = ProcessInfo.processInfo.arguments
 
     var body: some Scene {
         WindowGroup {
-            LyssnaRoot(session: demo.session)
-                .onAppear { demo.start() }
+            LyssnaRoot(session: demo.session, modeOverride: arguments.contains("--cinema") ? .cinema : nil)
+                .task {
+                    demo.start(playing: arguments.contains("--play"))
+                    if arguments.contains("--creator") {
+                        await demo.session.load(demo.session.request)
+                        if !Task.isCancelled { showCreator = true }
+                    }
+                }
+                .sheet(isPresented: $showCreator) { CreatorSheet(session: demo.session) }
         }
         WindowGroup(id: "lyssna-cinema") {
             LyssnaRoot(session: demo.session, modeOverride: .cinema)
-                .onAppear { demo.start() }
+                .onAppear { demo.start(playing: arguments.contains("--play")) }
         }
     }
 }
@@ -26,7 +35,7 @@ import SwiftUI
     private var index = 0
     private var started = false
 
-    func start() {
+    func start(playing: Bool) {
         guard !started else { return }
         started = true
         let afterlight = [
@@ -71,7 +80,7 @@ import SwiftUI
             return true
         }
         playback.seekAction = { _ in true }
-        select(0, time: 8.2, rate: 0)
+        select(0, time: 8.2, rate: playing ? 1 : 0)
     }
 
     private func select(_ index: Int, time: Double, rate: Double) {

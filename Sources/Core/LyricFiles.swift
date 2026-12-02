@@ -187,6 +187,34 @@ enum LyricFiles {
         return result
     }
 
+    static func desktopTTML(_ document: LyricDocument, song: Song? = nil) -> String {
+        let delay = document.offset
+        guard document.timing != .text, delay.isFinite, delay != 0 else { return ttml(document, song: song) }
+
+        // Desktop readers use the timestamps directly. Lyssna for iOS keeps
+        // the original timestamps and document delay in its own TTML.
+        func shifted(_ words: [LyricWord]) -> [LyricWord] {
+            words.map { word in
+                var word = word
+                word.start += delay
+                word.end += delay
+                return word
+            }
+        }
+
+        var portable = document.prepared(for: song?.duration ?? 0)
+        portable.offset = 0
+        portable.lines = portable.lines.map { line in
+            var line = line
+            line.start += delay
+            line.end += delay
+            line.words = shifted(line.words)
+            line.romanizedWords = line.romanizedWords.map(shifted)
+            return line
+        }
+        return ttml(portable, song: song)
+    }
+
     static func ttml(_ document: LyricDocument, song: Song? = nil) -> String {
         func meta(_ key: String, _ value: String?) -> String {
             guard let value, !value.stripped.isEmpty else { return "" }
