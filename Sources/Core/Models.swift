@@ -421,7 +421,7 @@ enum DeclutterItem: String, CaseIterable, Codable, Identifiable {
         case .playerAssistant: return "Assistant"
         case .playerArtistInfo: return "Artist biographies"
         case .playerPromotions: return "Videos, live events and merch"
-        case .playerStockLyrics: return "Spotify lyrics card"
+        case .playerStockLyrics: return "Now Playing lyrics card"
         case .canvas: return "Canvas"
         case .searchPreviews: return "Search previews"
         }

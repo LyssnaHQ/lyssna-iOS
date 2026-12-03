@@ -30,8 +30,8 @@ final class LyssnaSpotifyBridge: NSObject {
         present(settings: settings, in: window, origin: source)
     }
 
-    @objc(mountLyricsInView:fromController:compact:)
-    static func mountLyrics(in view: UIView, from controller: UIViewController, compact: Bool) {
+    @objc(replaceLyricsInView:container:fromController:compact:)
+    static func replaceLyrics(in view: UIView, container: UIView, from controller: UIViewController, compact: Bool) {
         guard view.bounds.width > 0, view.bounds.height > 0 else { return }
         let mount: SpotifyLyricsMount
         if let existing = objc_getAssociatedObject(view, &lyricsMountKey) as? SpotifyLyricsMount {
@@ -41,9 +41,13 @@ final class LyssnaSpotifyBridge: NSObject {
                 if let controller { openSettings(false, from: controller) }
             }
             objc_setAssociatedObject(view, &lyricsMountKey, mount, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
-            view.addSubview(mount)
         }
-        mount.place(in: view, controller: controller)
+        mount.place(replacing: view, in: container, controller: controller)
+    }
+
+    @objc(resetLyricsInCell:)
+    static func resetLyrics(in cell: UICollectionViewCell) {
+        for case let mount as SpotifyLyricsMount in cell.contentView.subviews { mount.detach() }
     }
 
     @objc(openMenuFrom:atBottom:)

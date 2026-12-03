@@ -48,6 +48,7 @@ struct GlassSurface: ViewModifier {
     var glass: Bool
     var active = false
     var radius: CGFloat = 22
+    var tint: Color? = nil
     @Environment(\.accessibilityReduceTransparency) private var solid
 
     private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: radius, style: .continuous) }
@@ -55,7 +56,7 @@ struct GlassSurface: ViewModifier {
     func body(content: Content) -> some View {
         if glass && !solid {
             if #available(iOS 26.0, *) {
-                content.glassEffect(.regular.interactive(active), in: shape)
+                content.glassEffect(.regular.tint(tint).interactive(active), in: shape)
             } else {
                 content.background(.ultraThinMaterial, in: shape)
                     .overlay { shape.strokeBorder(.white.opacity(0.14)) }
@@ -68,8 +69,8 @@ struct GlassSurface: ViewModifier {
 }
 
 extension View {
-    func glassSurface(_ enabled: Bool, active: Bool = false, radius: CGFloat = 22) -> some View {
-        modifier(GlassSurface(glass: enabled, active: active, radius: radius))
+    func glassSurface(_ enabled: Bool, active: Bool = false, radius: CGFloat = 22, tint: Color? = nil) -> some View {
+        modifier(GlassSurface(glass: enabled, active: active, radius: radius, tint: tint))
     }
 }
 

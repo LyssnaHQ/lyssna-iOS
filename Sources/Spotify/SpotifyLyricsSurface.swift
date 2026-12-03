@@ -3,10 +3,21 @@ import UIKit
 
 @MainActor
 final class SpotifyLyricsMount: UIView {
-    let hosting: UIHostingController<SpotifyLyricsSurface>
-    private var obscured = [ObjectIdentifier: OriginalSubview]()
-    private var ready = false
+    private let hosting: UIHostingController<SpotifyLyricsSurface>
     private let compact: Bool
+    private weak var nativeView: UIView?
+    private let nativeLifetime = NativeLifetime()
+    private var obscured = [ObjectIdentifier: OriginalSubview]()
+    private var backgrounds = [ObjectIdentifier: OriginalBackground]()
+
+    private final class NativeLifetime: UIView {
+        weak var mount: SpotifyLyricsMount?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window == nil { mount?.detach() }
+        }
+    }
 
     @MainActor private final class OriginalSubview {
         weak var view: UIView?
@@ -25,70 +36,132 @@ final class SpotifyLyricsMount: UIView {
         }
     }
 
+    @MainActor private final class OriginalBackground {
+        weak var view: UIView?
+        let color: UIColor?
+        let configuration: UIBackgroundConfiguration?
+
+        init(_ view: UIView) {
+            self.view = view
+            color = view.backgroundColor
+            configuration = (view as? UICollectionViewCell)?.backgroundConfiguration
+        }
+
+        func restore() {
+            if let cell = view as? UICollectionViewCell, cell.backgroundConfiguration == nil {
+                cell.backgroundConfiguration = configuration
+            }
+            if view?.backgroundColor == .clear { view?.backgroundColor = color }
+        }
+    }
+
     init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void) {
         self.compact = compact
         hosting = UIHostingController(rootView: SpotifyLyricsSurface(session: session, compact: compact, open: open))
         super.init(frame: .zero)
         backgroundColor = .clear
-        isUserInteractionEnabled = false
-        accessibilityElementsHidden = true
+        isUserInteractionEnabled = !compact
+        autoresizingMask = compact ? [] : [.flexibleWidth, .flexibleHeight]
+        nativeLifetime.isUserInteractionEnabled = false
         hosting.overrideUserInterfaceStyle = .dark
         hosting.view.backgroundColor = .clear
         hosting.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        hosting.rootView.visibilityChanged = { [weak self] ready in
-            self?.updateVisibility(ready)
-        }
         addSubview(hosting.view)
     }
 
     required init?(coder: NSCoder) { fatalError("init(coder:) has not been implemented") }
 
-    func place(in host: UIView, controller: UIViewController) {
+    func place(replacing native: UIView, in container: UIView, controller: UIViewController) {
+        let cardCell = compact ? nil : enclosingCell(for: native)
+        let nativeBounds = native.convert(native.bounds, to: container)
+        let rect: CGRect
+        if compact {
+            rect = nativeBounds.insetBy(dx: 0, dy: min(0, (nativeBounds.height - 76) / 2))
+        } else if let cardCell, cardCell.contentView === container {
+            rect = CGRect(x: nativeBounds.minX, y: min(nativeBounds.minY, container.bounds.minY),
+                          width: nativeBounds.width, height: max(nativeBounds.height, container.bounds.height))
+        } else {
+            rect = nativeBounds
+        }
+        guard rect.width > 0, rect.height > 0 else { return }
+
+        if superview !== container || nativeView !== native {
+            detach()
+            nativeView = native
+            container.addSubview(self)
+            nativeLifetime.mount = self
+            native.addSubview(nativeLifetime)
+        }
         if hosting.parent !== controller {
-            if hosting.parent != nil {
-                hosting.willMove(toParent: nil)
-                hosting.removeFromParent()
-            }
+            removeHostingParent()
             controller.addChild(hosting)
             hosting.didMove(toParent: controller)
         }
-        let bounds = host.bounds
-        if compact {
-            // Keep the active line on Spotify's baseline and make room for one neighbor on either side.
-            frame = bounds.insetBy(dx: 0, dy: min(0, (bounds.height - 70) / 2))
+        if frame != rect { frame = rect }
+        if hosting.view.frame != bounds { hosting.view.frame = bounds }
+        if container.subviews.last !== self { container.bringSubviewToFront(self) }
+
+        if let cardCell, cardCell.contentView === container {
+            for view in container.subviews where view !== self { obscure(view) }
+            clearBackground(of: container)
+            clearBackground(of: cardCell)
+            if let background = cardCell.backgroundView { obscure(background) }
+            if let selection = cardCell.selectedBackgroundView { obscure(selection) }
         } else {
-            frame = bounds
+            obscure(native)
         }
-        if hosting.view.frame != self.bounds { hosting.view.frame = self.bounds }
-        if host.subviews.last !== self { host.bringSubviewToFront(self) }
-        updateVisibility(ready)
+    }
+
+    func detach() {
+        nativeLifetime.mount = nil
+        nativeLifetime.removeFromSuperview()
+        removeFromSuperview()
+        restore()
     }
 
     override func didMoveToWindow() {
         super.didMoveToWindow()
-        if window == nil {
-            updateVisibility(false)
+        if window == nil { restore() }
+    }
+
+    private func enclosingCell(for view: UIView) -> UICollectionViewCell? {
+        var ancestor = view.superview
+        while let current = ancestor {
+            if let cell = current as? UICollectionViewCell { return cell }
+            ancestor = current.superview
+        }
+        return nil
+    }
+
+    private func obscure(_ view: UIView) {
+        let id = ObjectIdentifier(view)
+        if obscured[id]?.view !== view { obscured[id] = OriginalSubview(view) }
+        if view.alpha != 0 { view.alpha = 0 }
+        if !view.accessibilityElementsHidden { view.accessibilityElementsHidden = true }
+    }
+
+    private func clearBackground(of view: UIView) {
+        let id = ObjectIdentifier(view)
+        if backgrounds[id]?.view !== view { backgrounds[id] = OriginalBackground(view) }
+        if let cell = view as? UICollectionViewCell, cell.backgroundConfiguration != nil {
+            cell.backgroundConfiguration = nil
+        }
+        if view.backgroundColor != .clear { view.backgroundColor = .clear }
+    }
+
+    private func restore() {
+        for entry in obscured.values { entry.restore() }
+        for entry in backgrounds.values { entry.restore() }
+        obscured.removeAll()
+        backgrounds.removeAll()
+        removeHostingParent()
+    }
+
+    private func removeHostingParent() {
+        if hosting.parent != nil {
             hosting.willMove(toParent: nil)
             hosting.removeFromParent()
         }
-    }
-
-    private func updateVisibility(_ value: Bool) {
-        ready = value
-        isUserInteractionEnabled = value && !compact
-        accessibilityElementsHidden = !value
-        guard ready, let host = superview else {
-            for entry in obscured.values { entry.restore() }
-            obscured.removeAll()
-            return
-        }
-        for view in host.subviews where view !== self {
-            let id = ObjectIdentifier(view)
-            if obscured[id]?.view !== view { obscured[id] = OriginalSubview(view) }
-            view.alpha = 0
-            view.accessibilityElementsHidden = true
-        }
-        obscured = obscured.filter { $0.value.view != nil }
     }
 }
 
@@ -96,7 +169,6 @@ struct SpotifyLyricsSurface: View {
     let session: LyssnaSession
     let compact: Bool
     let open: () -> Void
-    var visibilityChanged: (Bool) -> Void = { _ in }
     @ObservedObject private var preferences: LyssnaPreferences
 
     init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void) {
@@ -110,48 +182,58 @@ struct SpotifyLyricsSurface: View {
         let settings = preferences.values
         let request = session.request
         let lyrics = session.lyricsForDisplay(settings)
-        let ready = lyrics.map { !$0.instrumental && !$0.lines.isEmpty && (!compact || $0.timing != .text) } ?? false
+        let offset = session.offset + (lyrics?.offset ?? 0)
         Group {
-            if ready, let lyrics {
-                let offset = session.offset + lyrics.offset
-                if compact {
+            if compact {
+                if let lyrics, lyrics.timing != .text, !lyrics.instrumental {
                     LyricPlaybackTimeline(playing: session.playback.playing) { frame in
                         SpotifyCaption(lyrics: lyrics, time: session.playback.time(at: frame) - offset,
                                        frame: frame, settings: settings)
                     }
-                } else {
-                    VStack(spacing: 0) {
-                        HStack {
-                            Text("Lyrics")
-                                .font(settings.interfaceFont.styled(.headline, size: 17, weight: .bold))
-                            Spacer()
-                            Button(action: open) {
-                                Image(systemName: "arrow.up.left.and.arrow.down.right")
-                                    .frame(width: 44, height: 44)
-                            }
-                            .accessibilityLabel("Open Lyssna Lyrics")
-                        }
-                        .padding(.leading, 3)
-                        LyricPlaybackTimeline(playing: session.playback.playing) { frame in
-                            LyricReader(document: lyrics, time: session.playback.time(at: frame) - offset, settings: settings,
-                                        frame: frame, reviewing: session.reviewingLyrics(settings),
-                                        showsEndCredits: true, seek: { _ = session.playback.seek($0 + offset) })
-                        }
-                    }
-                    .padding(.horizontal, 16)
-                    .padding(.vertical, 8)
-                    .foregroundStyle(.white)
-                    .background(LyssnaColor.panel, in: RoundedRectangle(cornerRadius: 16))
-                    .clipShape(RoundedRectangle(cornerRadius: 16))
                 }
             } else {
-                Color.clear
+                VStack(spacing: 0) {
+                    HStack {
+                        Text("Lyrics")
+                            .font(settings.interfaceFont.styled(.headline, size: 17, weight: .bold))
+                        Spacer()
+                        Button(action: open) {
+                            Image(systemName: "arrow.up.left.and.arrow.down.right")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("Open Lyssna Lyrics")
+                    }
+                    .padding(.leading, 3)
+                    if let lyrics {
+                        LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                            LyricReader(document: lyrics, time: session.playback.time(at: frame) - offset, settings: settings,
+                                        frame: frame, reviewing: session.reviewingLyrics(settings), showsEndCredits: true,
+                                        inCard: true, seek: { _ = session.playback.seek($0 + offset) })
+                        }
+                    } else {
+                        VStack {
+                            if session.state == .loading {
+                                ProgressView().accessibilityLabel("Loading lyrics")
+                            } else {
+                                Text("Lyrics unavailable")
+                                    .font(settings.interfaceFont.styled(.subheadline, size: 15))
+                                    .foregroundStyle(.secondary)
+                            }
+                        }
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 8)
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 18))
+                .clipShape(RoundedRectangle(cornerRadius: 18))
+                .glassSurface(true, radius: 18, tint: .black.opacity(0.22))
             }
         }
         .id(request.song?.uri)
         .task(id: request) { await session.load(request) }
-        .onChange(of: ready, initial: true) { _, ready in visibilityChanged(ready) }
-        .onAppear { visibilityChanged(ready) }
     }
 }
 

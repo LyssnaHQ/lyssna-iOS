@@ -7,6 +7,7 @@ struct LyricReader: View {
     var frame = ProcessInfo.processInfo.systemUptime
     var reviewing = false
     var showsEndCredits = false
+    var inCard = false
     var seek: ((TimeInterval) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -27,16 +28,15 @@ struct LyricReader: View {
             let focusTime = time + (reviewing ? 0 : settings.followLead)
             let foreground = timed ? reading.activeLead(at: time) : nil
             let lead = timed ? reading.lead(at: focusTime) : nil
-            let activeGap = timed && !reviewing ? reading.gaps.last { $0.contains(time) } : nil
-            let countdownPresence = activeGap?.presence(at: time) ?? 0
-            let destination: ReaderTarget? = if let activeGap {
-                countdownPresence == 1 ? .countdown(activeGap.nextID) : .lyric(activeGap.nextID)
+            let activeGap = timed && !reviewing ? reading.gaps.last { $0.includesAnimation(at: time) } : nil
+            let destination: ReaderTarget? = if let activeGap, time < activeGap.end {
+                .countdown(activeGap.nextID)
             } else {
                 lead.map { .lyric(reading.lines[$0].id) }
             }
             let scrollTarget = following && settings.follow ? destination : nil
             let canResume = timed && settings.follow && !following && reading.hasActiveLine(onScreen: visibleLines, at: time)
-            let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
+            let spacing = reviewing || inCard || settings.compactLyrics ? 14.0 : 23.0
 
             GeometryReader { bounds in
                 let width = bounds.size.width
@@ -47,8 +47,8 @@ struct LyricReader: View {
                             ForEach(reading.items) { item in
                                 if let gap = item.gap {
                                     VStack(spacing: 0) {
-                                        if gap.nextID == activeGap?.nextID, countdownPresence > 0 {
-                                            countdown(gap, spacing: spacing, presence: countdownPresence)
+                                        if gap.nextID == activeGap?.nextID {
+                                            countdown(gap)
                                         }
                                     }
                                     .allowsHitTesting(false)
@@ -67,7 +67,7 @@ struct LyricReader: View {
                             if showsEndCredits { endCredits }
                         }
                         .frame(width: max(0, width - 8), alignment: .topLeading)
-                        .padding(.top, timed && !reviewing ? min(92, max(28, bounds.size.height * 0.12)) : 12)
+                        .padding(.top, timed && !reviewing && !inCard ? min(92, max(28, bounds.size.height * 0.12)) : 12)
                         .padding(.bottom, 16)
                         .padding(.horizontal, 4 + bleed)
                         .background { ReaderScrollLimit(scrollView: scrollView).accessibilityHidden(true) }
@@ -151,11 +151,11 @@ struct LyricReader: View {
         }
     }
 
-    private func countdown(_ gap: ReaderGap, spacing: CGFloat, presence: Double) -> some View {
+    private func countdown(_ gap: ReaderGap) -> some View {
         let trailing = settings.lyricAlignment == .trailing ||
             (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
-        return CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics,
-                             fontSize: settings.fontSize, spacing: spacing, presence: presence)
+        return CountdownDots(gap: gap, time: time, frame: frame, simple: settings.simpleLyrics,
+                             fontSize: settings.fontSize, inCard: inCard)
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
     }
 
@@ -176,7 +176,8 @@ struct LyricReader: View {
         let row = LyricRow(line: line, alignmentSinger: reading.alignmentSinger(for: line), end: end,
                            nextMarkerStart: reading.nextMarkerStarts[index],
                            time: animation, active: active, past: past, timed: timed,
-                           duet: reading.duet, settings: settings, reviewing: reviewing, estimated: document.estimated)
+                           duet: reading.duet, settings: settings, reviewing: reviewing,
+                           inCard: inCard, estimated: document.estimated)
             .equatable()
         let distance = lead.map { abs(index - $0) } ?? 0
         let blur = !active && !past && !reviewing && !settings.compactLyrics && settings.follow && following
@@ -199,7 +200,11 @@ struct LyricReader: View {
 
     private func scroll(_ proxy: ScrollViewProxy, to target: ReaderTarget?, animated: Bool = true, gliding: Bool = false) {
         guard let target else { return }
-        let move = { proxy.scrollTo(target, anchor: .center) }
+        let anchor: UnitPoint = switch target {
+        case .countdown: UnitPoint(x: 0.5, y: inCard ? 0.27 : 0.38)
+        case .lyric: inCard ? UnitPoint(x: 0.5, y: 0.30) : .center
+        }
+        let move = { proxy.scrollTo(target, anchor: anchor) }
         if reduceMotion || reviewing || !animated {
             move()
         } else if !settings.smoothScroll {
@@ -321,12 +326,8 @@ private struct ReaderGap {
     let nextID: UUID
     let singer: Singer
 
-    func contains(_ time: TimeInterval) -> Bool { start <= time && time < end }
-
-    func presence(at time: TimeInterval) -> Double {
-        let remaining = min(1, max(0, (end - time - 0.25) / 0.42))
-        return remaining * remaining * (3 - 2 * remaining)
-    }
+    var exit: TimeInterval { end - 0.5 }
+    func includesAnimation(at time: TimeInterval) -> Bool { start <= time && time < exit + 0.6 }
 }
 
 private final class ReaderTiming {
@@ -426,34 +427,36 @@ private final class ReaderTiming {
 private struct CountdownDots: View {
     let gap: ReaderGap
     let time: TimeInterval
+    let frame: TimeInterval
     let simple: Bool
     let fontSize: Double
-    let spacing: CGFloat
-    let presence: Double
+    let inCard: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
+    @State private var motion = CountdownDotMotion()
 
     var body: some View {
-        let em = captionSize * min(max(fontSize, 0.7), 1.7)
-        let fraction = (time - gap.start) / max(0.01, gap.end - gap.start - 0.67)
-        HStack(spacing: em * 0.36) {
-            ForEach(0..<3) { index in
-                let phase = min(1, max(0, fraction * 3 - Double(index)))
-                let glow = min(1, phase / 0.6)
-                let swell = reduceMotion || simple ? 1 : 0.75 + phase / 4 + sin(phase * .pi) * 0.12
+        let em = captionSize * (inCard ? 0.68 : 1) * min(max(fontSize, 0.7), 1.7)
+        let still = reduceMotion || simple
+        let rowHeight = em * 1.7 * CountdownDotMotion.rowProgress(time: time, start: gap.start, exit: gap.exit, snap: still)
+        let groupScale = CountdownDotMotion.groupScale(time: time, start: gap.start, exit: gap.exit, snap: still)
+        let dots = motion.dots(time: time, frame: frame, start: gap.start, end: gap.end, snap: still)
+        HStack(spacing: em * 0.62) {
+            ForEach(dots.indices, id: \.self) { index in
+                let dot = dots[index]
                 Circle()
-                    .fill(.white.opacity(0.35 + 0.65 * glow))
-                    .frame(width: em * 0.43, height: em * 0.43)
-                    .scaleEffect(swell)
-                    .offset(y: reduceMotion || simple ? 0 : -sin(phase * .pi) * em * 0.08)
-                    .shadow(color: .white.opacity(simple || reduceMotion ? 0 : glow * 0.6), radius: 4 + glow * 6)
+                    .fill(.white.opacity(dot.opacity))
+                    .frame(width: em * 0.34, height: em * 0.34)
+                    .scaleEffect(dot.scale)
+                    .offset(y: -dot.lift * em)
+                    .shadow(color: .white.opacity(still ? 0 : dot.glow * 0.9), radius: 4 + dot.glow * 6)
             }
         }
-        .frame(height: em)
-        .offset(y: reduceMotion ? 0 : -em * 0.24 * (1 - presence))
-        .opacity(presence)
-        .frame(height: (em + spacing) * presence, alignment: .top)
-        .accessibilityLabel("Next line in \(Int(ceil(gap.end - time))) seconds")
+        .scaleEffect(groupScale)
+        .opacity(min(1, max(0, (time - gap.start) / 0.3)))
+        .frame(height: rowHeight)
+        .accessibilityLabel("Instrumental break")
+        .accessibilityHidden(time >= gap.exit)
     }
 }
 
@@ -482,6 +485,7 @@ private struct LyricRow: View, Equatable {
     let duet: Bool
     let settings: LyssnaSettings
     let reviewing: Bool
+    let inCard: Bool
     let estimated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
@@ -496,7 +500,7 @@ private struct LyricRow: View, Equatable {
     }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
     private var wordCase: LyricWordCase { reviewing ? .original : settings.wordCase }
-    private var points: CGFloat { size * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
+    private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
     private var font: Font { (reviewing ? .inter : settings.font).sized(points, weight: line.backing ? .semibold : .bold) }
 
     private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
@@ -519,7 +523,7 @@ private struct LyricRow: View, Equatable {
         lhs.line == rhs.line && lhs.alignmentSinger == rhs.alignmentSinger
             && lhs.end == rhs.end && lhs.nextMarkerStart == rhs.nextMarkerStart && lhs.time == rhs.time && lhs.active == rhs.active
             && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
-            && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.estimated == rhs.estimated
+            && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.inCard == rhs.inCard && lhs.estimated == rhs.estimated
     }
 
     var body: some View {

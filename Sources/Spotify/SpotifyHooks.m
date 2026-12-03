@@ -13,7 +13,8 @@
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
-+ (void)mountLyricsInView:(UIView *)view fromController:(UIViewController *)controller compact:(BOOL)compact;
++ (void)replaceLyricsInView:(UIView *)view container:(UIView *)container fromController:(UIViewController *)controller compact:(BOOL)compact;
++ (void)resetLyricsInCell:(UICollectionViewCell *)cell;
 @end
 
 @interface LyssnaArtworkPlayerView : UIView
@@ -44,6 +45,11 @@ static NSString *const CompactPlayer = @"_TtC18NowPlaying_BarImpl27NowPlayingBar
 static NSString *const PreferencesPage = @"_TtC21Settings_PlatformImpl26SettingsListViewController";
 static NSString *const ProfilePage = @"_TtC23SideDrawer_ListPageImpl18ListViewController";
 static NSString *const ElementCell = @"_TtC12Element_List18CollectionViewCell";
+static NSString *const LyricsCard = @"_TtC22Lyrics_CardElementImpl8CardView";
+static NSString *const CanvasLyricsElement = @"_TtC17Canvas_CommonImpl33CanvasNowPlayingLyricsElementView";
+static NSString *const CanvasLyrics = @"_TtC17Canvas_CommonImpl26CanvasNowPlayingLyricsView";
+static NSString *const InlineLyricsElement = @"_TtC25Lyrics_NPVElementsKitImpl24LyricsElementWrapperView";
+static NSString *const InlineLyricsLine = @"_TtC25Lyrics_NPVElementsKitImpl23SyncedLineContainerView";
 static NSString *const StatefulPlayer = @"_TtC23NowPlaying_PlatformImpl28StatefulPlayerImplementation";
 
 static BOOL matchesType(const char *type, char expected) {
@@ -684,10 +690,18 @@ static IMP originalReuseCell;
 static UICollectionViewLayoutAttributes *fitCell(UICollectionViewCell *cell, SEL selector, UICollectionViewLayoutAttributes *input) {
     UICollectionViewLayoutAttributes *result =
         ((id (*)(id, SEL, id))originalFitCell)(cell, selector, input);
-    if (!suppresses(clutterItem(cell)) || !result) return result;
-    UICollectionViewLayoutAttributes *collapsed = [result copy];
-    collapsed.size = CGSizeMake(result.size.width, 0.25);
-    return collapsed;
+    if (!result) return nil;
+    NSString *item = clutterItem(cell);
+    CGFloat height = result.size.height;
+    if (suppresses(item)) {
+        height = 0.25;
+    } else if ([item isEqualToString:@"playerStockLyrics"]) {
+        height = MAX(height, MIN(408, MAX(334, result.size.width * 0.81)));
+    }
+    if (height == result.size.height) return result;
+    UICollectionViewLayoutAttributes *adjusted = [result copy];
+    adjusted.size = CGSizeMake(result.size.width, height);
+    return adjusted;
 }
 
 static void applyCell(UICollectionViewCell *cell, SEL selector, UICollectionViewLayoutAttributes *attributes) {
@@ -705,6 +719,7 @@ static void applyCell(UICollectionViewCell *cell, SEL selector, UICollectionView
 }
 
 static void reuseCell(UICollectionViewCell *cell, SEL selector) {
+    [LyssnaSpotifyBridge resetLyricsInCell:cell];
     setSuppressed(cell, NO);
     ((void (*)(id, SEL))originalReuseCell)(cell, selector);
 }
@@ -953,21 +968,69 @@ static void hookArtworkFallback(NSString *className, BOOL canvas) {
     if (!installMethod(cls, selector, "v@:", replacement, &original)) imp_removeBlock(replacement);
 }
 
+static BOOL inlineLyricsHost(UIView *view) {
+    CGFloat height = view.bounds.size.height;
+    if (height < 1 || height > 150) return NO;
+    NSString *type = NSStringFromClass(view.class);
+    if ([view.accessibilityIdentifier isEqualToString:@"mobile-nowplaying-lyrics"]) return YES;
+    return [type isEqualToString:CanvasLyrics] || [type isEqualToString:InlineLyricsElement] ||
+        [type isEqualToString:InlineLyricsLine];
+}
+
+static UIViewController *lyricsControllerForView(UIView *view) {
+    UIViewController *page = playerPageForView(view);
+    if (page) return page;
+    for (UIResponder *node = view.nextResponder; node; node = node.nextResponder) {
+        if ([node isKindOfClass:UIViewController.class] &&
+            hasMarker(NSStringFromClass(node.class), @[@"NowPlaying_ContentLayerPlatformImpl", @"NowPlaying_ModesImpl"])) {
+            return (UIViewController *)node;
+        }
+    }
+    return nil;
+}
+
+static void replaceNativeLyrics(UIView *view, BOOL compact) {
+    if (!view.window || !view.superview || view.bounds.size.width < 1 || view.bounds.size.height < 1) return;
+    if (compact && !inlineLyricsHost(view)) return;
+    UIViewController *controller = lyricsControllerForView(view);
+    if (!controller) return;
+
+    UIView *container = view.superview;
+    for (UIView *parent = view.superview; parent && parent != controller.view; parent = parent.superview) {
+        if (compact) {
+            if ([NSStringFromClass(parent.class) isEqualToString:LyricsCard] || inlineLyricsHost(parent)) return;
+            if (container.clipsToBounds && container.bounds.size.height < 76 && parent.bounds.size.height >= 76) container = parent;
+        } else if ([parent isKindOfClass:UICollectionViewCell.class]) {
+            UICollectionViewCell *cell = (UICollectionViewCell *)parent;
+            if ([view isDescendantOfView:cell.contentView]) container = cell.contentView;
+            break;
+        }
+    }
+    [LyssnaSpotifyBridge replaceLyricsInView:view container:container fromController:controller compact:compact];
+}
+
+static void refreshInlineLyricsInView(UIView *root) {
+    NSMutableArray<UIView *> *nodes = [NSMutableArray arrayWithObject:root];
+    for (NSUInteger index = 0; index < nodes.count && index < 180; index++) {
+        UIView *view = nodes[index];
+        if (view.hidden) continue;
+        if (inlineLyricsHost(view)) {
+            replaceNativeLyrics(view, YES);
+            continue;
+        }
+        if (view != root && [NSStringFromClass(view.class) isEqualToString:LyricsCard]) continue;
+        [nodes addObjectsFromArray:view.subviews];
+    }
+}
+
 static void hookNativeLyricsSurface(NSString *name, BOOL compact) {
     Class cls = NSClassFromString(name);
     if (![cls isSubclassOfClass:UIView.class]) return;
 
     void (^attach)(UIView *) = ^(UIView *view) {
-        if (!view.window || !insidePlayer(view)) return;
-        if (compact) {
-            for (UIView *parent = view.superview; parent; parent = parent.superview) {
-                NSString *type = NSStringFromClass(parent.class);
-                if ([type hasSuffix:@"CanvasNowPlayingLyricsView"] ||
-                    [type hasPrefix:@"_TtC22Lyrics_CardElementImpl"]) return;
-            }
-        }
-        UIViewController *page = playerPageForView(view);
-        if (page) [LyssnaSpotifyBridge mountLyricsInView:view fromController:page compact:compact];
+        if (!view.window) return;
+        if (compact && !inlineLyricsHost(view)) refreshInlineLyricsInView(view);
+        else replaceNativeLyrics(view, compact);
     };
     SEL layout = @selector(layoutSubviews);
     SEL moved = @selector(didMoveToWindow);
@@ -1308,7 +1371,10 @@ static void installLyssna(void) {
         BOOL controls = usesStateRestrictions || installMethod(NSClassFromString(@"SPTNowPlayingPlaybackControllerImplementation"),
             NSSelectorFromString(@"initWithPlayer:testManager:inStreamClient:"), "@@:@@@", (IMP)capturePlayback, &originalPlaybackInit);
         BOOL footer = hookLayout(PlayerFooter, ^(UIViewController *controller) { placeFooterEntry(controller); });
-        hookLayout(PlayerPage, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
+        hookLayout(PlayerPage, ^(UIViewController *controller) {
+            addLyricsAccessibilityAction(controller);
+            if (controller.viewIfLoaded.window) refreshInlineLyricsInView(controller.view);
+        });
         hookLayout(CompactPlayer, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
         hookLayout(PlayerInformation, ^(UIViewController *controller) {
             UIViewController *page = controllerAncestor(controller, PlayerPage);
@@ -1330,9 +1396,11 @@ static void installLyssna(void) {
         hookArtworkFallback(@"_TtC17Canvas_CommonImpl20CanvasNowPlayingCell", YES);
         hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl", NO);
         hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl22LegacyCoverArtCellImpl", NO);
-        hookNativeLyricsSurface(@"_TtC22Lyrics_CardElementImpl8CardView", NO);
-        hookNativeLyricsSurface(@"_TtC17Canvas_CommonImpl26CanvasNowPlayingLyricsView", YES);
-        hookNativeLyricsSurface(@"_TtC25Lyrics_NPVElementsKitImpl23SyncedLineContainerView", YES);
+        hookNativeLyricsSurface(LyricsCard, NO);
+        hookNativeLyricsSurface(CanvasLyricsElement, YES);
+        hookNativeLyricsSurface(CanvasLyrics, YES);
+        hookNativeLyricsSurface(InlineLyricsElement, YES);
+        hookNativeLyricsSurface(InlineLyricsLine, YES);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl18ChatEntryPointView", @"playerAssistant", YES);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl28ChatEntryPointBackgroundView", @"playerAssistant", YES);
 
