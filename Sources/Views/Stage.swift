@@ -470,11 +470,12 @@ private struct StageView: View {
                 let offset = session.offset + document.offset
                 let reviewing = session.reviewingLyrics(settings)
                 let seek: ((TimeInterval) -> Void)? = session.playback.seekAction == nil ? nil : {
-                    session.playback.seek($0 + offset)
+                    if !session.playback.seek($0 + offset) { playbackNotice = true }
                 }
                 Group {
                     if usesGravity && !reviewing && !document.instrumental && document.timing != .text {
-                        SpaceGravityLyrics(document: document, settings: settings, position: { session.playback.elapsed - offset }, seek: seek)
+                        SpaceGravityLyrics(document: document, settings: settings,
+                                           position: { session.playback.elapsed - offset }, seek: seek, interact: revealControls)
                     } else {
                         LyricPlaybackTimeline(playing: session.playback.playing) { frame in
                             LyricReader(document: document, time: session.playback.time(at: frame) - offset,

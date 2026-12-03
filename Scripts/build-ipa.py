@@ -125,10 +125,49 @@ def lock_output(directory):
         yield
 
 
+def prepare_launch_screen(bundle, work, minimum_ios):
+    source = ASSETS / "LaunchScreen"
+    storyboard = source / "LyssnaLaunchScreen.storyboard"
+    artwork = source / "LyssnaLaunchLogo.png"
+    digest = hashlib.sha256(storyboard.read_bytes() + artwork.read_bytes()).hexdigest()[:12]
+    name = f"LyssnaLaunch-{digest}"
+    compiled = work / f"{name}.storyboardc"
+    subprocess.run(
+        ["/usr/bin/xcrun", "--sdk", "iphoneos", "ibtool", "--errors", "--warnings",
+         "--compile", str(compiled), str(storyboard), "--minimum-deployment-target", minimum_ios,
+         "--target-device", "iphone", "--target-device", "ipad"],
+        check=True,
+    )
+    files = {f"{bundle}/{artwork.name}": artwork}
+    for path in compiled.rglob("*"):
+        if not path.is_file():
+            continue
+        relative = path.relative_to(compiled).as_posix()
+        files[f"{bundle}/{name}.storyboardc/{relative}"] = path
+        # Spotify can instantiate its original storyboard during startup.
+        files[f"{bundle}/LaunchScreen.storyboardc/{relative}"] = path
+    if f"{bundle}/{name}.storyboardc/Info.plist" not in files:
+        raise ValueError("The Lyssna launch storyboard did not compile.")
+    return name, files
+
+
+def replaced_launch_resource(filename, bundle, files):
+    if not filename.startswith(f"{bundle}/"):
+        return False
+    directory = filename[len(bundle) + 1:].split("/", 1)[0]
+    is_launch_storyboard = directory == "LaunchScreen.storyboardc" or (
+        directory.startswith("LyssnaLaunch-") and directory.endswith(".storyboardc")
+    )
+    return is_launch_storyboard and filename not in files
+
+
 def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library):
     expected = {}
     with zipfile.ZipFile(staged) as source, zipfile.ZipFile(packaged, "w") as target:
         icon_metadata, files = prepare_app_icon(source, bundle, work, minimum_ios)
+        launch_name, launch_files = prepare_launch_screen(bundle, work, minimum_ios)
+        files.update(launch_files)
+        branding = {**icon_metadata, "UILaunchStoryboardName": launch_name}
         resources = ASSETS / "LyssnaResources"
         files.update({
             f"{bundle}/{path.relative_to(ASSETS).as_posix()}": path
@@ -136,7 +175,7 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
         })
         files[f"{bundle}/Frameworks/Lyssna.dylib"] = pathlib.Path(library)
         for entry in source.infolist():
-            if is_watch_entry(entry.filename, bundle):
+            if is_watch_entry(entry.filename, bundle) or replaced_launch_resource(entry.filename, bundle, files):
                 continue
             metadata = copy.copy(entry)
             if is_bundle_info(entry.filename, bundle):
@@ -152,7 +191,10 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
                 if entry.filename == f"{bundle}/Info.plist":
                     info.pop("CFBundleIconName", None)
                     info.pop("CFBundleAlternateIcons", None)
-                    info.update(icon_metadata)
+                    for key in list(info):
+                        if key.split("~", 1)[0] in {"UILaunchScreen", "UILaunchScreens", "UILaunchStoryboards", "UILaunchStoryboardName"}:
+                            del info[key]
+                    info.update(branding)
                     info.setdefault("NSMotionUsageDescription", "Lyssna uses device motion to move the words in Space Gravity.")
                     info.setdefault("NSLocalNetworkUsageDescription", "Lyssna looks up the model of the AirPlay receiver you selected.")
                     services = info.setdefault("NSBonjourServices", [])
@@ -169,18 +211,18 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
                     shutil.copyfileobj(contents, output, length=1024 * 1024)
         for name in sorted(files.keys() - set(source.namelist())):
             target.write(files[name], name, compress_type=zipfile.ZIP_DEFLATED)
-    return expected, icon_metadata, files
+    return expected, branding, files
 
 
-def validate_output(packaged, minimum_ios, version, spotify, expected, icon_metadata, files):
+def validate_output(packaged, minimum_ios, version, spotify, expected, branding, files):
     with zipfile.ZipFile(packaged) as archive:
         bundle, info = app_info(archive)
         if info.get("MinimumOSVersion") != minimum_ios or info.get("UIDeviceFamily") != [1, 2]:
             raise ValueError("Expected a universal iPhone and iPad package.")
         if any(is_watch_entry(name, bundle) for name in archive.namelist()):
             raise ValueError("The Spotify Watch companion still exists in the IPA.")
-        if any(info.get(key) != value for key, value in icon_metadata.items()):
-            raise ValueError("Lyssna icon declarations did not verify.")
+        if any(info.get(key) != value for key, value in branding.items()):
+            raise ValueError("Lyssna icon or launch storyboard declarations did not verify.")
         for name, path in files.items():
             with archive.open(name) as entry, path.open("rb") as branded:
                 if hashlib.file_digest(entry, "sha256").digest() != hashlib.file_digest(branded, "sha256").digest():

@@ -61,7 +61,7 @@ extension StageFont {
         }
     }
 
-    func wordSize(_ word: String, size: CGFloat) -> CGSize {
+    func nativeBold(size: CGFloat) -> UIFont {
         let system = UIFont.systemFont(ofSize: size, weight: .bold)
         let font: UIFont
         switch self {
@@ -81,7 +81,7 @@ extension StageFont {
             }
             font = system.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? system
         }
-        return (word as NSString).size(withAttributes: [.font: font])
+        return font
     }
 }
 

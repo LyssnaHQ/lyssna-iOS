@@ -13,7 +13,6 @@ struct LyricReader: View {
     @State private var following = true
     @State private var timing = ReaderTiming()
     @State private var atEnd = false
-    @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
     private let glowBleed: CGFloat = 40
 
     var body: some View {
@@ -26,9 +25,8 @@ struct LyricReader: View {
             let foreground = timed ? reading.activeLead(at: time) : nil
             let lead = timed ? reading.lead(at: focusTime) : nil
             let gap = timed && !reviewing ? reading.gaps.last { $0.appears(at: focusTime) } : nil
-            let destination = gap.map { ReaderTarget.interlude($0.nextID) } ?? lead.map { ReaderTarget.lyric(reading.lines[$0].id) }
+            let destination = gap?.nextID ?? lead.map { reading.lines[$0].id }
             let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
-            let gapHeight = max(spacing, captionSize * min(max(settings.fontSize, 0.7), 1.7) * 0.7)
 
             GeometryReader { bounds in
                 let width = bounds.size.width
@@ -37,25 +35,21 @@ struct LyricReader: View {
                     ScrollView {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(reading.items) { item in
-                                VStack(alignment: .leading, spacing: 0) {
-                                    if let gap = item.gap {
-                                        ZStack {
-                                            Color.clear
-                                            countdown(gap)
+                                lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
+                                    .overlay(alignment: .topLeading) {
+                                        if let gap = item.gap, gap.appears(at: time), !reviewing {
+                                            countdown(gap, spacing: spacing)
+                                                .alignmentGuide(.top) { $0[VerticalAlignment.center] + spacing * 0.5 }
+                                                .allowsHitTesting(false)
                                         }
-                                        .frame(height: reviewing ? 0 : gapHeight)
-                                        .allowsHitTesting(false)
-                                    } else {
-                                        lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
-                                            .padding(.bottom, reading.spacing(after: item.index, normal: spacing))
                                     }
-                                }
-                                .id(item.id)
+                                    .padding(.bottom, reading.spacing(after: item.index, normal: spacing))
+                                    .id(item.id)
                             }
                             if showsEndCredits { endCredits }
                         }
                         .frame(width: max(0, width - 8), alignment: .topLeading)
-                        .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
+                        .padding(.top, timed && !reviewing ? max(14, spacing) : 12)
                         .padding(.bottom, 16)
                         .padding(.horizontal, 4 + bleed)
                         .background { ReaderScrollLimit().accessibilityHidden(true) }
@@ -137,13 +131,12 @@ struct LyricReader: View {
         }
     }
 
-    @ViewBuilder private func countdown(_ gap: ReaderGap) -> some View {
-        if gap.appears(at: time), !reviewing {
-            let trailing = settings.lyricAlignment == .trailing ||
-                (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
-            CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics, fontSize: settings.fontSize)
-                .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
-        }
+    private func countdown(_ gap: ReaderGap, spacing: CGFloat) -> some View {
+        let trailing = settings.lyricAlignment == .trailing ||
+            (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
+        return CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics,
+                             fontSize: settings.fontSize, maxDiameter: spacing * 0.6)
+            .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
     }
 
     @ViewBuilder private func lyricRow(_ index: Int, reading: ReaderTiming.Prepared, foreground: Int?, lead: Int?) -> some View {
@@ -170,8 +163,9 @@ struct LyricReader: View {
             : 0
         Group {
             if let seek, timed {
-                Button { seek(line.start) } label: { row }
+                Button { seek(line.start) } label: { row.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
+                    .accessibilityLabel(Text(verbatim: line.text))
                     .accessibilityHint("Seek to \(clockText(line.start))")
                     .accessibilityAddTraits(active ? [.isSelected] : [])
             } else {
@@ -182,7 +176,7 @@ struct LyricReader: View {
         .opacity(faded ? 0.7 : 1)
     }
 
-    private func scroll(_ proxy: ScrollViewProxy, to target: ReaderTarget?, animated: Bool = true, gliding: Bool = false) {
+    private func scroll(_ proxy: ScrollViewProxy, to target: UUID?, animated: Bool = true, gliding: Bool = false) {
         guard let target else { return }
         let move = { proxy.scrollTo(target, anchor: .center) }
         if reduceMotion || reviewing || !animated {
@@ -238,11 +232,6 @@ private struct ReaderEndVisibility: ViewModifier {
     }
 }
 
-private enum ReaderTarget: Hashable {
-    case lyric(UUID)
-    case interlude(UUID)
-}
-
 private struct ReaderGap {
     let start: TimeInterval
     let end: TimeInterval
@@ -254,7 +243,7 @@ private struct ReaderGap {
 
 private final class ReaderTiming {
     struct Item: Identifiable {
-        let id: ReaderTarget
+        let id: UUID
         let index: Int
         var gap: ReaderGap?
     }
@@ -264,7 +253,7 @@ private final class ReaderTiming {
         var ends: [TimeInterval]
         var items: [Item]
         var gaps: [ReaderGap]
-        var targetIndices: [ReaderTarget: Int]
+        var targetIndices: [UUID: Int]
         var leadSingers: [UUID: Singer]
         var duet: Bool
         var timed: Bool
@@ -300,19 +289,17 @@ private final class ReaderTiming {
         let ends = lines.map(\.vocalEnd)
         var items = [Item]()
         var gaps = [ReaderGap]()
-        var targets = [ReaderTarget: Int]()
+        var targets = [UUID: Int]()
         var priorEnd = 0.0
         for (index, line) in lines.enumerated() {
+            var gap: ReaderGap?
             if timed && !line.backing && line.start - priorEnd >= 2.5 {
-                let gap = ReaderGap(start: priorEnd, end: line.start, nextID: line.id, singer: line.singer)
-                let id = ReaderTarget.interlude(gap.nextID)
-                gaps.append(gap)
-                items.append(Item(id: id, index: index, gap: gap))
-                targets[id] = index
+                let pause = ReaderGap(start: priorEnd, end: line.start, nextID: line.id, singer: line.singer)
+                gaps.append(pause)
+                gap = pause
             }
-            let id = ReaderTarget.lyric(line.id)
-            items.append(Item(id: id, index: index))
-            targets[id] = index
+            items.append(Item(id: line.id, index: index, gap: gap))
+            targets[line.id] = index
             priorEnd = max(priorEnd, ends[index])
         }
         let leadSingers = Dictionary(lines.filter { !$0.backing }.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
@@ -328,11 +315,12 @@ private struct CountdownDots: View {
     let time: TimeInterval
     let simple: Bool
     let fontSize: Double
+    let maxDiameter: CGFloat
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
 
     var body: some View {
-        let em = captionSize * min(max(fontSize, 0.7), 1.7)
+        let em = min(maxDiameter / 0.31, captionSize * min(max(fontSize, 0.7), 1.7))
         let fraction = (time - gap.start) / max(0.01, gap.end - gap.start - 0.55)
         HStack(spacing: em * 0.13) {
             ForEach(0..<3) { index in

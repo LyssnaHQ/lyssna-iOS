@@ -29,6 +29,13 @@
 + (LyssnaConnectPublication *)updateRequest:(NSURLRequest *)request uploadData:(NSData *)body;
 @end
 
+@interface LyssnaStartupBranding : NSObject
++ (void)applyToController:(UIViewController *)controller;
++ (void)restoreController:(UIViewController *)controller;
++ (void)refreshImageView:(UIImageView *)view;
++ (UIImage *)replacementForImageView:(UIImageView *)view incoming:(UIImage *)image;
+@end
+
 static NSString *const PlayerPage = @"_TtC21NowPlaying_ScrollImpl23NPVScrollViewController";
 static NSString *const PlayerFooter = @"_TtC20NowPlaying_ModesImpl18FooterElementsUnit";
 static NSString *const PlayerInformation = @"_TtC20NowPlaying_ModesImpl23InformationElementsUnit";
@@ -80,6 +87,41 @@ static BOOL hookLayout(NSString *name, void (^after)(UIViewController *controlle
     if (installMethod(cls, selector, "v@:", replacement, &original)) return YES;
     imp_removeBlock(replacement);
     return NO;
+}
+
+static void hookStartupBranding(void) {
+    NSString *name = @"_TtC30ContainerUI_RootUIInternalImpl20LaunchViewController";
+    Class controller = NSClassFromString(name);
+    if (![controller isSubclassOfClass:UIViewController.class] ||
+        ![NSBundle.mainBundle URLForResource:@"LyssnaLaunchLogo" withExtension:@"png"]) return;
+
+    SEL loaded = @selector(viewDidLoad);
+    SEL disappeared = @selector(viewDidDisappear:);
+    SEL setImage = @selector(setImage:);
+    SEL layout = @selector(layoutSubviews);
+    __block IMP loadOriginal, disappearOriginal, setOriginal, layoutOriginal;
+    IMP load = imp_implementationWithBlock(^(UIViewController *viewController) {
+        ((void (*)(id, SEL))loadOriginal)(viewController, loaded);
+        [LyssnaStartupBranding applyToController:viewController];
+    });
+    IMP disappear = imp_implementationWithBlock(^(UIViewController *viewController, BOOL animated) {
+        ((void (*)(id, SEL, BOOL))disappearOriginal)(viewController, disappeared, animated);
+        [LyssnaStartupBranding restoreController:viewController];
+    });
+    IMP image = imp_implementationWithBlock(^(UIImageView *view, UIImage *incoming) {
+        UIImage *replacement = NSThread.isMainThread
+            ? [LyssnaStartupBranding replacementForImageView:view incoming:incoming] : nil;
+        ((void (*)(id, SEL, id))setOriginal)(view, setImage, replacement ?: incoming);
+    });
+    IMP imageLayout = imp_implementationWithBlock(^(UIImageView *view) {
+        ((void (*)(id, SEL))layoutOriginal)(view, layout);
+        [LyssnaStartupBranding refreshImageView:view];
+    });
+    if (!installMethod(controller, loaded, "v@:", load, &loadOriginal)) imp_removeBlock(load);
+    if (!installMethod(controller, disappeared, "v@:B", disappear, &disappearOriginal)) imp_removeBlock(disappear);
+    if (!installMethod(UIImageView.class, setImage, "v@:@", image, &setOriginal)) imp_removeBlock(image);
+    if (!installMethod(UIImageView.class, layout, "v@:", imageLayout, &layoutOriginal)) imp_removeBlock(imageLayout);
+    hookLayout(name, ^(UIViewController *viewController) { [LyssnaStartupBranding applyToController:viewController]; });
 }
 
 static IMP checkedImplementation(id object, SEL selector, const char *types) {
@@ -216,11 +258,11 @@ static BOOL seekPlayback(double seconds) {
         id player = activePlayer;
         id state = controlledState(player);
         SEL selector = NSSelectorFromString(@"seekTo:");
-        IMP implementation = checkedImplementation(player, selector, "v@:d");
+        IMP implementation = checkedImplementation(player, selector, "@@:d");
         if (!implementation || !isfinite(seconds) || !allowsAction(state, @"disallowSeeking")) return NO;
         double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
         if (duration <= 0) return NO;
-        ((void (*)(id, SEL, double))implementation)(player, selector, fmin(duration, fmax(0, seconds)));
+        ((id (*)(id, SEL, double))implementation)(player, selector, fmin(duration, fmax(0, seconds)));
         return YES;
     }
     id controller = authorizedController();
@@ -1216,6 +1258,7 @@ static void installLyssna(void) {
         BOOL previousHost = [spotifyVersion isEqual:@"9.2.2"] && [spotifyBuild isEqual:@"920202587"];
         usesStateRestrictions = [spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"];
         if (!previousHost && !usesStateRestrictions) return;
+        hookStartupBranding();
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);
