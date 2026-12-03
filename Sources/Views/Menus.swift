@@ -30,71 +30,95 @@ struct SettingsScreen: View {
         _preferences = ObservedObject(wrappedValue: session.preferences)
     }
 
+    @State private var selection = SettingsPage.appearance
+
     var body: some View {
-        NavigationStack {
-            List {
-                HStack(spacing: 12) {
-                    Group {
-                        if let microphone = LyssnaBrand.microphone {
-                            Image(uiImage: microphone).renderingMode(.template).resizable()
-                                .scaledToFit().frame(width: 25, height: 25)
-                        } else {
-                            Image(systemName: "mic.fill").font(.title2)
+        GeometryReader { bounds in
+            if bounds.size.width >= 700 {
+                HStack(spacing: 0) {
+                    VStack(spacing: 0) {
+                        LyssnaHeader(title: "Settings", leadingLabel: "Close", leadingIcon: "xmark", goBack: close) {
+                            EmptyView()
+                        }
+                        ScrollView {
+                            VStack(spacing: 3) {
+                                ForEach(SettingsPage.allCases) { page in
+                                    Button { selection = page } label: {
+                                        LyssnaTabRow(title: page.rawValue, icon: page.icon, selected: selection == page)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(12)
                         }
                     }
-                    .foregroundStyle(LyssnaColor.accent)
-                    .accessibilityHidden(true)
-                    Text("Lyssna").font(preferences.values.interfaceFont.styled(.title2, size: 22, weight: .bold))
+                    .frame(width: 239)
+                    .background(LyssnaColor.ink)
+                    Rectangle().fill(LyssnaSurface.rule).frame(width: 1)
+                    NavigationStack {
+                        page(selection).environment(\.lyssnaPageBack, false)
+                    }
+                    .id(selection)
                 }
-                .padding(.vertical, 9)
-                .listRowBackground(Color.clear)
-
-                Section("Lyrics") {
-                    NavigationLink {
-                        appearance
-                    } label: { Label("Appearance", systemImage: "circle.lefthalf.filled") }
-                    NavigationLink {
-                        timing
-                    } label: { Label("Timing and review", systemImage: "metronome") }
-                    NavigationLink {
-                        sources
-                    } label: { Label("Sources", systemImage: "square.stack") }
-                    NavigationLink {
-                        LyricFilesView(session: session)
-                    } label: { Label("Lyrics library", systemImage: "folder") }
-                }
-
-                Section("Spotify") {
-                    NavigationLink {
-                        declutter
-                    } label: { Label("Declutter", systemImage: "line.3.horizontal.decrease") }
-                }
-
-                Section("Lyssna") {
-                    NavigationLink {
-                        LyssnaAccountScreen(session: session)
-                    } label: { Label("Account and providers", systemImage: "person.crop.circle") }
-                    NavigationLink {
-                        SettingsTransferScreen(session: session)
-                    } label: { Label("Import and export settings", systemImage: "arrow.left.arrow.right") }
-                }
-            }
-            .scrollContentBackground(.hidden)
-            .background(LyssnaColor.ink)
-            .navigationTitle("Settings")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Done") { if let onClose { onClose() } else { dismiss() } }
+            } else {
+                NavigationStack {
+                    ScrollView {
+                        VStack(spacing: 4) {
+                            ForEach(SettingsPage.allCases) { item in
+                                NavigationLink { page(item) } label: {
+                                    LyssnaTabRow(title: item.rawValue, icon: item.icon, arrow: true)
+                                }
+                                .buttonStyle(.plain)
+                            }
+                        }
+                        .padding(14)
+                    }
+                    .lyssnaPage("Settings", close: close)
                 }
             }
         }
-        .tint(LyssnaColor.accent)
+        .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
+        .background(LyssnaColor.ink.ignoresSafeArea())
+    }
+
+    private func close() {
+        if let onClose { onClose() } else { dismiss() }
+    }
+
+    @ViewBuilder private func page(_ page: SettingsPage) -> some View {
+        switch page {
+        case .appearance: appearance
+        case .timing: timing
+        case .sources: sources
+        case .library: LyricFilesView(session: session)
+        case .declutter: declutter
+        case .account: LyssnaAccountScreen(session: session)
+        case .transfer: SettingsTransferScreen(session: session)
+        }
+    }
+
+    private enum SettingsPage: String, CaseIterable, Identifiable {
+        case appearance = "Appearance", timing = "Timing and review", sources = "Sources"
+        case library = "Lyrics library", declutter = "Spotify declutter"
+        case account = "Account and providers", transfer = "Settings transfer"
+        var id: Self { self }
+
+        var icon: String {
+            switch self {
+            case .appearance: return "paintpalette"
+            case .timing: return "metronome"
+            case .sources: return "square.stack"
+            case .library: return "folder"
+            case .declutter: return "line.3.horizontal.decrease"
+            case .account: return "person.crop.circle"
+            case .transfer: return "arrow.left.arrow.right"
+            }
+        }
     }
 
     private var appearance: some View {
-        Form {
-            Section("Stage") {
+        LyssnaList {
+            LyssnaSection("Stage") {
                 Picker("Layout", selection: $preferences.values.mode) {
                     ForEach(StageMode.allCases) { Text($0.title).tag($0) }
                 }
@@ -108,29 +132,29 @@ struct SettingsScreen: View {
                 Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
-                Slider(value: $preferences.values.backgroundBrightness, in: 0.2...1.5) { Text("Background brightness") }
-                Slider(value: $preferences.values.backgroundBlur, in: 0...1) { Text("Background blur") }
+                LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
+                            range: 0.2...1.5, format: percent)
+                LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)
             }
-            Section("Floating lyrics") {
+            LyssnaSection("Floating lyrics") {
                 Toggle("Liquid Glass", isOn: $preferences.values.glass)
             }
 
-            Section("Type") {
+            LyssnaSection("Type") {
                 Picker("Lyrics font", selection: $preferences.values.font) {
                     ForEach(StageFont.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Picker("Interface font", selection: $preferences.values.interfaceFont) {
                     ForEach(StageFont.allCases) { Text($0.rawValue).tag($0) }
                 }
-                LabeledContent("Lyrics size", value: "\(Int(preferences.values.fontSize * 100))%")
-                Slider(value: $preferences.values.fontSize, in: 0.7...1.7, step: 0.05)
-                    .accessibilityLabel("Lyrics size")
+                LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
+                            range: 0.7...1.7, step: 0.05, format: percent)
                 Picker("Letter case", selection: $preferences.values.wordCase) {
                     ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
                 }
             }
 
-            Section("Lyrics layout") {
+            LyssnaSection("Lyrics layout") {
                 Picker("Align lyrics", selection: $preferences.values.lyricAlignment) {
                     ForEach(LyricAlignment.allCases) { Text($0.rawValue).tag($0) }
                 }
@@ -144,7 +168,7 @@ struct SettingsScreen: View {
                 }
             }
 
-            Section("Effects") {
+            LyssnaSection("Effects") {
                 ForEach(LyricEffect.allCases) { effect in
                     Toggle(effect.rawValue, systemImage: effect.icon, isOn: membership($preferences.values.effects, effect))
                 }
@@ -155,23 +179,29 @@ struct SettingsScreen: View {
                     }
                 }
                 if preferences.values.effects.contains(.pulse) {
-                    Slider(value: $preferences.values.pulseOpacity, in: 0...1, step: 0.05) {
-                        Text("Lyric pulse opacity")
-                    }
+                    LyssnaRange(title: "Lyric pulse opacity", value: $preferences.values.pulseOpacity,
+                                range: 0...1, step: 0.05, format: percent)
                 }
                 NavigationLink("Pinned effects") {
-                    Form {
+                    LyssnaList {
                         ForEach(LyricEffect.allCases) { effect in
                             Toggle(effect.rawValue, systemImage: effect.icon,
                                    isOn: membership($preferences.values.pinnedEffects, effect))
                         }
                     }
-                    .navigationTitle("Pinned effects")
+                    .lyssnaPage("Pinned effects")
+                    .environment(\.lyssnaPageBack, true)
                 }
-                NavigationLink("Animator presets") { MotionSettings(preferences: preferences) }
+                NavigationLink("Animator presets") {
+                    MotionSettings(preferences: preferences).environment(\.lyssnaPageBack, true)
+                }
             }
         }
-        .navigationTitle("Appearance")
+        .lyssnaPage("Appearance")
+    }
+
+    private func percent(_ value: Double) -> String {
+        value.formatted(.percent.precision(.fractionLength(0)))
     }
 
     private var markerColor: Binding<Color> {
@@ -180,13 +210,13 @@ struct SettingsScreen: View {
     }
 
     private var timing: some View {
-        Form {
-            Section("Sync") {
+        LyssnaList {
+            LyssnaSection("Sync") {
                 Toggle("Follow current line", isOn: $preferences.values.follow)
                 Toggle("Spring scrolling", isOn: $preferences.values.smoothScroll)
-                LabeledContent("Scroll lead", value: "\(Int(preferences.values.followLead * 1_000)) ms")
-                Slider(value: $preferences.values.followLead, in: 0...1, step: 0.05)
-                    .accessibilityLabel("Scroll lead")
+                LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
+                    "\(Int(($0 * 1_000).rounded())) ms"
+                }
                 Toggle("Estimate timing for plain lyrics", isOn: $preferences.values.estimatePlainLines)
                 Toggle("Estimate missing word timing", isOn: $preferences.values.estimateWords)
                 OffsetControl(title: "Global delay", value: $preferences.values.offset)
@@ -197,7 +227,7 @@ struct SettingsScreen: View {
                     ))
                 }
             }
-            Section("Reviewer") {
+            LyssnaSection("Reviewer") {
                 Picker("Default rendering", selection: $preferences.values.reviewer) {
                     Text("Off").tag(LyricReviewerMode.off)
                     Text("Temporary imports").tag(LyricReviewerMode.temporary)
@@ -205,12 +235,12 @@ struct SettingsScreen: View {
                 }
             }
         }
-        .navigationTitle("Timing and review")
+        .lyssnaPage("Timing and review")
     }
 
     private var sources: some View {
-        List {
-            Section {
+        LyssnaList {
+            LyssnaSection {
                 ForEach(preferences.values.sourceOrder) { source in
                     Toggle(isOn: Binding(
                         get: { !preferences.values.disabledSources.contains(source) },
@@ -229,32 +259,31 @@ struct SettingsScreen: View {
             } footer: {
                 Text("Sources run in order. Edit to rearrange them.")
             }
-            Section("Cache") {
+            LyssnaSection("Cache") {
                 Button("Reload current song", systemImage: "arrow.clockwise") { session.reload() }
                 Button("Clear source cache", systemImage: "tray") { session.reload(clearSavedLookups: true) }
             }
         }
-        .navigationTitle("Sources")
-        .toolbar { EditButton() }
+        .lyssnaPage("Sources") { EditButton().buttonStyle(LyssnaButtonStyle()) }
     }
 
     private var declutter: some View {
-        Form {
-            Section("Home and Search") {
+        LyssnaList {
+            LyssnaSection("Home and Search") {
                 declutterRows([.homePromos, .homePreviews, .homePills, .homeEpisodeShelves, .searchPreviews])
             }
-            Section {
+            LyssnaSection {
                 declutterRows([.playerExtras, .playerAssistant, .playerArtistInfo, .playerPromotions, .playerStockLyrics, .canvas])
             } header: {
                 Text("Now Playing")
             } footer: {
                 Text("Reopen the Spotify page to refresh its layout.")
             }
-            Section("Sharing") {
+            LyssnaSection("Sharing") {
                 Toggle("Clean Spotify links", isOn: $preferences.values.cleanLinks)
             }
         }
-        .navigationTitle("Declutter")
+        .lyssnaPage("Declutter")
     }
 
     private func declutterRows(_ items: [DeclutterItem]) -> some View {
@@ -288,8 +317,8 @@ private struct MotionSettings: View {
     @State private var name = ""
 
     var body: some View {
-        Form {
-            Section("Current preset") {
+        LyssnaList {
+            LyssnaSection("Current preset") {
                 Picker("Animator", selection: $preferences.values.animatorPreset) {
                     ForEach(LyricAnimatorPreset.allCases) { Text($0.title).tag($0) }
                 }
@@ -301,15 +330,15 @@ private struct MotionSettings: View {
                 }
             }
             if preferences.values.animatorPreset == .custom {
-                Section("Motion") {
+                LyssnaSection("Motion") {
                     ForEach(MotionParameter.allCases.prefix(5)) { slider($0) }
                 }
-                Section("Springs") {
+                LyssnaSection("Springs") {
                     ForEach(MotionParameter.allCases.dropFirst(5)) { slider($0) }
                 }
                 Button("Reset custom motion") { preferences.values.motion = MotionPreset() }
             }
-            Section("Save as preset") {
+            LyssnaSection("Save as preset") {
                 TextField("Preset name", text: $name)
                 Button("Save preset") {
                     preferences.values.motionPresets[String(name.stripped.prefix(60))] = preferences.values.activeMotion
@@ -317,7 +346,7 @@ private struct MotionSettings: View {
                 }
                 .disabled(name.stripped.isEmpty)
             }
-            Section("Saved presets") {
+            LyssnaSection("Saved presets") {
                 ForEach(preferences.values.motionPresets.keys.sorted(), id: \.self) { key in
                     Button(key) {
                         if let preset = preferences.values.motionPresets[key] {
@@ -331,7 +360,7 @@ private struct MotionSettings: View {
                 }
             }
         }
-        .navigationTitle("Animator presets")
+        .lyssnaPage("Animator presets")
     }
 
     private func slider(_ parameter: MotionParameter) -> some View {
@@ -340,9 +369,8 @@ private struct MotionSettings: View {
         } set: { next in
             preferences.values.motion[keyPath: parameter.key] = next
         }
-        return VStack(alignment: .leading) {
-            LabeledContent(parameter.title, value: String(format: "%.2f", value.wrappedValue))
-            Slider(value: value, in: parameter.range) { Text(parameter.title) }
+        return LyssnaRange(title: parameter.title, value: value, range: parameter.range) {
+            $0.formatted(.number.precision(.fractionLength(2)))
         }
     }
 }
@@ -354,9 +382,9 @@ struct TrackScreen: View {
 
     var body: some View {
         NavigationStack {
-            List {
+            LyssnaList {
                 if let song = session.playback.song {
-                    Section {
+                    LyssnaSection {
                         HStack(alignment: .center, spacing: 15) {
                             CoverArt(song: song, radius: 6).frame(width: 64, height: 64)
                             VStack(alignment: .leading, spacing: 4) {
@@ -378,22 +406,22 @@ struct TrackScreen: View {
                         }
                         if let id = song.spotifyID { LabeledContent("Track ID", value: id).textSelection(.enabled) }
                     }
-                    Section("Share") {
+                    LyssnaSection("Share") {
                         if let url = song.link {
                             ShareLink(item: url, subject: Text(song.displayName)) {
                                 Label("Share clean link", systemImage: "square.and.arrow.up")
                             }
                         }
-                        Menu("Copy", systemImage: "doc.on.doc") {
+                        DisclosureGroup {
                             Button("Song name") { UIPasteboard.general.string = song.title }
                             Button("Song and artist") { UIPasteboard.general.string = song.displayName }
                             if let id = song.spotifyID { Button("Track ID") { UIPasteboard.general.string = id } }
                             if let url = song.link { Button("Clean link") { UIPasteboard.general.url = url } }
                             if let isrc = song.recordingCode { Button("ISRC") { UIPasteboard.general.string = isrc } }
-                        }
+                        } label: { Label("Copy", systemImage: "doc.on.doc") }
                     }
                 }
-                Section("Audio routes") {
+                LyssnaSection("Audio routes") {
                     LabeledContent {
                         AirPlayRoutePicker().frame(width: 44, height: 44)
                     } label: {
@@ -404,7 +432,7 @@ struct TrackScreen: View {
                     }
                 }
                 if !session.playback.queue.isEmpty || hostActions[.queue] != nil {
-                    Section("Up next") {
+                    LyssnaSection("Up next") {
                         ForEach(Array(session.playback.queue.prefix(16).enumerated()), id: \.offset) { _, song in
                             VStack(alignment: .leading) {
                                 Text(song.title)
@@ -417,14 +445,10 @@ struct TrackScreen: View {
                     }
                 }
                 if let document = session.document {
-                    Section("Lyrics credits") { LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont) }
+                    LyssnaSection("Lyrics credits") { LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont) }
                 }
             }
-            .scrollContentBackground(.hidden)
-            .background(LyssnaColor.ink)
-            .navigationTitle("Track")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .lyssnaPage("Track", close: { dismiss() })
         }
     }
 
@@ -436,14 +460,14 @@ struct LyricFilesScreen: View {
 
     var body: some View {
         NavigationStack {
-            LyricFilesView(session: session)
-                .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            LyricFilesView(session: session, onClose: { dismiss() })
         }
     }
 }
 
 private struct LyricFilesView: View {
     let session: LyssnaSession
+    let onClose: (() -> Void)?
     @ObservedObject private var library: LyricLibrary
     @State private var scope: ImportScope = .persistent
     @State private var picking = false
@@ -458,14 +482,15 @@ private struct LyricFilesView: View {
     @State private var unassigned = [BulkImportIssue]()
     @State private var assignment: BulkImportIssue?
 
-    init(session: LyssnaSession) {
+    init(session: LyssnaSession, onClose: (() -> Void)? = nil) {
         self.session = session
+        self.onClose = onClose
         _library = ObservedObject(wrappedValue: session.library)
     }
 
     var body: some View {
-        List {
-            Section {
+        LyssnaList {
+            LyssnaSection {
                 Picker("Keep lyrics", selection: $scope) {
                     ForEach(ImportScope.allCases) { Text($0.title).tag($0) }
                 }
@@ -478,15 +503,18 @@ private struct LyricFilesView: View {
                 Text("Also supports Lyssna for Windows lyric JSON. Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
             }
             if !unassigned.isEmpty {
-                Section("Unmatched files") {
+                LyssnaSection("Unmatched files") {
                     ForEach(unassigned) { issue in
                         Button(issue.name, systemImage: "link.badge.plus") { assignment = issue }
                     }
                 }
             }
-            Section("Saved lyrics · \(library.saved.count)") {
+            LyssnaSection("Saved lyrics · \(library.saved.count)") {
+                LyssnaSearchField(prompt: "Search saved lyrics", text: $filter)
+                if library.saved.isEmpty { Text("No saved lyrics").foregroundStyle(LyssnaSurface.muted) }
+                else if !library.saved.contains(where: matches) { Text("No matching lyrics").foregroundStyle(LyssnaSurface.muted) }
                 ForEach(library.saved.filter(matches)) { record in
-                    Menu {
+                    DisclosureGroup {
                         Button("Export TTML", systemImage: "square.and.arrow.up") {
                             exportName = record.song.title.isEmpty ? record.name : record.song.title
                             export = LyssnaFile(Data(LyricFiles.ttml(record.document, song: record.song).utf8))
@@ -511,15 +539,12 @@ private struct LyricFilesView: View {
                                 Text(record.song.artist.isEmpty ? record.name : record.song.artist)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
-                            Spacer()
-                            Image(systemName: "ellipsis.circle")
                         }
                     }
                 }
             }
         }
-        .searchable(text: $filter, prompt: "Search saved lyrics")
-        .navigationTitle("Lyrics library")
+        .lyssnaPage("Lyrics library", close: onClose)
         .fileImporter(isPresented: $picking, allowedContentTypes: lyricTypes, allowsMultipleSelection: bulk) { result in
             handleImport(result)
         }
@@ -581,8 +606,8 @@ private struct TrackAssignment: View {
 
     var body: some View {
         NavigationStack {
-            Form {
-                Section {
+            LyssnaList {
+                LyssnaSection {
                     LabeledContent("File", value: filename)
                     TextField("Spotify track link or ID", text: $track)
                         .textInputAutocapitalization(.never)
@@ -591,17 +616,13 @@ private struct TrackAssignment: View {
                 }
                 if let error { Text(error).foregroundStyle(.red) }
             }
-            .navigationTitle("Assign lyrics")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save") {
-                        do { try apply(track); dismiss() }
-                        catch { self.error = error.localizedDescription }
-                    }
-                    .disabled(track.spotifyTrackURI == nil)
+            .lyssnaPage("Assign lyrics", close: { dismiss() }) {
+                Button("Save") {
+                    do { try apply(track); dismiss() }
+                    catch { self.error = error.localizedDescription }
                 }
+                .buttonStyle(LyssnaButtonStyle(primary: true))
+                .disabled(track.spotifyTrackURI == nil)
             }
         }
     }
@@ -615,8 +636,8 @@ private struct SettingsTransferScreen: View {
     @State private var notice: String?
 
     var body: some View {
-        Form {
-            Section {
+        LyssnaList {
+            LyssnaSection {
                 Button("Import settings", systemImage: "square.and.arrow.down") { importing = true }
                 Button("Export settings", systemImage: "square.and.arrow.up") {
                     do {
@@ -628,7 +649,7 @@ private struct SettingsTransferScreen: View {
                 Text("Transfer compatible preferences, timing offsets, and saved lyrics with Lyssna for Desktop.")
             }
         }
-        .navigationTitle("Settings transfer")
+        .lyssnaPage("Settings transfer")
         .fileImporter(isPresented: $importing, allowedContentTypes: [.json]) { result in
             do {
                 let url = try result.get()

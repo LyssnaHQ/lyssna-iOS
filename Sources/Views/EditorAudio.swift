@@ -158,7 +158,7 @@ struct EditorWaveform: View {
                     let height = max(1, CGFloat(peak) * size.height)
                     let rect = CGRect(x: CGFloat(column) * width, y: (size.height - height) * 0.5,
                                       width: max(1, width - 1), height: height)
-                    context.fill(Path(roundedRect: rect, cornerRadius: width / 3), with: .color(LyssnaColor.mint.opacity(0.70)))
+                    context.fill(Path(roundedRect: rect, cornerRadius: width / 3), with: .color(LyssnaColor.accent.opacity(0.72)))
                 }
             }
             let x = CGFloat(min(max(progress, 0), 1)) * size.width

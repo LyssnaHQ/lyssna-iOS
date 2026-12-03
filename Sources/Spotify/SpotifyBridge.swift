@@ -28,6 +28,30 @@ final class LyssnaSpotifyBridge: NSObject {
         present(settings: settings, in: window, origin: source)
     }
 
+    @objc(openMenuFrom:atBottom:)
+    static func openMenu(from source: UIViewController, atBottom: Bool) {
+        guard let window = source.viewIfLoaded?.window, window.windowScene?.activationState == .foregroundActive,
+              modals.object(forKey: window)?.presentingViewController == nil,
+              let presenter = visiblePresenter(in: window),
+              !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+        let relay = DismissRelay()
+        let root = LyssnaEntryMenu(atBottom: atBottom, close: { relay.dismiss() }) { [weak window, weak source] settings in
+            relay.dismiss {
+                guard let window else { return }
+                present(settings: settings, in: window, origin: source)
+            }
+        }
+        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+        let controller = UIHostingController(rootView: root)
+        relay.controller = controller
+        controller.view.backgroundColor = .clear
+        controller.overrideUserInterfaceStyle = .dark
+        controller.modalTransitionStyle = .crossDissolve
+        controller.modalPresentationStyle = .overFullScreen
+        modals.setObject(controller, forKey: window)
+        presenter.present(controller, animated: true)
+    }
+
     private static func present(settings: Bool, in window: UIWindow, origin: UIViewController? = nil,
                                 modeOverride: StageMode? = nil) {
         guard window.windowScene?.activationState == .foregroundActive,
@@ -54,7 +78,7 @@ final class LyssnaSpotifyBridge: NSObject {
         controller.overrideUserInterfaceStyle = .dark
         if settings {
             controller.modalPresentationStyle = window.traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
-            controller.preferredContentSize = CGSize(width: 640, height: 740)
+            controller.preferredContentSize = CGSize(width: 840, height: 740)
             controller.sheetPresentationController?.prefersGrabberVisible = true
         } else {
             controller.modalPresentationStyle = .fullScreen

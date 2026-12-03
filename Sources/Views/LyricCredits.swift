@@ -244,9 +244,7 @@ private struct ContributorSheet: View {
                 .padding(22)
             }
             .background(LyssnaColor.panel)
-            .navigationTitle("Contributors")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }
+            .lyssnaPage("Contributors", close: { dismiss() })
         }
         .tint(.white)
         .presentationDetents([.medium, .large])

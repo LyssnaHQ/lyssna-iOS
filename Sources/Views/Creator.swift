@@ -19,6 +19,7 @@ struct CreatorScreen: View {
     @State private var scrub: Double?
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
+    @State private var showActions = false
     @State private var showPreview = false
     @State private var showSaves = false
     @State private var reviewer = false
@@ -86,17 +87,39 @@ struct CreatorScreen: View {
                         compactWorkspace(song)
                     }
                 } else {
-                    ContentUnavailableView("Play a song", systemImage: "music.note", description: Text("Creator uses the current track to start a lyric draft."))
+                    LyssnaMessage("Play a song", icon: "music.note", detail: "Creator uses the current track to start a lyric draft.")
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .navigationTitle("TTML Creator")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Done") { saveDraft(); dismiss() }
+            .lyssnaPage("TTML Creator", close: { saveDraft(); dismiss() }) {
+                LyricControl(icon: "ellipsis", label: "Creator actions") { showActions = true }
+            }
+            .accessibilityHidden(showActions)
+            .overlay(alignment: .topTrailing) {
+                if showActions {
+                    LyssnaPanelBackdrop { showActions = false }
+                    GeometryReader { geometry in
+                        actions(maxHeight: max(74, geometry.size.height - 127))
+                            .frame(width: min(310, geometry.size.width - 36))
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.horizontal, 18)
+                            .padding(.top, 53)
+                    }
                 }
-                ToolbarItem(placement: .primaryAction) { actions }
+            }
+            .background {
+                Group {
+                    Button("Undo edit") { undoEdit() }
+                        .disabled(undoEdits.isEmpty)
+                        .keyboardShortcut("z", modifiers: .command)
+                    Button("Redo edit") { redoEdit() }
+                        .disabled(redoEdits.isEmpty)
+                        .keyboardShortcut("z", modifiers: [.command, .shift])
+                }
+                .opacity(0)
+                .accessibilityHidden(true)
+            }
+            .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     if focusedTime != nil {
                         Spacer()
@@ -106,6 +129,7 @@ struct CreatorScreen: View {
             }
         }
         .preferredColorScheme(.dark)
+        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
         .task(id: session.playback.song?.uri) { start() }
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
@@ -136,16 +160,32 @@ struct CreatorScreen: View {
         }
     }
 
+    private func trackHeader(_ song: Song) -> some View {
+        let font = session.preferences.values.interfaceFont
+        return HStack(spacing: 12) {
+            CoverArt(song: song, radius: 5).frame(width: 44, height: 44)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(song.title).font(font.styled(.headline, size: 18, weight: .bold)).lineLimit(2)
+                if !song.byline.isEmpty {
+                    Text(song.byline).font(font.styled(.caption, size: 13))
+                        .foregroundStyle(LyssnaSurface.muted).lineLimit(1)
+                }
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .accessibilityElement(children: .combine)
+    }
+
     private func compactWorkspace(_ song: Song) -> some View {
-        Form {
-            Section {
-                LabeledContent("Song", value: song.title)
+        LyssnaList {
+            LyssnaSection {
+                trackHeader(song)
                 playbackSourceNotice
                 openAudio
                 localAudioOptions
                 playbackTimeline
             }
-            Section("Start from") { inputActions }
+            LyssnaSection("Start from") { inputActions }
             lineList
             selectedLineEditor(wide: false)
         }
@@ -156,47 +196,41 @@ struct CreatorScreen: View {
         HStack(spacing: 0) {
             VStack(spacing: 0) {
                 VStack(alignment: .leading, spacing: 10) {
-                    VStack(alignment: .leading, spacing: 3) {
-                        Text(song.title).font(.headline)
-                        if !song.artist.isEmpty {
-                            Text(song.artist).font(.subheadline).foregroundStyle(.secondary)
-                        }
-                    }
-                    .accessibilityElement(children: .combine)
+                    trackHeader(song)
                     playbackTimeline
                 }
                 .padding(16)
 
-                Form {
-                    Section {
+                LyssnaList {
+                    LyssnaSection {
                         playbackSourceNotice
                         if audio.loaded {
-                            Menu("Audio source", systemImage: "waveform") {
+                            DisclosureGroup {
                                 openAudio
                                 localAudioOptions
-                            }
+                            } label: { Label("Audio source", systemImage: "waveform") }
                         } else {
                             openAudio
                         }
-                        Menu("Start from", systemImage: "doc.badge.plus") { inputActions }
+                        DisclosureGroup { inputActions } label: { Label("Start from", systemImage: "doc.badge.plus") }
                     }
                     lineList
                 }
                 .scrollDismissesKeyboard(.interactively)
             }
             .frame(width: min(390, max(265, width * 0.36)))
-            .background(Color(uiColor: .systemGroupedBackground))
+            .background(LyssnaColor.panel)
 
-            Divider().accessibilityHidden(true)
+            Rectangle().fill(LyssnaSurface.rule).frame(width: 1).accessibilityHidden(true)
 
             if selectedIndex != nil {
-                Form { selectedLineEditor(wide: true) }
+                LyssnaList { selectedLineEditor(wide: true) }
                     .scrollDismissesKeyboard(.interactively)
             } else {
-                ContentUnavailableView("Select a line", systemImage: "text.line.first.and.arrowtriangle.forward",
-                                       description: Text("Start from current lyrics, import a file, paste text, or add a line."))
+                LyssnaMessage("Select a line", icon: "text.alignleft",
+                              detail: "Start from current lyrics, import a file, paste text, or add a line.")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .systemGroupedBackground))
+                    .background(LyssnaColor.panel)
             }
         }
     }
@@ -207,7 +241,7 @@ struct CreatorScreen: View {
             lineTiming(line, index: index, showDetails: !wide)
             wordTiming(line)
             if wide {
-                Section("Vocal details") { lineDetails(line) }
+                LyssnaSection("Vocal details") { lineDetails(line) }
             }
             reading(line)
         }
@@ -232,14 +266,14 @@ struct CreatorScreen: View {
     }
 
     private var lineList: some View {
-        Section("Lines · \(document.lines.count)") {
+        LyssnaSection("Lines · \(document.lines.count)") {
             ForEach(document.lines) { line in
                 Button {
                     select(line)
                 } label: {
                     HStack {
                         Image(systemName: line.id == selected ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(line.id == selected ? LyssnaColor.mint : Color.secondary)
+                            .foregroundStyle(line.id == selected ? LyssnaColor.accent : LyssnaSurface.muted)
                             .accessibilityHidden(true)
                         Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
                         Spacer()
@@ -269,7 +303,7 @@ struct CreatorScreen: View {
     }
 
     private func lineTiming(_ line: LyricLine, index: Int, showDetails: Bool) -> some View {
-        Section("Selected line") {
+        LyssnaSection("Selected line") {
             TextField("Lyric text", text: lineField(line, \.text), axis: .vertical)
             if showDetails { lineDetails(line) }
             HStack {
@@ -306,7 +340,7 @@ struct CreatorScreen: View {
     }
 
     private func wordTiming(_ line: LyricLine) -> some View {
-        Section {
+        LyssnaSection {
             TextField("Words or syllables", text: $wordText, axis: .vertical)
             Button(line.words.isEmpty ? "Split for timing" : "Apply word split", systemImage: "scissors") { prepareWords() }
                 .disabled(wordText.stripped.isEmpty)
@@ -346,7 +380,7 @@ struct CreatorScreen: View {
                             }
                             .padding(.horizontal, 12)
                             .frame(minHeight: 44)
-                            .background(active ? LyssnaColor.mint.opacity(0.21) : .white.opacity(0.07), in: Capsule())
+                            .background(active ? LyssnaColor.accent.opacity(0.21) : .white.opacity(0.07), in: Capsule())
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
@@ -369,11 +403,10 @@ struct CreatorScreen: View {
         let word = line.words[index]
         timestamp("Piece start", field: .wordStart, value: wordTime(line, index: index, boundary: .start))
         timestamp("Piece end", field: .wordEnd, value: wordTime(line, index: index, boundary: .end))
-        HStack(spacing: 16) {
+        VStack(alignment: .leading, spacing: 4) {
             Button("Seek to start", systemImage: "play") { seek(word.start + document.offset) }
                 .disabled(!canSeek || !word.hasOnset)
-            Spacer()
-            Menu("Set time", systemImage: "clock") {
+            DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
                     editWordTime(line.id, index: index, boundary: .start, value: lyricTime, exact: true)
                 }
@@ -386,7 +419,7 @@ struct CreatorScreen: View {
                     clearWordTimes(line.id, index: index)
                 }
                 .disabled(!word.hasOnset)
-            }
+            } label: { Label("Set time", systemImage: "clock") }
         }
         .buttonStyle(.borderless)
     }
@@ -407,7 +440,7 @@ struct CreatorScreen: View {
                 }
                 Spacer(minLength: 10)
                 Button("Mark", systemImage: "metronome") { markWord(line.id) }
-                    .buttonStyle(.borderedProminent)
+                    .buttonStyle(LyssnaButtonStyle(primary: true))
                     .disabled(!canControl)
             } else {
                 Label("All pieces timed", systemImage: "checkmark.circle")
@@ -430,7 +463,7 @@ struct CreatorScreen: View {
     }
 
     private func reading(_ line: LyricLine) -> some View {
-        Section("Reading") {
+        LyssnaSection("Reading") {
             TextField("Translation", text: lineField(line, \.translation), axis: .vertical)
             TextField("Romanization", text: lineField(line, \.romanization), axis: .vertical)
         }
@@ -462,14 +495,13 @@ struct CreatorScreen: View {
                     EditorWaveform(analysis: analysis, spectrogram: spectrogram, progress: duration > 0 ? time / duration : 0)
                 }
                 if duration > 0 {
-                    Slider(value: Binding(get: { min(max(time, 0), duration) }, set: { scrub = $0 }),
-                           in: 0...duration, onEditingChanged: { editing in
-                        if !editing, let scrub {
-                            seek(scrub)
-                            self.scrub = nil
-                        }
-                    })
-                    .accessibilityLabel("Editor playback position")
+                    StageSeekBar(value: min(max(time, 0), duration), duration: duration, enabled: canSeek,
+                                 label: "Editor playback position") { scrub = $0 } commit: { position in
+                        seek(position)
+                        scrub = nil
+                    } cancel: {
+                        scrub = nil
+                    }
                 }
                 HStack(spacing: 14) {
                     Button { seek(max(0, elapsed - 3)) } label: {
@@ -493,56 +525,60 @@ struct CreatorScreen: View {
         }
     }
 
-    private var actions: some View {
-        Menu {
-            Section {
-                Button("Undo edit", systemImage: "arrow.uturn.backward") { undoEdit() }
-                    .disabled(undoEdits.isEmpty)
-                    .keyboardShortcut("z", modifiers: .command)
-                Button("Redo edit", systemImage: "arrow.uturn.forward") { redoEdit() }
-                    .disabled(redoEdits.isEmpty)
-                    .keyboardShortcut("z", modifiers: [.command, .shift])
-            }
-            Button("Preview lyrics", systemImage: "eye") { showPreview = true }.disabled(!document.usable)
-            Button("Preview in lyrics stage", systemImage: "rectangle.inset.filled") { previewOnStage() }
+    private func actions(maxHeight: CGFloat) -> some View {
+        LyssnaActionPanel(title: "Creator actions", height: min(maxHeight, session.preview ? 370 : 414),
+                          close: { showActions = false }) {
+            creatorAction("Undo edit", "arrow.uturn.backward") { undoEdit() }.disabled(undoEdits.isEmpty)
+            creatorAction("Redo edit", "arrow.uturn.forward") { redoEdit() }.disabled(redoEdits.isEmpty)
+            Divider().padding(.vertical, 4)
+            creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)
+            creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
                 .disabled(!document.usable || !matchesHost)
-            Button("Use for this song", systemImage: "checkmark.circle") { useForSong() }.disabled(song == nil || !document.usable)
-            Button("Saves", systemImage: "clock.arrow.circlepath") { saveDraft(); showSaves = true }.disabled(song == nil)
-            Section {
-                Button("Copy TTML", systemImage: "doc.on.doc") {
-                    guard let result = outputDocument() else { return }
-                    UIPasteboard.general.string = LyricFiles.ttml(result, song: song)
-                }.disabled(!document.usable)
-                Button("Export TTML", systemImage: "square.and.arrow.up") {
-                    guard let result = outputDocument() else { return }
-                    export = LyssnaFile(Data(LyricFiles.ttml(result, song: song).utf8))
-                    showExport = true
-                }.disabled(!document.usable)
-                if !session.preview {
-                    Button("Submit to Lyssna", systemImage: "paperplane") {
-                        guard outputDocument() != nil else { return }
-                        showSubmit = true
-                    }
-                    .disabled(document.timing == .text || !document.usable || submitting)
+            creatorAction("Use for this song", "checkmark.circle") { useForSong() }.disabled(song == nil || !document.usable)
+            creatorAction("Saves", "clock.arrow.circlepath") { saveDraft(); showSaves = true }.disabled(song == nil)
+            Divider().padding(.vertical, 4)
+            creatorAction("Copy TTML", "doc.on.doc") {
+                guard let result = outputDocument() else { return }
+                UIPasteboard.general.string = LyricFiles.ttml(result, song: song)
+            }.disabled(!document.usable)
+            creatorAction("Export TTML", "square.and.arrow.up") {
+                guard let result = outputDocument() else { return }
+                export = LyssnaFile(Data(LyricFiles.ttml(result, song: song).utf8))
+                showExport = true
+            }.disabled(!document.usable)
+            if !session.preview {
+                creatorAction("Submit to Lyssna", "paperplane") {
+                    guard outputDocument() != nil else { return }
+                    showSubmit = true
                 }
+                .disabled(document.timing == .text || !document.usable || submitting)
             }
-        } label: { Label("Creator actions", systemImage: "ellipsis.circle") }
+        }
+    }
+
+    private func creatorAction(_ title: String, _ icon: String, action: @escaping () -> Void) -> some View {
+        LyssnaActionRow(title: title, icon: icon) {
+            showActions = false
+            action()
+        }
     }
 
     private var pasteSheet: some View {
         NavigationStack {
             TextEditor(text: $pastedLyrics)
-                .padding()
-                .navigationTitle("Paste lyrics")
-                .toolbar {
-                    ToolbarItem(placement: .cancellationAction) { Button("Cancel") { showTextEditor = false } }
-                    ToolbarItem(placement: .confirmationAction) {
-                        Button("Use text") {
-                            let lines = pastedLyrics.split(whereSeparator: \.isNewline).map { LyricLine(text: String($0)) }
-                            replace(with: LyricDocument(lines: lines))
-                            showTextEditor = false
-                        }.disabled(pastedLyrics.stripped.isEmpty)
+                .font(.system(.body, design: .monospaced))
+                .scrollContentBackground(.hidden)
+                .padding(11)
+                .background(LyssnaSurface.field, in: .rect(cornerRadius: LyssnaSurface.corner))
+                .padding(20)
+                .lyssnaPage("Paste lyrics", close: { showTextEditor = false }) {
+                    Button("Use text") {
+                        let lines = pastedLyrics.split(whereSeparator: \.isNewline).map { LyricLine(text: String($0)) }
+                        replace(with: LyricDocument(lines: lines))
+                        showTextEditor = false
                     }
+                    .buttonStyle(LyssnaButtonStyle(primary: true))
+                    .disabled(pastedLyrics.stripped.isEmpty)
                 }
         }
     }
@@ -561,23 +597,21 @@ struct CreatorScreen: View {
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {
-                    Toggle("Reviewer", isOn: $reviewer)
+                    Toggle("Reviewer", isOn: $reviewer).toggleStyle(LyssnaToggleStyle())
                     Button(live ? "Pause" : "Play", systemImage: live ? "pause.fill" : "play.fill") { togglePlayback() }
-                        .buttonStyle(.bordered)
+                        .buttonStyle(LyssnaButtonStyle())
                         .disabled(!canControl)
                 }
                 .padding(13)
-                .background(.regularMaterial)
+                .background(LyssnaColor.panel)
             }
-            .navigationTitle("Draft preview")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showPreview = false } } }
+            .lyssnaPage("Draft preview", close: { showPreview = false })
         }
     }
 
     private var savesSheet: some View {
         NavigationStack {
-            List {
+            LyssnaList {
                 if let song {
                     ForEach(session.library.drafts(for: song)) { draft in
                         Button {
@@ -593,8 +627,7 @@ struct CreatorScreen: View {
                     }
                 }
             }
-            .navigationTitle("Saved drafts")
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { showSaves = false } } }
+            .lyssnaPage("Saved drafts", close: { showSaves = false })
         }
     }
 

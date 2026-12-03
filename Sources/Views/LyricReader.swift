@@ -16,7 +16,7 @@ struct LyricReader: View {
 
     var body: some View {
         if document.instrumental {
-            ContentUnavailableView("Instrumental", systemImage: "music.note", description: Text("This track has no vocals."))
+            LyssnaMessage("Instrumental", icon: "music.note", detail: "This track has no vocals.")
         } else {
             let timed = document.timing != .text
             let reading = timing.prepare(document.lines, timed: timed)

@@ -4,7 +4,7 @@ enum LyssnaScreen {
     case lyrics, settings
 }
 
-private enum StageSheet: String, Identifiable {
+enum StageSheet: String, Identifiable {
     case settings, files, creator, track
 
     var id: Self { self }
@@ -23,13 +23,14 @@ struct LyssnaRoot: View {
 
     init(session: LyssnaSession, initialScreen: LyssnaScreen = .lyrics,
          onClose: (() -> Void)? = nil, onFloat: (() -> Void)? = nil, modeOverride: StageMode? = nil,
-         hostActions: [HostAction: () -> Void] = [:]) {
+         hostActions: [HostAction: () -> Void] = [:], initialSheet: StageSheet? = nil) {
         self.session = session
         self.initialScreen = initialScreen
         self.onClose = onClose
         self.onFloat = onFloat
         self.modeOverride = modeOverride
         self.hostActions = hostActions
+        _sheet = State(initialValue: initialSheet)
         _preferences = ObservedObject(wrappedValue: session.preferences)
     }
 
@@ -52,6 +53,7 @@ struct LyssnaRoot: View {
             }
         }
         .preferredColorScheme(.dark)
+        .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
         .tint(LyssnaColor.accent)
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }
@@ -102,6 +104,7 @@ private struct StageView: View {
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
     @State private var showSync = false
+    @State private var quickMenu: QuickMenu?
     @State private var controlsVisible = true
     @State private var lastInteraction = 0
     @GestureState private var dragging = CGSize.zero
@@ -110,7 +113,7 @@ private struct StageView: View {
     private var mode: StageMode { modeOverride ?? settings.mode }
     private var song: Song? { session.playback.song }
 
-    private var hidesIdleControls: Bool { mode == .cinema && !voiceOver && session.playback.playing && !showSync }
+    private var hidesIdleControls: Bool { mode == .cinema && !voiceOver && session.playback.playing && !showSync && quickMenu == nil }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
 
     private var artworkClip: URL? {
@@ -128,13 +131,16 @@ private struct StageView: View {
             let gutter = bounds.size.width < 450 ? 18.0 : 30.0
             let splitVideo = wide && mode != .floating && artworkClip != nil && !reduceMotion
             ZStack(alignment: .top) {
-                if mode == .floating {
-                    floating(in: bounds.size).padding(.top, 44)
-                } else if wide {
-                    wideLayout(gutter: gutter, size: bounds.size)
-                } else {
-                    compactLayout(gutter: gutter, height: bounds.size.height)
+                Group {
+                    if mode == .floating {
+                        floating(in: bounds.size).padding(.top, 44)
+                    } else if wide {
+                        wideLayout(gutter: gutter, size: bounds.size)
+                    } else {
+                        compactLayout(gutter: gutter, height: bounds.size.height)
+                    }
                 }
+                .accessibilityHidden(quickMenu != nil)
                 header(wide: wide || mode == .floating)
                     .padding(.horizontal, gutter - 6)
                     .padding(.vertical, 3)
@@ -146,6 +152,16 @@ private struct StageView: View {
                         }
                     }
                     .modifier(ImmersiveControls(visible: showControls))
+                    .accessibilityHidden(quickMenu != nil)
+                if let quickMenu {
+                    LyssnaPanelBackdrop { self.quickMenu = nil }
+                    quickPanel(quickMenu, includingEffects: !wide && mode != .floating,
+                               maxHeight: max(74, bounds.size.height - 119))
+                        .frame(width: min(310, bounds.size.width - 2 * gutter))
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .padding(.horizontal, gutter - 4)
+                        .padding(.top, 49)
+                }
             }
             .coordinateSpace(name: "stage")
             .contentShape(Rectangle())
@@ -175,6 +191,7 @@ private struct StageView: View {
         .onChange(of: song?.uri) { _, _ in
             translation = nil
             showSync = false
+            quickMenu = nil
             revealControls()
         }
         .task(id: CinemaActivity(hidesControls: hidesIdleControls, interaction: lastInteraction)) {
@@ -214,7 +231,9 @@ private struct StageView: View {
             }
             Spacer(minLength: 2)
             if wide { effects }
-            if modeOverride == nil { layoutMenu }
+            if modeOverride == nil {
+                LyricControl(icon: settings.mode.icon, label: "Lyrics layout") { quickMenu = .layout }
+            }
             if let song, session.lyricsForDisplay(settings).map({ !$0.instrumental && $0.timing != .text }) == true {
                 LyricControl(icon: "metronome", label: "Adjust lyrics timing",
                              selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
@@ -223,61 +242,91 @@ private struct StageView: View {
                             .presentationCompactAdaptation(.popover)
                     }
             }
-            stageMenu(includeEffects: !wide)
+            LyricControl(icon: "ellipsis", label: "Lyrics menu") { quickMenu = .tools }
         }
     }
 
-    private var layoutMenu: some View {
-        Menu {
-            ForEach(StageMode.allCases) { mode in
-                Button {
-                    if mode == .floating, let float { float() }
-                    else { preferences.values.mode = mode }
-                } label: {
-                    Label(mode.title, systemImage: settings.mode == mode ? "checkmark" : mode.icon)
-                }
-            }
-            if session.preview && separateWindow {
-                Button("Open Cinema window", systemImage: "macwindow.badge.plus") { openWindow(id: "lyssna-cinema") }
-            }
-        } label: {
-            LyricControlGlyph(icon: settings.mode.icon)
-        }
-        .accessibilityLabel("Lyrics layout")
+    private enum QuickMenu: String {
+        case tools = "Lyssna Lyrics", layout = "Lyrics layout", effects = "Effects", sources = "Lyric source"
     }
 
-    private func stageMenu(includeEffects: Bool) -> some View {
-        Menu {
-            Section {
-                Button("Track details", systemImage: "music.note") { show(.track) }
-                    .disabled(song == nil)
-                Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
-                Button("TTML Creator", systemImage: "pencil.and.waveform") { show(.creator) }
-                    .disabled(song == nil)
-            }
-            Section {
+    private func quickPanel(_ menu: QuickMenu, includingEffects: Bool, maxHeight: CGFloat) -> some View {
+        let back: (() -> Void)? = menu == .sources || (menu == .effects && includingEffects)
+            ? { quickMenu = .tools } : nil
+        let rows: Int
+        switch menu {
+        case .tools: rows = (song == nil ? 4 : 6) + (includingEffects ? 1 : 0)
+        case .layout: rows = StageMode.allCases.count + (session.preview && separateWindow ? 1 : 0)
+        case .effects: rows = LyricEffect.allCases.count + (canTranslate ? 1 : 0)
+        case .sources: rows = settings.enabledSources.count + 1
+        }
+        return LyssnaActionPanel(title: menu.rawValue, height: min(CGFloat(rows * 46 + 10), maxHeight),
+                                 back: back, close: { quickMenu = nil }) {
+            switch menu {
+            case .tools:
+                menuRow("Track details", "music.note") { show(.track) }.disabled(song == nil)
+                menuRow("Load lyrics", "doc.badge.plus") { show(.files) }
+                menuRow("TTML Creator", "pencil.and.waveform") { show(.creator) }.disabled(song == nil)
                 if let song {
-                    Menu("Lyric source", systemImage: "square.stack") {
-                        Button("Automatic", systemImage: settings.preferredSources[song.uri] == nil ? "checkmark" : "list.bullet") {
-                            preferences.values.preferredSources.removeValue(forKey: song.uri)
-                        }
-                        ForEach(settings.sourceOrder.filter { !settings.disabledSources.contains($0) }) { source in
-                            Button(source.title, systemImage: settings.preferredSources[song.uri] == source ? "checkmark" : "text.quote") {
-                                preferences.values.preferredSources[song.uri] = source
-                            }
+                    LyssnaActionRow(title: "Lyric source", icon: "square.stack", showsSubmenu: true) { quickMenu = .sources }
+                        .accessibilityValue(settings.preferredSources[song.uri]?.title ?? "Automatic")
+                    menuRow("Reload lyrics", "arrow.clockwise") { session.reload() }
+                }
+                if includingEffects {
+                    LyssnaActionRow(title: "Lyric effects", icon: "sparkle", showsSubmenu: true) { quickMenu = .effects }
+                }
+                menuRow("Lyssna settings", "slider.horizontal.3") { show(.settings) }
+            case .layout:
+                ForEach(StageMode.allCases) { layout in
+                    menuRow(layout.title, layout.icon, selected: mode == layout) {
+                        if layout == .floating, let float { float() }
+                        else { preferences.values.mode = layout }
+                    }
+                }
+                if session.preview && separateWindow {
+                    menuRow("Open Cinema window", "macwindow.badge.plus") { openWindow(id: "lyssna-cinema") }
+                }
+            case .effects:
+                ForEach(LyricEffect.allCases) { effect in
+                    LyssnaActionRow(title: effect.rawValue, icon: effect.icon, selected: settings.effects.contains(effect)) {
+                        toggle(effect)
+                    }
+                }
+                if canTranslate, let document = session.document, let song {
+                    menuRow(translation == nil ? "Translate missing lines" : "Translating…", "translate") {
+                        translation = LyricTranslationRequest(songURI: song.uri, document: document,
+                                                              language: Locale.autoupdatingCurrent.language)
+                    }
+                    .disabled(translation != nil)
+                }
+            case .sources:
+                if let song {
+                    let source = settings.preferredSources[song.uri]
+                    menuRow("Automatic", "list.bullet", selected: source == nil) {
+                        preferences.values.preferredSources.removeValue(forKey: song.uri)
+                    }
+                    ForEach(settings.enabledSources) { item in
+                        menuRow(item.title, "text.quote", selected: source == item) {
+                            preferences.values.preferredSources[song.uri] = item
                         }
                     }
-                    Button("Reload lyrics", systemImage: "arrow.clockwise") { session.reload() }
                 }
-                Button("Lyssna settings", systemImage: "slider.horizontal.3") { show(.settings) }
             }
-            if includeEffects {
-                Menu("Lyric effects", systemImage: "sparkle") { effectCommands }
-            }
-        } label: {
-            LyricControlGlyph(icon: "ellipsis")
         }
-        .accessibilityLabel("Lyrics menu")
+    }
+
+    private var canTranslate: Bool {
+        if #available(iOS 18.0, *) {
+            return song != nil && session.document?.lines.contains { $0.translation.isEmpty } == true
+        }
+        return false
+    }
+
+    private func menuRow(_ title: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
+        LyssnaActionRow(title: title, icon: icon, selected: selected) {
+            quickMenu = nil
+            action()
+        }
     }
 
     private func compactLayout(gutter: CGFloat, height: CGFloat) -> some View {
@@ -381,22 +430,14 @@ private struct StageView: View {
         case .loading:
             ProgressView("Looking up lyrics").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .noSong:
-            ContentUnavailableView("Play something you love", systemImage: "music.note", description: Text("Your lyrics will appear here."))
+            LyssnaMessage("Play something you love", icon: "music.note", detail: "Your lyrics will appear here.")
         case .unavailable:
-            ContentUnavailableView {
-                Label("Lyrics unavailable", systemImage: "text.quote")
-            } description: {
-                Text("Load a file or try another source.")
-            } actions: {
-                Button("Load lyrics") { show(.files) }.buttonStyle(.bordered)
+            LyssnaMessage(title: "Lyrics unavailable", icon: "text.quote", detail: "Load a file or try another source.") {
+                Button("Load lyrics") { show(.files) }.buttonStyle(LyssnaButtonStyle(primary: true))
             }
         case .failed(let message):
-            ContentUnavailableView {
-                Label("Lyrics couldn’t load", systemImage: "wifi.exclamationmark")
-            } description: {
-                Text(message)
-            } actions: {
-                Button("Retry") { session.reload() }.buttonStyle(.bordered)
+            LyssnaMessage(title: "Lyrics couldn’t load", icon: "wifi.exclamationmark", detail: message) {
+                Button("Retry") { session.reload() }.buttonStyle(LyssnaButtonStyle())
             }
         }
     }
@@ -418,24 +459,7 @@ private struct StageView: View {
                 LyricControl(icon: effect.icon, label: effect.rawValue,
                              selected: settings.effects.contains(effect)) { toggle(effect) }
             }
-            Menu { effectCommands } label: { LyricControlGlyph(icon: "sparkle") }
-                .accessibilityLabel("Lyric effects")
-        }
-    }
-
-    @ViewBuilder private var effectCommands: some View {
-        ForEach(LyricEffect.allCases) { effect in
-            Button(effect.rawValue, systemImage: settings.effects.contains(effect) ? "checkmark" : effect.icon) {
-                toggle(effect)
-            }
-        }
-        if #available(iOS 18.0, *), let document = session.document, let song,
-           document.lines.contains(where: { $0.translation.isEmpty }) {
-            Button(translation == nil ? "Translate missing lines" : "Translating…", systemImage: "translate") {
-                translation = LyricTranslationRequest(songURI: song.uri, document: document,
-                                                      language: Locale.autoupdatingCurrent.language)
-            }
-            .disabled(translation != nil)
+            LyricControl(icon: "sparkle", label: "Lyric effects") { quickMenu = .effects }
         }
     }
 
@@ -507,7 +531,8 @@ private struct SongSyncPanel: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Text("Song timing").font(.headline).accessibilityAddTraits(.isHeader)
+                Text("Song timing").font(preferences.values.interfaceFont.styled(.headline, size: 17, weight: .bold))
+                    .accessibilityAddTraits(.isHeader)
                 Spacer()
                 Button("Done") { dismiss() }
             }
@@ -523,13 +548,15 @@ private struct SongSyncPanel: View {
                 Button("Later", systemImage: "plus") { nudge(50) }
                     .disabled(millisecondDelay >= 10_000)
             }
-            .buttonStyle(.bordered)
+            .buttonStyle(LyssnaButtonStyle())
             .accessibilityHint("Adjust by 50 milliseconds")
             Button("Reset song timing") { setDelay(0) }
                 .disabled(millisecondDelay == 0)
         }
         .padding(16)
         .frame(idealWidth: 258)
+        .font(preferences.values.interfaceFont.styled(.subheadline, size: 15))
+        .presentationBackground(LyssnaColor.panel)
         .tint(LyssnaColor.accent)
     }
 
@@ -573,7 +600,7 @@ struct LyricPanel<Handle: View>: View {
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
+                    LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
             }
         }
         .padding(.horizontal, 15)

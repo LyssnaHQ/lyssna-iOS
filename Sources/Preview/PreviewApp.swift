@@ -3,11 +3,35 @@ import SwiftUI
 @main struct PreviewApp: App {
     @State private var demo = PreviewPlayback()
     @State private var showCreator = false
+    @State private var menuVisible = ProcessInfo.processInfo.arguments.contains("--menu")
+    @State private var menuOpenedSettings = false
     private let arguments = ProcessInfo.processInfo.arguments
+
+    private var initialSheet: StageSheet? {
+        if arguments.contains("--files") { return .files }
+        if arguments.contains("--track") { return .track }
+        return nil
+    }
+
+    private var mode: StageMode? {
+        if arguments.contains("--cinema") { return .cinema }
+        if arguments.contains("--floating") { return .floating }
+        return nil
+    }
 
     var body: some Scene {
         WindowGroup {
-            LyssnaRoot(session: demo.session, modeOverride: arguments.contains("--cinema") ? .cinema : nil)
+            LyssnaRoot(session: demo.session, initialScreen: arguments.contains("--settings") ? .settings : .lyrics,
+                       modeOverride: mode, initialSheet: initialSheet)
+                .overlay {
+                    if menuVisible {
+                        LyssnaEntryMenu(atBottom: false, close: { menuVisible = false }) { settings in
+                            menuVisible = false
+                            menuOpenedSettings = settings
+                        }
+                    }
+                }
+                .sheet(isPresented: $menuOpenedSettings) { SettingsScreen(session: demo.session) }
                 .task {
                     demo.start(playing: arguments.contains("--play"))
                     if arguments.contains("--creator") {

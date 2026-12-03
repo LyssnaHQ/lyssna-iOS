@@ -9,6 +9,7 @@
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
++ (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
 @end
@@ -318,33 +319,29 @@ static UIImage *entryImage(BOOL settings) {
     return microphone ?: [UIImage systemImageNamed:@"mic.fill"];
 }
 
-static UIAction *entryAction(UIViewController *controller, BOOL settings, BOOL menu) {
+static UIAction *entryAction(UIViewController *controller, BOOL menu, BOOL bottom) {
     __weak UIViewController *source = controller;
-    NSString *title = menu ? (settings ? @"Lyssna Settings" : @"Lyrics") : @"";
-    return [UIAction actionWithTitle:title
-                               image:menu ? entryImage(settings) : nil
+    return [UIAction actionWithTitle:@""
+                               image:nil
                           identifier:nil handler:^(__unused UIAction *action) {
-        openLyssna(source, settings);
+        UIViewController *current = source;
+        if (!current.viewIfLoaded.window) return;
+        if (menu) {
+            refreshPlayback();
+            [LyssnaSpotifyBridge openMenuFrom:current atBottom:bottom];
+        } else {
+            openLyssna(current, NO);
+        }
     }];
-}
-
-static UIMenu *entryMenu(UIViewController *controller) {
-    return [UIMenu menuWithTitle:@"Lyssna" children:@[entryAction(controller, NO, YES), entryAction(controller, YES, YES)]];
 }
 
 static UIButton *launcher(UIViewController *controller, BOOL settings) {
     UIButton *button = objc_getAssociatedObject(controller, &entryKey);
     if (button) return button;
-    UIButtonConfiguration *style;
-    if (!settings) {
-        style = [UIButtonConfiguration plainButtonConfiguration];
-    } else if (@available(iOS 26.0, *)) {
-        style = [UIButtonConfiguration glassButtonConfiguration];
-    } else {
-        style = [UIButtonConfiguration tintedButtonConfiguration];
-        style.background.backgroundColor = [UIColor colorWithWhite:0.18 alpha:0.98];
-        style.background.strokeColor = [UIColor colorWithWhite:1 alpha:0.13];
-        style.background.strokeWidth = 1;
+    UIButtonConfiguration *style = [UIButtonConfiguration plainButtonConfiguration];
+    if (settings) {
+        style.background.backgroundColor = [UIColor colorWithWhite:0.16 alpha:1];
+        style.background.cornerRadius = 8;
     }
     style.image = entryImage(settings);
     style.preferredSymbolConfigurationForImage = [UIImageSymbolConfiguration configurationWithPointSize:15 weight:UIImageSymbolWeightSemibold];
@@ -352,14 +349,9 @@ static UIButton *launcher(UIViewController *controller, BOOL settings) {
     style.imagePadding = 7;
     style.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
     style.baseForegroundColor = settings ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.78];
-    style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
+    style.cornerStyle = UIButtonConfigurationCornerStyleFixed;
     button = [UIButton buttonWithConfiguration:style primaryAction:nil];
-    if (settings) {
-        button.menu = entryMenu(controller);
-        button.showsMenuAsPrimaryAction = YES;
-    } else {
-        [button addAction:entryAction(controller, NO, NO) forControlEvents:UIControlEventPrimaryActionTriggered];
-    }
+    [button addAction:entryAction(controller, settings, YES) forControlEvents:UIControlEventPrimaryActionTriggered];
     button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     button.accessibilityIdentifier = settings ? @"Lyssna.Menu" : @"Lyssna.Lyrics";
     button.accessibilityLabel = settings ? @"Lyssna Menu" : @"Open Lyssna Lyrics";
@@ -432,8 +424,9 @@ static void placeSettingsEntry(UIViewController *controller) {
     if (showsNav) {
         UIBarButtonItem *item = objc_getAssociatedObject(controller, &navigationEntryKey);
         if (!item) {
-            item = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"slider.horizontal.3"]
-                                                     menu:entryMenu(controller)];
+            item = [[UIBarButtonItem alloc] initWithPrimaryAction:entryAction(controller, YES, NO)];
+            item.image = entryImage(YES);
+            if (@available(iOS 26.0, *)) item.hidesSharedBackground = YES;
             item.accessibilityLabel = @"Lyssna Menu";
             objc_setAssociatedObject(controller, &navigationEntryKey, item, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }

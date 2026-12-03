@@ -4,6 +4,10 @@ struct StageSeekBar: View {
     let value: TimeInterval
     let duration: TimeInterval
     let enabled: Bool
+    var label = "Playback position"
+    var valueDescription: String?
+    var adjustment: TimeInterval = 5
+    var color: Color = .white
     var scrub: (TimeInterval) -> Void
     var commit: (TimeInterval) -> Void
     var cancel: () -> Void
@@ -19,7 +23,7 @@ struct StageSeekBar: View {
             let position = width * (rtl ? 1 - progress : progress)
             ZStack(alignment: .leading) {
                 Capsule().fill(.white.opacity(0.19)).frame(height: 3)
-                Capsule().fill(.white.opacity(enabled ? 0.9 : 0.52)).frame(width: width * progress, height: 3)
+                Capsule().fill(color.opacity(enabled ? 0.9 : 0.52)).frame(width: width * progress, height: 3)
                 if enabled {
                     Circle().fill(.white)
                         .frame(width: dragging ? 10 : 7, height: dragging ? 10 : 7)
@@ -41,13 +45,13 @@ struct StageSeekBar: View {
             if !active { cancel() }
         }
         .accessibilityElement(children: .ignore)
-        .accessibilityLabel("Playback position")
-        .accessibilityValue(clockText(value))
+        .accessibilityLabel(label)
+        .accessibilityValue(valueDescription ?? clockText(value))
         .accessibilityAdjustableAction { direction in
             guard enabled else { return }
             switch direction {
-            case .increment: commit(bounded(value + 5))
-            case .decrement: commit(bounded(value - 5))
+            case .increment: commit(bounded(value + adjustment))
+            case .decrement: commit(bounded(value - adjustment))
             @unknown default: break
             }
         }

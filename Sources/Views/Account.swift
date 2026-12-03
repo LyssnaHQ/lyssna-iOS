@@ -13,8 +13,8 @@ struct LyssnaAccountScreen: View {
     @State private var notice: String?
 
     var body: some View {
-        Form {
-            Section("Lyssna account") {
+        LyssnaList {
+            LyssnaSection("Lyssna account") {
                 if let account = profile {
                     LabeledContent("Signed in as", value: account.username)
                     if let role = account.role { LabeledContent("Role", value: role.capitalized) }
@@ -47,7 +47,7 @@ struct LyssnaAccountScreen: View {
                 if busy { ProgressView() }
             }
 
-            Section {
+            LyssnaSection {
                 publicField("Lyssna publishable key", text: $configuration.projectKey)
                 publicField("Lyssna client ID", text: $configuration.clientID)
                 publicField("Spicy Lyrics publishable key", text: $configuration.spicyKey)
@@ -70,7 +70,7 @@ struct LyssnaAccountScreen: View {
                 Text("Lyssna includes a project key for community and Apple Music lyrics. Spicy Lyrics uses your native key. Motion cover lookup sends the album UPC to Apple.")
             }
         }
-        .navigationTitle("Account and providers")
+        .lyssnaPage("Account and providers")
         .disabled(busy)
         .task {
             saved = await session.service.configuration()
@@ -89,6 +89,8 @@ struct LyssnaAccountScreen: View {
         SecureField(title, text: text)
             .autocorrectionDisabled()
             .textInputAutocapitalization(.never)
+            .padding(10)
+            .background(LyssnaSurface.field, in: .rect(cornerRadius: LyssnaSurface.corner))
     }
 
     private func connect() {
