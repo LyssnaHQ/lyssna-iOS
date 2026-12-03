@@ -48,6 +48,7 @@ struct StageBackdrop: View {
     var focus: CGPoint
     var brightness = 1.0
     var extraBlur = 0.0
+    var videoInArtworkLane = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
@@ -58,7 +59,7 @@ struct StageBackdrop: View {
                 LyssnaColor.ink
                 if background != .none && !reduceTransparency {
                     wash.brightness(brightness - 1)
-                    if background == .canvas || background == .motionCover {
+                    if !videoInArtworkLane && (background == .canvas || background == .motionCover) {
                         let clip = background == .canvas ? song?.canvas : motionCover ?? song?.motionCover
                         if let clip, !reduceMotion, scenePhase == .active {
                             ArtworkLoop(url: clip)
@@ -68,20 +69,30 @@ struct StageBackdrop: View {
                             image(blur: 32, size: proxy.size)
                         }
                     } else if background != .color {
-                        image(blur: background == .cover ? 0 : 52, size: proxy.size)
+                        if background == .animated && !reduceMotion, song?.artwork != nil {
+                            TimelineView(.animation(minimumInterval: 1 / 15, paused: scenePhase != .active)) { frame in
+                                let phase = frame.date.timeIntervalSinceReferenceDate * 0.13
+                                image(blur: 53, size: proxy.size, drift: phase)
+                            }
+                        } else {
+                            image(blur: background == .cover ? 0 : 52, size: proxy.size)
+                        }
                     }
 
-                    if background == .animated && !reduceMotion {
+                    if background == .animated && !reduceMotion && song?.artwork == nil {
                         TimelineView(.animation(minimumInterval: 0.05, paused: scenePhase != .active)) { frame in
                             let phase = frame.date.timeIntervalSinceReferenceDate * 0.16
-                            RadialGradient(colors: [Self.color(for: song).opacity(0.63 * min(brightness, 1.4)), .clear],
+                            RadialGradient(colors: [Self.color(for: song).opacity(0.43 * min(brightness, 1.4)), .clear],
                                            center: UnitPoint(x: 0.5 + sin(phase) * 0.37, y: 0.38 + cos(phase) * 0.22),
                                            startRadius: 0, endRadius: max(proxy.size.width, proxy.size.height) * 0.66)
                                 .blendMode(.plusLighter)
                         }
                     }
-                    LinearGradient(colors: [.black.opacity(0.24), LyssnaColor.ink.opacity(0.54), LyssnaColor.ink.opacity(0.95)],
-                                   startPoint: .top, endPoint: .bottom)
+                    LinearGradient(stops: [
+                        .init(color: .black.opacity(0.38), location: 0),
+                        .init(color: .black.opacity(0.24), location: 0.40),
+                        .init(color: .black.opacity(0.78), location: 1)
+                    ], startPoint: .top, endPoint: .bottom)
                 }
                 if gravity && !reduceMotion {
                     GravityField(focus: focus)
@@ -96,17 +107,21 @@ struct StageBackdrop: View {
     }
 
     private var wash: some View {
-        RadialGradient(colors: [Self.color(for: song), LyssnaColor.ink], center: .topTrailing,
-                       startRadius: 14, endRadius: 490)
+        RadialGradient(colors: [Self.color(for: song).opacity(0.72), LyssnaColor.panel], center: .topTrailing,
+                       startRadius: 14, endRadius: 650)
     }
 
-    @ViewBuilder private func image(blur: CGFloat, size: CGSize) -> some View {
+    @ViewBuilder private func image(blur: CGFloat, size: CGSize, drift: Double? = nil) -> some View {
         if let art = song?.artwork {
             AsyncImage(url: art) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()
                         .frame(width: size.width, height: size.height)
                         .clipped()
+                        .scaleEffect(drift == nil ? 1 : 1.43)
+                        .rotationEffect(.degrees(drift.map { sin($0) * 9 } ?? 0))
+                        .offset(x: drift.map { cos($0) * size.width * 0.055 } ?? 0,
+                                y: drift.map { sin($0 * 0.81) * size.height * 0.047 } ?? 0)
                         .blur(radius: blur + extraBlur * 45)
                         .brightness(brightness - 1)
                         .opacity(blur == 0 ? 0.58 : 0.74)
@@ -121,6 +136,41 @@ struct StageBackdrop: View {
         if song.uri == "preview:shore" { return Color(red: 0.22, green: 0.18, blue: 0.38) }
         let hash = song.uri.utf8.reduce(0) { ($0 * 31 + Int($1)) % 257 }
         return Color(hue: Double(hash) / 257, saturation: 0.66, brightness: 0.38)
+    }
+}
+
+struct StageVideoArtwork: View {
+    let url: URL
+    let song: Song?
+    let playing: Bool
+    let edge: Edge.Set
+
+    var body: some View {
+        GeometryReader { geometry in
+            let towardLyrics = edge == .leading ? UnitPoint.trailing : UnitPoint.leading
+            let outside = edge == .leading ? UnitPoint.leading : UnitPoint.trailing
+            ZStack {
+                CoverArt(song: song, radius: 0)
+                    .frame(width: max(geometry.size.width, geometry.size.height))
+                ArtworkLoop(url: url, playing: playing)
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                LinearGradient(stops: [
+                    .init(color: .clear, location: 0.40),
+                    .init(color: .black.opacity(0.77), location: 1)
+                ], startPoint: .top, endPoint: .bottom)
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height)
+            .clipped()
+            .mask {
+                LinearGradient(stops: [
+                    .init(color: .black, location: 0.74),
+                    .init(color: .clear, location: 1)
+                ], startPoint: outside, endPoint: towardLyrics)
+            }
+        }
+        .ignoresSafeArea(edges: [.top, .bottom, edge])
+        .accessibilityHidden(true)
+        .allowsHitTesting(false)
     }
 }
 
@@ -182,14 +232,19 @@ struct LyricPulse: View {
 
 private struct ArtworkLoop: UIViewRepresentable {
     let url: URL
+    var playing = true
 
     func makeUIView(context: Context) -> LoopView {
         let view = LoopView()
         view.setURL(url)
+        view.setPlaying(playing)
         return view
     }
 
-    func updateUIView(_ uiView: LoopView, context: Context) { uiView.setURL(url) }
+    func updateUIView(_ uiView: LoopView, context: Context) {
+        uiView.setURL(url)
+        uiView.setPlaying(playing)
+    }
 
     static func dismantleUIView(_ uiView: LoopView, coordinator: ()) { uiView.stop() }
 
@@ -210,7 +265,12 @@ private struct ArtworkLoop: UIViewRepresentable {
             looper = AVPlayerLooper(player: player, templateItem: clip)
             playerLayer.videoGravity = .resizeAspectFill
             playerLayer.player = player
-            player.play()
+        }
+
+        func setPlaying(_ playing: Bool) {
+            guard let player = playerLayer.player else { return }
+            if playing && player.timeControlStatus == .paused { player.play() }
+            else if !playing && player.timeControlStatus != .paused { player.pause() }
         }
 
         func stop() {

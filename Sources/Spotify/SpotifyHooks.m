@@ -123,6 +123,21 @@ static NSDictionary *trackPayload(id track, double duration) {
     setText(payload, @"title", stringValue(readObject(track, NSSelectorFromString(@"trackTitle"))) ?: firstMetadata(metadata, @[@"title"]));
     setText(payload, @"artist", stringValue(readObject(track, NSSelectorFromString(@"artistName"))) ?: firstMetadata(metadata, @[@"artist_name"]));
     setText(payload, @"album", stringValue(readObject(track, NSSelectorFromString(@"albumTitle"))) ?: firstMetadata(metadata, @[@"album_title"]));
+    setText(payload, @"albumURI", stringValue(readObject(track, NSSelectorFromString(@"albumURI"))) ?: firstMetadata(metadata, @[@"album_uri"]));
+    setText(payload, @"releaseYear", firstMetadata(metadata, @[@"album_year", @"album_release_date", @"release_year", @"release_date"]));
+    if (duration > 0) {
+        NSMutableArray *artists = [NSMutableArray array];
+        NSString *name = firstMetadata(metadata, @[@"artist_name"]) ?: payload[@"artist"];
+        NSString *artistURI = stringValue(readObject(track, NSSelectorFromString(@"artistURI"))) ?: firstMetadata(metadata, @[@"artist_uri"]);
+        if (name.length) [artists addObject:@{@"name": name, @"uri": artistURI ?: @""}];
+        for (NSUInteger index = 1; index < 10; index++) {
+            name = stringValue(metadata[[NSString stringWithFormat:@"artist_name:%lu", (unsigned long)index]]);
+            if (!name.length) break;
+            artistURI = stringValue(metadata[[NSString stringWithFormat:@"artist_uri:%lu", (unsigned long)index]]);
+            [artists addObject:@{@"name": name, @"uri": artistURI ?: @""}];
+        }
+        if (artists.count) payload[@"artists"] = artists;
+    }
     setText(payload, @"artwork", stringValue(readObject(track, NSSelectorFromString(@"imageURL"))) ?: firstMetadata(metadata, @[@"image_url"]));
     setText(payload, @"isrc", firstMetadata(metadata, @[@"isrc", @"track_isrc", @"external_id_isrc"]));
     setText(payload, @"upc", firstMetadata(metadata, @[@"upc", @"album_upc", @"ean", @"gtin"]));

@@ -133,6 +133,11 @@ actor RemoteLyrics {
         }
         if let credit = view.credit?.text?.stripped, !credit.isEmpty { document.credit = credit }
         document.contributors = Array(Set(document.contributors + (view.contributors ?? []).compactMap(\.username))).sorted()
+        if source == .lyssna, view.song?.id != nil || view.contributors != nil {
+            document.attribution = LyssnaAttribution(songID: view.song?.id.flatMap(UUID.init(uuidString:)),
+                                                   revisionID: view.revisionID.flatMap(UUID.init(uuidString:)),
+                                                   contributors: (view.contributors ?? []).prefix(60).map(\.credit))
+        }
         document.isrc = Self.isrc(view.isrc) ?? document.isrc
         if let offset = view.offset, offset.isFinite { document.offset += offset / 1_000 }
         return document
@@ -350,9 +355,29 @@ private struct MotionReply: Decodable { var url: URL? }
 private struct TrackReply: Decodable { var isrcs: [String]? }
 
 private struct LyssnaLyricsReply: Decodable {
-    struct SongInfo: Decodable { var instrumental: Bool? }
+    struct SongInfo: Decodable {
+        var id: String?
+        var instrumental: Bool?
+    }
     struct Credit: Decodable { var text: String? }
-    struct Contributor: Decodable { var username: String? }
+    struct Contributor: Decodable {
+        var username: String?
+        var avatar: String?
+        var share: Double?
+        var textShare: Double?
+        var timingShare: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case username, share
+            case avatar = "avatar_url", textShare = "text_share", timingShare = "timing_share"
+        }
+
+        var credit: LyricContributor {
+            let label = username?.stripped
+            return LyricContributor(name: label?.isEmpty == false ? label : nil, avatarURL: CreditPortrait.url(avatar),
+                                    share: share, textShare: textShare, timingShare: timingShare)
+        }
+    }
 
     var source: String?
     var song: SongInfo?
@@ -361,13 +386,14 @@ private struct LyssnaLyricsReply: Decodable {
     var instrumental: Bool?
     var credit: Credit?
     var contributors: [Contributor]?
+    var revisionID: String?
     var ttml: String?
     var offset: Double?
     var timing: String?
 
     enum CodingKeys: String, CodingKey {
         case source, song, appleID = "apple_id", isrc, instrumental, credit, contributors, ttml
-        case offset = "offset_ms", timing = "timing_kind"
+        case offset = "offset_ms", timing = "timing_kind", revisionID = "revision_id"
     }
 }
 
@@ -461,6 +487,14 @@ private struct SpicyReply: Decodable {
         var username: String?
         var displayName: String?
         var url: URL?
+        var avatar: String?
+        var avatarUrl: String?
+        var avatarURL: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, username, displayName, url, avatar, avatarUrl
+            case avatarURL = "avatar_url"
+        }
 
         func link(role: String) -> LyricCreditLink? {
             let label = displayName ?? username ?? id
@@ -473,7 +507,16 @@ private struct SpicyReply: Decodable {
                     ? LyricsHTTP.url(host: "spicylyrics.org", path: "/uid/\(id)") : nil
             }
             guard let label, !label.stripped.isEmpty, let profile else { return nil }
-            return LyricCreditLink(name: label, url: profile, role: role)
+            let portrait = avatarURL ?? avatarUrl ?? avatar
+            let image = CreditPortrait.url(portrait) ?? discordAvatar(portrait)
+            return LyricCreditLink(name: label.stripped, url: profile, role: role, avatarURL: image)
+        }
+
+        private func discordAvatar(_ value: String?) -> URL? {
+            guard let id, id.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) != nil,
+                  let value, value.range(of: #"^(?:a_)?[a-fA-F0-9]{1,64}$"#, options: .regularExpression) != nil else { return nil }
+            return LyricsHTTP.url(host: "cdn.discordapp.com", path: "/avatars/\(id)/\(value).webp",
+                                  query: [.init(name: "size", value: "64")])
         }
     }
 

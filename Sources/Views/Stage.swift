@@ -52,7 +52,7 @@ struct LyssnaRoot: View {
             }
         }
         .preferredColorScheme(.dark)
-        .tint(LyssnaColor.mint)
+        .tint(LyssnaColor.accent)
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }
         }
@@ -81,7 +81,7 @@ struct CreatorSheet: View {
     }
 
     private var creator: some View {
-        CreatorScreen(session: session).tint(LyssnaColor.mint)
+        CreatorScreen(session: session).tint(LyssnaColor.accent)
     }
 }
 
@@ -94,6 +94,7 @@ private struct StageView: View {
     var modeOverride: StageMode?
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
     @State private var focus = CGPoint(x: 0.52, y: 0.37)
@@ -101,90 +102,128 @@ private struct StageView: View {
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
     @State private var showSync = false
+    @State private var controlsVisible = true
+    @State private var lastInteraction = 0
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
     private var mode: StageMode { modeOverride ?? settings.mode }
     private var song: Song? { session.playback.song }
 
+    private var hidesIdleControls: Bool { mode == .cinema && !voiceOver && session.playback.playing && !showSync }
+    private var showControls: Bool { !hidesIdleControls || controlsVisible }
+
+    private var artworkClip: URL? {
+        switch settings.background {
+        case .canvas: return song?.canvas
+        case .motionCover: return session.motionCover ?? song?.motionCover
+        case .animated: return settings.showCanvas ? song?.canvas : nil
+        default: return nil
+        }
+    }
+
     var body: some View {
         GeometryReader { bounds in
-            let wide = bounds.size.width >= 720 && bounds.size.height >= 410 && mode != .cinema
-            let side = bounds.size.width < 450 ? 17.0 : 30.0
-            VStack(spacing: 0) {
-                header
-                    .padding(.horizontal, side)
-                    .padding(.vertical, 6)
+            let wide = bounds.size.width >= 660 && bounds.size.height >= 270 && settings.showArtwork && song != nil
+            let gutter = bounds.size.width < 450 ? 18.0 : 30.0
+            let splitVideo = wide && mode != .floating && artworkClip != nil && !reduceMotion
+            ZStack(alignment: .top) {
                 if mode == .floating {
-                    floating(in: bounds.size)
+                    floating(in: bounds.size).padding(.top, 44)
                 } else if wide {
-                    wideLayout(side: side, size: bounds.size)
+                    wideLayout(gutter: gutter, size: bounds.size)
                 } else {
-                    compactLayout(side: side, height: bounds.size.height)
+                    compactLayout(gutter: gutter, height: bounds.size.height)
                 }
+                header(wide: wide || mode == .floating)
+                    .padding(.horizontal, gutter - 6)
+                    .padding(.vertical, 3)
+                    .background {
+                        if splitVideo {
+                            LinearGradient(colors: [.black.opacity(0.51), .clear], startPoint: .top, endPoint: .bottom)
+                                .ignoresSafeArea(edges: .top)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .modifier(ImmersiveControls(visible: showControls))
             }
             .coordinateSpace(name: "stage")
+            .contentShape(Rectangle())
+            .simultaneousGesture(TapGesture().onEnded { revealControls() }, including: mode == .cinema ? .all : .none)
             .simultaneousGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named("stage")).onChanged { drag in
                 guard settings.effects.contains(.gravity), bounds.size.width > 0, bounds.size.height > 0 else { return }
                 focus = CGPoint(x: min(max(drag.location.x / bounds.size.width, 0), 1),
                                 y: min(max(drag.location.y / bounds.size.height, 0), 1))
             }, including: settings.effects.contains(.gravity) ? .all : .none)
-        }
-        .background {
-            StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
-                          gravity: settings.effects.contains(.gravity), focus: focus,
-                          brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur)
-                .overlay(alignment: .bottom) {
-                    if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
-                        LyricPulse(playback: session.playback, lines: document.lines,
-                                   offset: session.offset + document.offset, opacity: settings.pulseOpacity)
-                            .allowsHitTesting(false)
-                            .accessibilityHidden(true)
+            .background {
+                StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
+                              gravity: settings.effects.contains(.gravity), focus: focus,
+                              brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
+                              videoInArtworkLane: splitVideo)
+                    .overlay(alignment: .bottom) {
+                        if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
+                            LyricPulse(playback: session.playback, lines: document.lines,
+                                       offset: session.offset + document.offset, opacity: settings.pulseOpacity)
+                                .allowsHitTesting(false)
+                                .accessibilityHidden(true)
+                        }
                     }
-                }
+            }
         }
         .foregroundStyle(LyssnaColor.paper)
         .modifier(LyricTranslationModifier(request: translation, completed: finishTranslation))
         .onChange(of: song?.uri) { _, _ in
             translation = nil
             showSync = false
+            revealControls()
+        }
+        .task(id: CinemaActivity(hidesControls: hidesIdleControls, interaction: lastInteraction)) {
+            controlsVisible = true
+            guard hidesIdleControls else { return }
+            try? await Task.sleep(for: .seconds(3.6))
+            if !Task.isCancelled { controlsVisible = false }
         }
         .alert("Translation", isPresented: present($translationNotice), actions: {
             Button("OK", role: .cancel) { translationNotice = nil }
         }, message: { Text(translationNotice ?? "") })
     }
 
-    private var header: some View {
-        HStack(spacing: 11) {
+    private struct CinemaActivity: Equatable {
+        var hidesControls: Bool
+        var interaction: Int
+    }
+
+    private func revealControls() {
+        controlsVisible = true
+        if mode == .cinema { lastInteraction &+= 1 }
+    }
+
+    private func header(wide: Bool) -> some View {
+        HStack(spacing: wide ? 6 : 0) {
             if let close {
-                GlassIcon(icon: "chevron.down", label: "Close Lyssna", glass: settings.glass, action: close)
+                LyricControl(icon: "chevron.down", label: "Close Lyssna", action: close)
             }
-            HStack(spacing: 8) {
-                Group {
-                    if let microphone = LyssnaBrand.microphone {
-                        Image(uiImage: microphone).renderingMode(.template)
-                            .resizable().scaledToFit().frame(width: 20, height: 20)
-                    } else {
-                        Image(systemName: "mic.fill")
+            if !wide, let song {
+                HStack(spacing: 10) {
+                    if settings.showArtwork {
+                        CoverArt(song: song, radius: 5).frame(width: 39, height: 39)
                     }
+                    songLabel(song, expanded: false)
                 }
-                .foregroundStyle(.white.opacity(0.76))
-                .accessibilityHidden(true)
-                Text("Lyrics")
-                    .font(settings.interfaceFont.styled(.title2, size: 22, weight: .semibold))
-                    .accessibilityAddTraits(.isHeader)
+                .padding(.leading, close == nil ? 6 : 0)
             }
             Spacer(minLength: 2)
+            if wide { effects }
             if modeOverride == nil { layoutMenu }
             if let song, session.lyricsForDisplay(settings).map({ !$0.instrumental && $0.timing != .text }) == true {
-                GlassIcon(icon: "metronome", label: "Adjust lyrics timing", glass: settings.glass,
-                          selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
+                LyricControl(icon: "metronome", label: "Adjust lyrics timing",
+                             selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
                     .popover(isPresented: $showSync, arrowEdge: .top) {
                         SongSyncPanel(preferences: preferences, song: song)
                             .presentationCompactAdaptation(.popover)
                     }
             }
-            stageMenu
+            stageMenu(includeEffects: !wide)
         }
     }
 
@@ -202,12 +241,12 @@ private struct StageView: View {
                 Button("Open Cinema window", systemImage: "macwindow.badge.plus") { openWindow(id: "lyssna-cinema") }
             }
         } label: {
-            menuIcon(settings.mode.icon)
+            LyricControlGlyph(icon: settings.mode.icon)
         }
         .accessibilityLabel("Lyrics layout")
     }
 
-    private var stageMenu: some View {
+    private func stageMenu(includeEffects: Bool) -> some View {
         Menu {
             Section {
                 Button("Track details", systemImage: "music.note") { show(.track) }
@@ -232,89 +271,78 @@ private struct StageView: View {
                 }
                 Button("Lyssna settings", systemImage: "slider.horizontal.3") { show(.settings) }
             }
+            if includeEffects {
+                Menu("Lyric effects", systemImage: "sparkle") { effectCommands }
+            }
         } label: {
-            menuIcon("ellipsis")
+            LyricControlGlyph(icon: "ellipsis")
         }
         .accessibilityLabel("Lyrics menu")
     }
 
-    private func menuIcon(_ icon: String) -> some View {
-        Image(systemName: icon)
-            .font(.system(size: 16, weight: .semibold))
-            .foregroundStyle(LyssnaColor.paper)
-            .frame(width: 44, height: 44)
-            .glassSurface(settings.glass, active: true, radius: 22)
+    private func compactLayout(gutter: CGFloat, height: CGFloat) -> some View {
+        VStack(spacing: 0) {
+            lyricColumn
+                .padding(.horizontal, gutter)
+                .frame(maxWidth: 780)
+            if song != nil { transport(compact: height < 540).padding(.horizontal, gutter) }
+        }
+        .padding(.top, 52)
+        .padding(.bottom, 4)
+        .frame(maxWidth: .infinity)
     }
 
-    private func compactLayout(side: CGFloat, height: CGFloat) -> some View {
-        VStack(spacing: 4) {
-            if let song, mode != .cinema || height > 560 {
-                HStack(spacing: 11) {
-                    if settings.showArtwork { CoverArt(song: song, radius: 9).frame(width: 42, height: 42) }
-                    songLabel(song, expanded: false)
-                    Spacer(minLength: 0)
-                    effects
-                }
-                .padding(.horizontal, side + 2)
-                .padding(.vertical, 8)
+    private func wideLayout(gutter: CGFloat, size: CGSize) -> some View {
+        let width = min(size.width * (mode == .sidebar ? 0.50 : 0.43), 560)
+        return HStack(spacing: 0) {
+            if !settings.artworkOnRight { artworkLane(width: width, height: size.height, gutter: gutter) }
+            lyricColumn
+                .padding(.top, 51)
+                .padding(.horizontal, gutter)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
+            if settings.artworkOnRight { artworkLane(width: width, height: size.height, gutter: gutter) }
+        }
+    }
+
+    private func artworkLane(width: CGFloat, height: CGFloat, gutter: CGFloat) -> some View {
+        let clip = reduceMotion ? nil : artworkClip
+        let mirror = settings.artworkOnRight
+        return VStack(alignment: mirror ? .trailing : .leading, spacing: height < 500 ? 7 : 13) {
+            Spacer(minLength: 0)
+            if clip == nil {
+                CoverArt(song: song, radius: 9)
+                    .frame(width: min(width - gutter * 2, height * (height < 500 ? 0.39 : 0.58), 466))
+                    .frame(maxWidth: .infinity)
+                    .padding(.bottom, height < 500 ? 0 : 6)
             }
+            if let song { songLabel(song, expanded: height >= 400, trailing: mirror) }
+            transport(compact: height < 530)
+            if clip == nil { Spacer(minLength: 0) }
+        }
+        .padding(.horizontal, gutter)
+        .padding(.bottom, 9)
+        .frame(width: width)
+        .background {
+            if let clip {
+                StageVideoArtwork(url: clip, song: song, playing: session.playback.playing,
+                                  edge: settings.artworkOnRight ? .trailing : .leading)
+            }
+        }
+    }
+
+    private var lyricColumn: some View {
+        VStack(alignment: .leading, spacing: 5) {
             reader
-                .padding(.horizontal, mode == .cinema ? side * 1.4 : side)
-                .frame(maxWidth: mode == .cinema ? 780 : 860)
-            if song != nil {
-                upcoming.padding(.horizontal, side)
-                credits
-                    .padding(.horizontal, side + 2)
-                StageTransport(playback: session.playback, glass: settings.glass, compact: height < 480,
-                               action: { show(.track) })
-                    .padding(.horizontal, side)
-                    .padding(.bottom, 2)
-            }
+            credits
+            upcoming
         }
-        .frame(maxWidth: .infinity)
     }
 
-    private func wideLayout(side: CGFloat, size: CGSize) -> some View {
-        HStack(spacing: side) {
-            if !settings.artworkOnRight {
-                sidebar(size: size)
-                Rectangle().fill(.white.opacity(0.13)).frame(width: 1)
-            }
-            VStack(alignment: .leading, spacing: 7) {
-                reader
-                credits
-            }
-            if settings.artworkOnRight {
-                Rectangle().fill(.white.opacity(0.13)).frame(width: 1)
-                sidebar(size: size)
-            }
-        }
-        .padding(.horizontal, side)
-        .padding(.bottom, 10)
-        .frame(maxWidth: 1_220)
-        .frame(maxWidth: .infinity)
-    }
-
-    private func sidebar(size: CGSize) -> some View {
-        VStack(alignment: .leading, spacing: 16) {
-            if let song {
-                Spacer(minLength: 0)
-                if settings.showArtwork {
-                    CoverArt(song: song, radius: 27)
-                        .frame(width: min(size.width * 0.26, size.height * 0.34, 330))
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                songLabel(song, expanded: true)
-                effects
-                Spacer(minLength: 0)
-                upcoming
-                StageTransport(playback: session.playback, glass: settings.glass, compact: false,
-                               action: { show(.track) })
-            } else if settings.showArtwork {
-                CoverArt(song: nil).frame(maxWidth: 270)
-            }
-        }
-        .frame(width: min(size.width * (mode == .sidebar ? 0.43 : 0.33), 390))
+    private func transport(compact: Bool) -> some View {
+        StageTransport(playback: session.playback, interfaceFont: settings.interfaceFont, compact: compact,
+                       action: { show(.track) }, onInteraction: revealControls)
+            .modifier(ImmersiveControls(visible: showControls))
     }
 
     @ViewBuilder private var upcoming: some View {
@@ -322,11 +350,14 @@ private struct StageView: View {
             TimelineView(.animation(minimumInterval: 0.75, paused: !session.playback.playing)) { _ in
                 if session.playback.elapsed >= song.duration - 30 {
                     Button { show(.track) } label: {
-                        Label("Up next · \(next.displayName)", systemImage: "text.line.first.and.arrowtriangle.forward")
-                            .font(.caption.weight(.medium))
-                            .foregroundStyle(LyssnaColor.paper.opacity(0.73))
-                            .lineLimit(1)
-                            .frame(maxWidth: .infinity, alignment: .leading)
+                        HStack(spacing: 6) {
+                            Text("Up next:").foregroundStyle(.white.opacity(0.58))
+                            Text(next.title).foregroundStyle(.white.opacity(0.9))
+                            if !next.artist.isEmpty { Text("· \(next.artist)").foregroundStyle(.white.opacity(0.58)) }
+                        }
+                        .font(settings.interfaceFont.styled(.footnote, size: 13, weight: .medium))
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     }
                     .buttonStyle(.plain)
                 }
@@ -341,7 +372,7 @@ private struct StageView: View {
                 LyricPlaybackTimeline(playing: session.playback.playing) { frame in
                     LyricReader(document: document, time: session.playback.time(at: frame) - session.offset - document.offset,
                                 settings: settings, frame: frame, reviewing: session.reviewingLyrics(settings),
-                                seek: session.playback.seekAction == nil ? nil : { time in
+                                showsEndCredits: true, seek: session.playback.seekAction == nil ? nil : { time in
                                     session.playback.seek(time + session.offset + document.offset)
                                 })
                 }
@@ -350,7 +381,7 @@ private struct StageView: View {
         case .loading:
             ProgressView("Looking up lyrics").frame(maxWidth: .infinity, maxHeight: .infinity)
         case .noSong:
-            ContentUnavailableView("Play a song", systemImage: "waveform", description: Text("Lyrics follow Spotify playback."))
+            ContentUnavailableView("Play something you love", systemImage: "music.note", description: Text("Your lyrics will appear here."))
         case .unavailable:
             ContentUnavailableView {
                 Label("Lyrics unavailable", systemImage: "text.quote")
@@ -371,56 +402,40 @@ private struct StageView: View {
     }
 
     @ViewBuilder private var credits: some View {
-        if let document = session.lyricsForDisplay(settings) {
-            if settings.pinnedCredits || !(document.creditLinks ?? []).isEmpty {
-                ScrollView {
-                    LyricCredits(document: document, showsDetails: settings.pinnedCredits,
-                                 showsWriters: settings.pinnedWriters)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                }
-                .scrollBounceBehavior(.basedOnSize)
-                .frame(maxHeight: 76)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.bottom, 4)
-            } else {
-                Button { show(.track) } label: {
-                    Label(document.estimated ? "\(document.source.title) · \(document.timingTitle)" : document.source.title,
-                          systemImage: "info.circle")
-                        .font(.caption.weight(.medium))
-                        .foregroundStyle(.secondary)
-                        .frame(minHeight: 30)
-                }
-                .buttonStyle(.plain)
-                .frame(maxWidth: .infinity, alignment: .leading)
-            }
+        if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
+            let alignment = settings.creditAlignment(for: document)
+            LyricCredits(document: document, interfaceFont: settings.interfaceFont,
+                         showsWriters: settings.pinnedWriters, alignment: alignment)
+                .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+                .padding(.horizontal, 4)
+                .padding(.bottom, 2)
         }
     }
 
     private var effects: some View {
-        HStack(spacing: 5) {
+        HStack(spacing: 0) {
             ForEach(LyricEffect.allCases.filter { settings.pinnedEffects.contains($0) }.prefix(3)) { effect in
-                GlassIcon(icon: effect.icon, label: effect.rawValue, glass: settings.glass,
-                          selected: settings.effects.contains(effect)) { toggle(effect) }
+                LyricControl(icon: effect.icon, label: effect.rawValue,
+                             selected: settings.effects.contains(effect)) { toggle(effect) }
             }
-            Menu {
-                ForEach(LyricEffect.allCases) { effect in
-                    Button(effect.rawValue, systemImage: settings.effects.contains(effect) ? "checkmark" : effect.icon) {
-                        toggle(effect)
-                    }
-                }
-                if #available(iOS 18.0, *), let document = session.document, let song,
-                   document.lines.contains(where: { $0.translation.isEmpty }) {
-                    Button(translation == nil ? "Translate missing lines" : "Translating…",
-                           systemImage: "translate") {
-                        translation = LyricTranslationRequest(songURI: song.uri, document: document,
-                                                              language: Locale.autoupdatingCurrent.language)
-                    }
-                    .disabled(translation != nil)
-                }
-            } label: {
-                menuIcon("sparkle")
+            Menu { effectCommands } label: { LyricControlGlyph(icon: "sparkle") }
+                .accessibilityLabel("Lyric effects")
+        }
+    }
+
+    @ViewBuilder private var effectCommands: some View {
+        ForEach(LyricEffect.allCases) { effect in
+            Button(effect.rawValue, systemImage: settings.effects.contains(effect) ? "checkmark" : effect.icon) {
+                toggle(effect)
             }
-            .accessibilityLabel("Lyric effects")
+        }
+        if #available(iOS 18.0, *), let document = session.document, let song,
+           document.lines.contains(where: { $0.translation.isEmpty }) {
+            Button(translation == nil ? "Translate missing lines" : "Translating…", systemImage: "translate") {
+                translation = LyricTranslationRequest(songURI: song.uri, document: document,
+                                                      language: Locale.autoupdatingCurrent.language)
+            }
+            .disabled(translation != nil)
         }
     }
 
@@ -444,22 +459,8 @@ private struct StageView: View {
         }
     }
 
-    private func songLabel(_ song: Song, expanded: Bool) -> some View {
-        Button { show(.track) } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(song.title)
-                    .font(settings.interfaceFont.styled(expanded ? .title : .subheadline, size: expanded ? 28 : 15, weight: .semibold))
-                if !song.artist.isEmpty {
-                    Text(song.artist)
-                        .font(settings.interfaceFont.styled(expanded ? .body : .caption, size: expanded ? 17 : 12))
-                        .foregroundStyle(LyssnaColor.paper.opacity(0.66))
-                }
-            }
-            .lineLimit(expanded ? 2 : 1)
-            .multilineTextAlignment(.leading)
-        }
-        .buttonStyle(.plain)
-        .accessibilityHint("Track details and sharing")
+    private func songLabel(_ song: Song, expanded: Bool, trailing: Bool = false) -> some View {
+        StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing) { show(.track) }
     }
 
     private func floating(in size: CGSize) -> some View {
@@ -529,7 +530,7 @@ private struct SongSyncPanel: View {
         }
         .padding(16)
         .frame(idealWidth: 258)
-        .tint(LyssnaColor.mint)
+        .tint(LyssnaColor.accent)
     }
 
     private func nudge(_ delta: Int) { setDelay(min(10_000, max(-10_000, millisecondDelay + delta))) }
@@ -560,8 +561,8 @@ struct LyricPanel<Handle: View>: View {
                 VStack(alignment: .leading, spacing: 2) {
                     Text(session.playback.song?.title ?? "Lyrics")
                         .font(settings.interfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
-                    if let artist = session.playback.song?.artist {
-                        Text(artist).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    if let song = session.playback.song, !song.byline.isEmpty {
+                        Text(song.byline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                     }
                 }
                 Spacer()
@@ -571,22 +572,13 @@ struct LyricPanel<Handle: View>: View {
             }
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
-            if let document = session.lyricsForDisplay(settings) {
-                HStack(spacing: 8) {
-                    Text(document.estimated ? "\(document.source.title) · \(document.timingTitle)" : document.source.title)
-                        .font(.caption2).foregroundStyle(.secondary)
-                    if let links = document.creditLinks, !links.isEmpty {
-                        Menu("Credits", systemImage: "arrow.up.right") {
-                            ForEach(links) { link in Link(link.name, destination: link.url) }
-                        }
-                        .font(.caption2)
-                    }
-                }
+            if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
             }
         }
         .padding(.horizontal, 15)
         .padding(.bottom, 14)
-        .glassSurface(settings.glass, radius: 25)
+        .glassSurface(settings.glass, radius: 12)
         .foregroundStyle(LyssnaColor.paper)
     }
 
@@ -665,11 +657,64 @@ struct LyricPanel<Handle: View>: View {
     }
 }
 
+private struct ImmersiveControls: ViewModifier {
+    let visible: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        content.opacity(visible ? 1 : 0)
+            .allowsHitTesting(visible)
+            .accessibilityHidden(!visible)
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.26), value: visible)
+    }
+}
+
+private struct StageSongMetadata: View {
+    let song: Song
+    let font: StageFont
+    let expanded: Bool
+    let trailing: Bool
+    var action: () -> Void
+
+    var body: some View {
+        VStack(alignment: trailing ? .trailing : .leading, spacing: expanded ? 5 : 2) {
+            Button(action: action) {
+                Text(song.title)
+                    .font(font.styled(expanded ? .title : .subheadline, size: expanded ? 27 : 15, weight: .bold))
+                    .lineLimit(expanded ? 2 : 1)
+                    .multilineTextAlignment(trailing ? .trailing : .leading)
+            }
+            .buttonStyle(.plain)
+            .accessibilityHint("Track details and sharing")
+            if !song.byline.isEmpty {
+                Text(byline)
+                    .font(font.styled(expanded ? .subheadline : .caption, size: expanded ? 15 : 12, weight: .medium))
+                    .foregroundStyle(.white.opacity(0.65))
+                    .tint(.white.opacity(0.8))
+                    .lineLimit(1)
+            }
+        }
+    }
+
+    private var byline: AttributedString {
+        var result = AttributedString(song.releaseYear.map(String.init) ?? "")
+        let artists = song.artistCredits ?? [SongArtist(name: song.artist)]
+        for (index, artist) in artists.enumerated() where !artist.name.isEmpty {
+            if !result.characters.isEmpty { result += AttributedString(index == 0 ? " · " : ", ") }
+            var name = AttributedString(artist.name)
+            if let link = artist.link { name.link = link }
+            result += name
+        }
+        return result
+    }
+}
+
 struct StageTransport: View {
     let playback: Playback
-    let glass: Bool
+    let interfaceFont: StageFont
     let compact: Bool
     var action: () -> Void
+    var onInteraction: () -> Void
 
     @State private var scrub: Double?
     @State private var transportFailed = false
@@ -678,57 +723,58 @@ struct StageTransport: View {
         TimelineView(.animation(minimumInterval: 0.17, paused: !playback.playing)) { _ in
             let total = max(0, playback.song?.duration ?? 0)
             let elapsed = scrub ?? playback.elapsed
-            VStack(spacing: compact ? 1 : 2) {
-                if total > 0 {
-                    HStack(spacing: 8) {
-                        Text(clockText(elapsed)).frame(minWidth: 34, alignment: .trailing)
-                        Slider(value: Binding(get: { min(total, elapsed) }, set: { scrub = $0 }),
-                               in: 0...total, onEditingChanged: { editing in
-                            if !editing, let scrub {
-                                transportFailed = !playback.seek(scrub)
-                                self.scrub = nil
-                            }
-                        })
-                        .disabled(playback.seekAction == nil)
-                        .accessibilityLabel("Playback position")
-                        Text(clockText(total)).frame(minWidth: 34, alignment: .leading)
-                    }
-                    .font(.caption.monospacedDigit())
-                    .foregroundStyle(LyssnaColor.paper.opacity(0.72))
-                }
-                HStack(spacing: compact ? 7 : 18) {
-                    AirPlayRoutePicker().frame(width: 39, height: 39)
+            VStack(spacing: 0) {
+                HStack(spacing: compact ? 0 : 6) {
+                    AirPlayRoutePicker().frame(width: 44, height: 44)
                     Spacer(minLength: 0)
-                    command(.previous, icon: "backward.fill", label: "Previous track")
+                    command(.previous, icon: "backward.end.fill", label: "Previous track")
                     command(.toggle, icon: playback.playing ? "pause.fill" : "play.fill",
                             label: playback.playing ? "Pause" : "Play", emphasized: true)
-                    command(.next, icon: "forward.fill", label: "Next track")
+                    command(.next, icon: "forward.end.fill", label: "Next track")
                     Spacer(minLength: 0)
-                    Button(action: action) {
-                        Image(systemName: "list.bullet")
-                            .frame(width: 39, height: 39)
+                    LyricControl(icon: "list.bullet", label: "Queue and track details", action: action)
+                }
+                if total > 0 {
+                    HStack(spacing: 7) {
+                        Text(clockText(elapsed)).frame(minWidth: 32, alignment: .trailing)
+                        StageSeekBar(value: min(total, elapsed), duration: total, enabled: playback.seekAction != nil) { value in
+                            if scrub == nil { onInteraction() }
+                            scrub = value
+                        } commit: { value in
+                            onInteraction()
+                            transportFailed = !playback.seek(value)
+                            scrub = nil
+                        } cancel: {
+                            scrub = nil
+                        }
+                        Text(clockText(total)).frame(minWidth: 32, alignment: .leading)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityLabel("Queue and track details")
+                    .font(interfaceFont.styled(.caption2, size: 11, weight: .medium).monospacedDigit())
+                    .foregroundStyle(.white.opacity(0.59))
                 }
             }
-            .padding(.horizontal, compact ? 9 : 14)
-            .padding(.vertical, compact ? 2 : 7)
-            .glassSurface(glass, radius: 22)
             .alert("Playback action unavailable", isPresented: $transportFailed) {
                 Button("OK", role: .cancel) {}
             }
         }
+        .onChange(of: playback.song?.uri) { _, _ in scrub = nil }
     }
 
     private func command(_ command: PlaybackCommand, icon: String, label: String, emphasized: Bool = false) -> some View {
         Button {
+            onInteraction()
             transportFailed = !playback.command(command)
         } label: {
-            Image(systemName: icon)
-                .font(.system(size: emphasized ? 23 : 18, weight: .semibold))
-                .foregroundStyle(emphasized ? LyssnaColor.mint : LyssnaColor.paper)
-                .frame(width: 44, height: 44)
+            if emphasized {
+                Image(systemName: icon)
+                    .font(.system(size: 17, weight: .bold))
+                    .foregroundStyle(LyssnaColor.ink)
+                    .frame(width: 38, height: 38)
+                    .background(.white, in: .circle)
+                    .frame(width: 48, height: 44)
+            } else {
+                LyricControlGlyph(icon: icon, size: 15)
+            }
         }
         .buttonStyle(.plain)
         .disabled(playback.commandAction == nil)

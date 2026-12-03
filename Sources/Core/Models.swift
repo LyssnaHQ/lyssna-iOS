@@ -11,6 +11,9 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
     var artwork: URL?
     var canvas: URL?
     var motionCover: URL?
+    var releaseYear: Int?
+    var albumURI: String?
+    var artistCredits: [SongArtist]?
 
     var id: String { uri }
 
@@ -24,6 +27,13 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
         spotifyID.flatMap { URL(string: "https://open.spotify.com/track/\($0)") }
     }
 
+    var albumLink: URL? { albumURI?.spotifyCatalogLink(kind: "album") }
+
+    var byline: String {
+        let names = artistCredits?.map(\.name).joined(separator: ", ") ?? artist
+        return [releaseYear.map(String.init), names.isEmpty ? nil : names].compactMap { $0 }.joined(separator: " · ")
+    }
+
     var recordingCode: String? {
         guard let value = isrc?.stripped.replacingOccurrences(of: "-", with: "").uppercased(),
               value.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
@@ -35,10 +45,24 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
     var displayName: String { artist.isEmpty ? title : "\(title) · \(artist)" }
 }
 
+struct SongArtist: Codable, Equatable, Sendable {
+    var name: String
+    var uri: String?
+
+    var link: URL? { uri?.spotifyCatalogLink(kind: "artist") }
+}
+
 extension String {
     var stripped: String { trimmingCharacters(in: .whitespacesAndNewlines) }
     var isSpotifyTrackID: Bool {
         utf8.count == 22 && utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
+    }
+
+    func spotifyCatalogLink(kind: String) -> URL? {
+        let prefix = "spotify:\(kind):"
+        guard hasPrefix(prefix) else { return nil }
+        let id = String(dropFirst(prefix.count))
+        return id.isSpotifyTrackID ? URL(string: "https://open.spotify.com/\(kind)/\(id)") : nil
     }
 
     var spotifyTrackURI: String? {
@@ -118,6 +142,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var credit: String?
     var creditLinks: [LyricCreditLink]?
     var contributors = [String]()
+    var attribution: LyssnaAttribution?
     var writers = [String]()
     var offset: TimeInterval = 0
     var spotifyURI: String?
@@ -188,6 +213,35 @@ struct LyricDocument: Codable, Equatable, Sendable {
         copy.timing = .word
         copy.estimated = true
         return copy
+    }
+}
+
+struct LyssnaAttribution: Codable, Equatable, Sendable {
+    var songID: UUID?
+    var revisionID: UUID?
+    var contributors: [LyricContributor]
+
+    var songPage: URL? {
+        songID.map { LyricsHTTP.url(host: "lyssna.org", path: "/song/\($0.uuidString.lowercased())") }
+    }
+
+    var hasUncreditedTiming: Bool {
+        let shares = contributors.compactMap(\.timingShare)
+        return shares.count == contributors.count && 100 - shares.reduce(0, +) > Double(shares.count) * 0.005 + 1e-8
+    }
+}
+
+struct LyricContributor: Codable, Equatable, Sendable {
+    var name: String?
+    var avatarURL: URL?
+    var share: Double?
+    var textShare: Double?
+    var timingShare: Double?
+
+    var displayName: String { name ?? "Deleted user" }
+    var profile: URL? {
+        guard let name, !name.contains("/") && !name.contains("\\"), name != ".", name != ".." else { return nil }
+        return LyricsHTTP.url(host: "lyssna.org", path: "/u/\(name)")
     }
 }
 

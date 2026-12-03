@@ -33,17 +33,18 @@ struct SettingsScreen: View {
     var body: some View {
         NavigationStack {
             List {
-                HStack(spacing: 13) {
-                    Image(systemName: "waveform")
-                        .font(.title2.weight(.semibold))
-                        .foregroundStyle(LyssnaColor.ink)
-                        .frame(width: 46, height: 46)
-                        .background(LyssnaColor.mint, in: .rect(cornerRadius: 14))
-                        .accessibilityHidden(true)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("Lyssna").font(.title2.weight(.semibold))
-                        Text("Lyrics and appearance").font(.subheadline).foregroundStyle(.secondary)
+                HStack(spacing: 12) {
+                    Group {
+                        if let microphone = LyssnaBrand.microphone {
+                            Image(uiImage: microphone).renderingMode(.template).resizable()
+                                .scaledToFit().frame(width: 25, height: 25)
+                        } else {
+                            Image(systemName: "mic.fill").font(.title2)
+                        }
                     }
+                    .foregroundStyle(LyssnaColor.accent)
+                    .accessibilityHidden(true)
+                    Text("Lyssna").font(preferences.values.interfaceFont.styled(.title2, size: 22, weight: .bold))
                 }
                 .padding(.vertical, 9)
                 .listRowBackground(Color.clear)
@@ -78,6 +79,8 @@ struct SettingsScreen: View {
                     } label: { Label("Import and export settings", systemImage: "arrow.left.arrow.right") }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(LyssnaColor.ink)
             .navigationTitle("Settings")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -86,7 +89,7 @@ struct SettingsScreen: View {
                 }
             }
         }
-        .tint(LyssnaColor.mint)
+        .tint(LyssnaColor.accent)
     }
 
     private var appearance: some View {
@@ -98,15 +101,18 @@ struct SettingsScreen: View {
                 Picker("Background", selection: $preferences.values.background) {
                     ForEach(StageBackground.allCases) { Text($0.rawValue).tag($0) }
                 }
-                Toggle("Liquid Glass", isOn: $preferences.values.glass)
                 Picker("Pinned credits", selection: $preferences.values.pinnedCreditMode) {
                     ForEach(PinnedCreditMode.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
+                Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
                 Slider(value: $preferences.values.backgroundBrightness, in: 0.2...1.5) { Text("Background brightness") }
                 Slider(value: $preferences.values.backgroundBlur, in: 0...1) { Text("Background blur") }
+            }
+            Section("Floating lyrics") {
+                Toggle("Liquid Glass", isOn: $preferences.values.glass)
             }
 
             Section("Type") {
@@ -352,11 +358,18 @@ struct TrackScreen: View {
                 if let song = session.playback.song {
                     Section {
                         HStack(alignment: .center, spacing: 15) {
-                            CoverArt(song: song, radius: 11).frame(width: 64, height: 64)
-                            VStack(alignment: .leading) {
-                                Text(song.title).font(.headline)
-                                if !song.artist.isEmpty { Text(song.artist).foregroundStyle(.secondary) }
-                                if !song.album.isEmpty { Text(song.album).font(.caption).foregroundStyle(.secondary) }
+                            CoverArt(song: song, radius: 6).frame(width: 64, height: 64)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(song.title).font(session.preferences.values.interfaceFont.styled(.headline, size: 17, weight: .bold))
+                                if !song.byline.isEmpty { Text(song.byline).foregroundStyle(.secondary) }
+                                if !song.album.isEmpty {
+                                    if let url = song.albumLink {
+                                        Link(destination: url) { Text(song.album).underline() }
+                                            .font(.caption)
+                                    } else {
+                                        Text(song.album).font(.caption).foregroundStyle(.secondary)
+                                    }
+                                }
                             }
                         }
                         if let isrc = song.recordingCode {
@@ -404,9 +417,11 @@ struct TrackScreen: View {
                     }
                 }
                 if let document = session.document {
-                    Section("Lyrics credits") { LyricCredits(document: document) }
+                    Section("Lyrics credits") { LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont) }
                 }
             }
+            .scrollContentBackground(.hidden)
+            .background(LyssnaColor.ink)
             .navigationTitle("Track")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } } }

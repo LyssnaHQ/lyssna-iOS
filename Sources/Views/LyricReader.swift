@@ -6,6 +6,7 @@ struct LyricReader: View {
     let settings: LyssnaSettings
     var frame = ProcessInfo.processInfo.systemUptime
     var reviewing = false
+    var showsEndCredits = false
     var seek: ((TimeInterval) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -37,6 +38,7 @@ struct LyricReader: View {
                                     .padding(.bottom, spacing)
                             }
                         }
+                        if showsEndCredits { endCredits }
                     }
                     .scrollTargetLayout()
                     .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
@@ -73,7 +75,7 @@ struct LyricReader: View {
                                 .font(.footnote.weight(.semibold))
                                 .padding(.horizontal, 14)
                                 .frame(minHeight: 44)
-                                .glassSurface(settings.glass, active: true)
+                                .background(LyssnaColor.panel, in: .capsule)
                         }
                         .buttonStyle(.plain)
                         .padding(5)
@@ -81,6 +83,23 @@ struct LyricReader: View {
                 }
             }
         }
+    }
+
+    @ViewBuilder private var endCredits: some View {
+        let alignment = settings.creditAlignment(for: document)
+        Group {
+            switch settings.pinnedCreditMode {
+            case .off:
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, alignment: alignment)
+            case .contributors:
+                if !document.writers.isEmpty {
+                    LyricWriters(names: document.writers, interfaceFont: settings.interfaceFont, alignment: alignment)
+                }
+            case .full:
+                EmptyView()
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
     }
 
     @ViewBuilder private func readerMask(timed: Bool) -> some View {
@@ -348,7 +367,7 @@ private struct LyricRow: View, Equatable {
                 } else {
                     Text(reading)
                         .font(settings.interfaceFont.styled(.callout, size: 16, weight: .semibold))
-                        .foregroundStyle(accent.opacity(active ? 0.88 : 0.44))
+                        .foregroundStyle(.white.opacity(active ? 0.80 : 0.44))
                 }
             }
             if settings.effects.contains(.translations), !line.translation.isEmpty {
@@ -379,35 +398,5 @@ private struct LyricRow: View, Equatable {
         if settings.effects.contains(.romanization) { parts.append(reading) }
         if settings.effects.contains(.translations) { parts.append(line.translation) }
         return parts.filter { !$0.isEmpty }.joined(separator: ". ")
-    }
-}
-
-struct LyricCredits: View {
-    let document: LyricDocument
-    var showsDetails = true
-    var showsWriters = true
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 5) {
-            Text("\(document.source.title) · \(document.timingTitle)")
-                .font(.caption.weight(.semibold))
-            if let credit = document.credit, !credit.isEmpty {
-                Text(credit).font(.caption)
-            }
-            ForEach(document.creditLinks ?? []) { link in
-                Link(destination: link.url) {
-                    Label(link.role.map { "\($0) · \(link.name)" } ?? link.name, systemImage: "arrow.up.right")
-                        .font(.caption)
-                }
-            }
-            if showsDetails {
-                if !document.contributors.isEmpty { Text(document.contributors.joined(separator: " · ")).font(.caption) }
-                if showsWriters, !document.writers.isEmpty {
-                    Text("Written by \(document.writers.joined(separator: ", "))").font(.caption)
-                }
-            }
-        }
-        .foregroundStyle(LyssnaColor.paper.opacity(0.78))
-        .tint(LyssnaColor.mint)
     }
 }

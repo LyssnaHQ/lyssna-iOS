@@ -4,8 +4,21 @@ struct LyricCreditLink: Codable, Equatable, Identifiable, Sendable {
     var name: String
     var url: URL
     var role: String? = nil
+    var avatarURL: URL?
 
     var id: String { "\(role ?? ""):\(url.absoluteString)" }
+}
+
+enum CreditPortrait {
+    static func url(_ value: String?) -> URL? {
+        guard let value, let url = URL(string: value.stripped), url.scheme?.lowercased() == "https",
+              let host = url.host?.lowercased(), url.user == nil, url.password == nil, url.port == nil else { return nil }
+        if host == "lyssna.org" || host.hasSuffix(".lyssna.org") ||
+            host == "cdn.discordapp.com" || host == "media.discordapp.net" || host == "avatars.githubusercontent.com" {
+            return url
+        }
+        return nil
+    }
 }
 
 struct AppleOriginal: Codable, Equatable, Sendable {

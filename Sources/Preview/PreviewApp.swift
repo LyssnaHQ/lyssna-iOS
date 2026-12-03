@@ -28,7 +28,7 @@ import SwiftUI
     let session = LyssnaSession(preview: true)
 
     private let songs = [
-        Song(uri: "preview:afterlight", title: "Afterlight", artist: "June Current", album: "Low Orbit", duration: 61),
+        Song(uri: "preview:afterlight", title: "Afterlight", artist: "June Current", album: "Low Orbit", duration: 61, releaseYear: 2026),
         Song(uri: "preview:shore", title: "A Second Shore", artist: "June Current", album: "Low Orbit", duration: 49),
         Song(uri: "preview:interlude", title: "Transit · Interlude", artist: "June Current", album: "Low Orbit", duration: 24)
     ]

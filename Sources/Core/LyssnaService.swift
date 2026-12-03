@@ -92,6 +92,7 @@ actor LyssnaService {
     private var appleRetryAfter = Date.distantPast
     private var projectUnavailable = false
     private var submitting = false
+    private var appleSyncCredits = [UUID: Bool]()
 
     init() {
         let stored = UserDefaults.standard.data(forKey: Self.configurationKey)
@@ -276,6 +277,45 @@ actor LyssnaService {
         if reply.status == 404 { return nil }
         try requireSuccess(reply, fallback: "Couldn’t load lyrics from Lyssna.")
         return reply
+    }
+
+    func creditsAppleSync(_ attribution: LyssnaAttribution) async -> Bool {
+        guard let song = attribution.songID, let revision = attribution.revisionID,
+              attribution.hasUncreditedTiming else { return false }
+        if let known = appleSyncCredits[revision] { return known }
+        let path = "/v1/songs/\(song.uuidString.lowercased())/revisions"
+        guard let reply = try? await lookup(path),
+              let revisions = try? reply.decode([CreditRevision].self) else { return false }
+        var byID = [UUID: CreditRevision]()
+        for entry in revisions.prefix(250) { byID[entry.id] = entry }
+        guard byID[revision] != nil else { return false }
+
+        var credited = false
+        var next: UUID? = revision
+        while let id = next, let entry = byID.removeValue(forKey: id) {
+            if entry.source == "apple_music" {
+                credited = entry.timing == "word"
+                break
+            }
+            next = entry.parent
+        }
+        if appleSyncCredits.count >= 96, let first = appleSyncCredits.keys.first {
+            appleSyncCredits.removeValue(forKey: first)
+        }
+        appleSyncCredits[revision] = credited
+        return credited
+    }
+
+    private struct CreditRevision: Decodable {
+        var id: UUID
+        var parent: UUID?
+        var source: String
+        var timing: String?
+
+        enum CodingKeys: String, CodingKey {
+            case id, source
+            case parent = "parent_id", timing = "timing_kind"
+        }
     }
 
     private func accountRequest(_ path: String, method: String = "GET", body: Data? = nil) async throws -> LyricsHTTP.Reply {

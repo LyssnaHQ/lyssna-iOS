@@ -2,8 +2,10 @@ import AVKit
 import SwiftUI
 
 enum LyssnaColor {
-    static let ink = Color(red: 0.033, green: 0.055, blue: 0.065)
-    static let paper = Color(red: 0.94, green: 0.96, blue: 0.92)
+    static let ink = Color(white: 0.055)
+    static let panel = Color(white: 0.094)
+    static let paper = Color.white
+    static let accent = rgb(0x1ed760)
     static let mint = Color(red: 0.72, green: 0.99, blue: 0.79)
     static let lilac = Color(red: 0.86, green: 0.80, blue: 1)
     static let citron = Color(red: 0.99, green: 0.90, blue: 0.58)
@@ -59,8 +61,8 @@ struct GlassSurface: ViewModifier {
                     .overlay { shape.strokeBorder(.white.opacity(0.14)) }
             }
         } else {
-            content.background(LyssnaColor.ink.opacity(0.97), in: shape)
-                .overlay { shape.strokeBorder(.white.opacity(0.18)) }
+            content.background(LyssnaColor.panel, in: shape)
+                .overlay { shape.strokeBorder(.white.opacity(0.13)) }
         }
     }
 }
@@ -71,24 +73,38 @@ extension View {
     }
 }
 
-struct GlassIcon: View {
+struct LyricControl: View {
     let icon: String
     let label: String
-    var glass: Bool
     var selected = false
     var action: () -> Void
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: icon)
-                .font(.system(size: 16, weight: .semibold))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(selected ? LyssnaColor.mint : LyssnaColor.paper)
-                .glassSurface(glass, active: true, radius: 22)
+            LyricControlGlyph(icon: icon, selected: selected)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(label)
         .accessibilityAddTraits(selected ? [.isSelected] : [])
+    }
+}
+
+struct LyricControlGlyph: View {
+    let icon: String
+    var selected = false
+    var size = 17.0
+
+    var body: some View {
+        Image(systemName: icon)
+            .font(.system(size: size, weight: .medium))
+            .foregroundStyle(selected ? LyssnaColor.accent : .white.opacity(0.76))
+            .frame(width: 44, height: 44)
+            .overlay(alignment: .bottom) {
+                if selected {
+                    Circle().fill(LyssnaColor.accent).frame(width: 3, height: 3).padding(.bottom, 2)
+                }
+            }
+            .contentShape(Rectangle())
     }
 }
 

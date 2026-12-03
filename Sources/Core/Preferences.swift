@@ -32,7 +32,7 @@ struct LyssnaSettings: Codable, Equatable {
     var interfaceFont: StageFont = .metropolis
     private var fontDefaultsRevision = 1
     var fontSize = 1.0
-    var glass = true
+    var glass = false
     var follow = true
     var followLead = 0.2
     var smoothScroll = true
@@ -42,6 +42,7 @@ struct LyssnaSettings: Codable, Equatable {
     var wordCase: LyricWordCase = .original
     var artworkOnRight = false
     var showArtwork = true
+    var showCanvas = true
     var showUpcoming = true
     var compactLyrics = false
     var simpleLyrics = false
@@ -106,6 +107,7 @@ struct LyssnaSettings: Codable, Equatable {
         wordCase = value(.wordCase, wordCase)
         artworkOnRight = value(.artworkOnRight, artworkOnRight)
         showArtwork = value(.showArtwork, showArtwork)
+        showCanvas = value(.showCanvas, showCanvas)
         showUpcoming = value(.showUpcoming, showUpcoming)
         compactLyrics = value(.compactLyrics, compactLyrics)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
@@ -265,7 +267,7 @@ enum DesktopPreferences {
             "lyrics_keep_overlaps": settings.keepOverlaps,
             "lyrics_visualiser_opacity": settings.pulseOpacity * 100,
             "lyrics_hide_artwork": !settings.showArtwork,
-            "canvas_lyrics": settings.background == .canvas,
+            "canvas_lyrics": settings.showCanvas || settings.background == .canvas,
             "animated_covers": settings.background == .motionCover,
             "ttml_reviewer": settings.reviewer.rawValue,
             "experimental_word_sync": settings.estimateWords,
@@ -340,6 +342,7 @@ enum DesktopPreferences {
         if let color = values["lyrics_highlighter_color"] as? String, color.count == 7, color.hasPrefix("#"),
            let rgb = Int(color.dropFirst(), radix: 16) { settings.highlighterRGB = rgb }
         if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
+        if let canvas = values["canvas_lyrics"] as? Bool { settings.showCanvas = canvas }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
         if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }

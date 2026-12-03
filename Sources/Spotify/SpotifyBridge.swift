@@ -89,6 +89,18 @@ final class LyssnaSpotifyBridge: NSObject {
         song.duration = track["duration"] as? Double ?? 0
         song.isrc = track["isrc"] as? String
         song.upc = track["upc"] as? String
+        song.albumURI = track["albumURI"] as? String
+        if let date = track["releaseYear"] as? String,
+           let year = Int(date.stripped.prefix(4)), (1800...2200).contains(year) {
+            song.releaseYear = year
+        }
+        if let artists = track["artists"] as? [[String: String]] {
+            var seen = Set<String>()
+            song.artistCredits = artists.compactMap { entry in
+                guard let name = entry["name"], seen.insert(name).inserted else { return nil }
+                return SongArtist(name: name, uri: entry["uri"])
+            }
+        }
         if let artwork = track["artwork"] as? String {
             if artwork.hasPrefix("spotify:image:") {
                 let id = artwork.dropFirst("spotify:image:".count)
