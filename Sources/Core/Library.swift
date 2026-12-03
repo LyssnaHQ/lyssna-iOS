@@ -134,7 +134,18 @@ final class LyricLibrary: ObservableObject {
     }
 
     func document(for song: Song) -> LyricDocument? {
-        temporaryDocument(for: song) ?? session[song.uri] ?? persistent[song.uri]?.document
+        if let override = temporaryDocument(for: song) ?? session[song.uri] { return override }
+        guard let entry = persistent[song.uri] else { return nil }
+        let document = entry.document
+        // Older imports kept the source file but omitted the backing-vocal relationship.
+        guard document.lines.contains(where: { $0.backing && $0.backingFor == nil }),
+              ["ttml", "xml"].contains(URL(fileURLWithPath: entry.filename).pathExtension.lowercased()),
+              let original = entry.original,
+              let restored = try? LyricFiles.parse(original, duration: song.duration),
+              restored.lines.contains(where: { $0.backingFor != nil }) else { return document }
+        var grouped = document
+        grouped.lines = restored.lines
+        return grouped
     }
 
     func temporaryDocument(for song: Song) -> LyricDocument? {
@@ -290,12 +301,14 @@ final class LyricLibrary: ObservableObject {
         guard source == "plugin" ? plugin != nil : standalone != nil else { throw LibraryError.invalidTransfer }
 
         let nativeSettings = export["ios"] as? [String: Any]
-        let newSettings: LyssnaSettings
+        var newSettings: LyssnaSettings
         if let native = nativeSettings {
             newSettings = try JSONDecoder().decode(LyssnaSettings.self, from: JSONSerialization.data(withJSONObject: native))
         } else {
             newSettings = DesktopPreferences.update(preferences.values, standalone: standalone ?? [:], plugin: plugin)
         }
+        if !preferences.fonts.contains(newSettings.font) { newSettings.font = .inter }
+        if !preferences.fonts.contains(newSettings.interfaceFont) { newSettings.interfaceFont = .metropolis }
 
         var entries = [SavedLyrics]()
         var seen = Set<String>()

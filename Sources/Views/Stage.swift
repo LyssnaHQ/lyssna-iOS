@@ -170,7 +170,7 @@ private struct StageView: View {
                     .background {
                         if splitVideo {
                             LinearGradient(colors: [.black.opacity(0.51), .clear], startPoint: .top, endPoint: .bottom)
-                                .ignoresSafeArea(edges: .top)
+                                .ignoresSafeArea(edges: [.top, .horizontal])
                                 .allowsHitTesting(false)
                         }
                     }

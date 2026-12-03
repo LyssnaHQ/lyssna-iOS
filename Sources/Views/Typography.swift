@@ -1,5 +1,6 @@
 import CoreText
 import SwiftUI
+import UIKit
 
 enum StageFontWeight: Int {
     case regular = 400, medium = 500, semibold = 600, bold = 700
@@ -27,6 +28,7 @@ extension StageFont {
     func sized(_ size: CGFloat, weight: StageFontWeight = .regular) -> Font {
         switch self {
         case .inter: return StageTypography.inter(size, weight: weight)
+        case .imported(let name): return .custom(name, fixedSize: size)
         case .metropolis:
             if let name = StageTypography.metropolis[weight] { return .custom(name, fixedSize: size) }
             fallthrough
@@ -37,6 +39,7 @@ extension StageFont {
 
     func styled(_ style: Font.TextStyle, size: CGFloat, weight: StageFontWeight = .regular) -> Font {
         switch self {
+        case .imported(let name): return .custom(name, size: size, relativeTo: style)
         case .metropolis:
             if let name = StageTypography.metropolis[weight] { return .custom(name, size: size, relativeTo: style) }
         case .inter:
@@ -51,11 +54,34 @@ extension StageFont {
 
     private var systemDesign: Font.Design {
         switch self {
-        case .system, .inter, .metropolis: return .default
+        case .system, .inter, .metropolis, .imported: return .default
         case .rounded: return .rounded
         case .serif: return .serif
         case .mono: return .monospaced
         }
+    }
+
+    func wordSize(_ word: String, size: CGFloat) -> CGSize {
+        let system = UIFont.systemFont(ofSize: size, weight: .bold)
+        let font: UIFont
+        switch self {
+        case .inter:
+            font = StageTypography.interName.flatMap { UIFont(name: "\($0)-Bold", size: size) } ?? system
+        case .metropolis:
+            font = StageTypography.metropolis[.bold].flatMap { UIFont(name: $0, size: size) } ?? system
+        case .imported(let name):
+            font = UIFont(name: name, size: size) ?? system
+        default:
+            let design: UIFontDescriptor.SystemDesign
+            switch self {
+            case .rounded: design = .rounded
+            case .serif: design = .serif
+            case .mono: design = .monospaced
+            default: design = .default
+            }
+            font = system.fontDescriptor.withDesign(design).map { UIFont(descriptor: $0, size: size) } ?? system
+        }
+        return (word as NSString).size(withAttributes: [.font: font])
     }
 }
 
@@ -72,6 +98,11 @@ enum StageTypography {
         fonts.countLimit = 32
         return fonts
     }()
+
+    static func registerBuiltIns() {
+        _ = interDescriptor
+        _ = metropolis
+    }
 
     static func inter(_ size: CGFloat, weight: StageFontWeight) -> Font {
         guard let interDescriptor else { return .system(size: size, weight: weight.system) }

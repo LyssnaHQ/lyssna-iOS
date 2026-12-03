@@ -48,6 +48,7 @@ struct LyssnaSettings: Codable, Equatable {
     var showUpcoming = true
     var snowfall = true
     var compactLyrics = false
+    var showSectionHeaders = false
     var simpleLyrics = false
     var minimalLyrics = false
     var keepOverlaps = true
@@ -119,6 +120,7 @@ struct LyssnaSettings: Codable, Equatable {
         showUpcoming = value(.showUpcoming, showUpcoming)
         snowfall = value(.snowfall, snowfall)
         compactLyrics = value(.compactLyrics, compactLyrics)
+        showSectionHeaders = value(.showSectionHeaders, showSectionHeaders)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
         minimalLyrics = value(.minimalLyrics, minimalLyrics)
         keepOverlaps = value(.keepOverlaps, keepOverlaps)
@@ -178,6 +180,7 @@ final class LyssnaPreferences: ObservableObject {
     static let shared = LyssnaPreferences()
     private static let key = "Lyssna.preferences.v1"
     private let defaults: UserDefaults
+    let fonts = FontLibrary.shared
 
     @Published var values: LyssnaSettings {
         didSet { persist(values) }
@@ -186,7 +189,10 @@ final class LyssnaPreferences: ObservableObject {
     init(defaults: UserDefaults = .standard) {
         self.defaults = defaults
         if let data = defaults.data(forKey: Self.key), let settings = try? JSONDecoder().decode(LyssnaSettings.self, from: data) {
-            values = settings
+            var restored = settings
+            if !fonts.contains(restored.font) { restored.font = .inter }
+            if !fonts.contains(restored.interfaceFont) { restored.interfaceFont = .metropolis }
+            values = restored
         } else {
             values = LyssnaSettings()
         }

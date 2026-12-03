@@ -237,9 +237,10 @@ enum LyricFiles {
                 return "<span begin=\"\(timestamp(word.start))\" end=\"\(timestamp(max(word.start, word.end)))\"\(agent)>\(xml(word.text))</span>"
             }.joined()
         }
-        func notes(_ line: LyricLine) -> String {
+        func notes(_ line: LyricLine, timedReading: String? = nil) -> String {
             let translation = line.translation.isEmpty ? "" : "<span ttm:role=\"x-translation\">\(xml(line.translation))</span>"
-            let romanization = line.romanization.isEmpty ? "" : "<span ttm:role=\"x-roman\">\(xml(line.romanization))</span>"
+            let reading = timedReading ?? xml(line.romanization)
+            let romanization = reading.isEmpty ? "" : "<span ttm:role=\"x-roman\">\(reading)</span>"
             return translation + romanization
         }
         func times(_ line: LyricLine) -> String {
@@ -272,9 +273,10 @@ enum LyricFiles {
             while !line.backing, index < document.lines.count {
                 let backing = document.lines[index]
                 guard backing.backing, backing.section == nil,
-                      backing.romanizedWords?.isEmpty != false, backing.start < line.end else { break }
+                      backing.backingFor == line.id || (backing.backingFor == nil && backing.start < line.end) else { break }
+                let reading = backing.romanizedWords.flatMap { $0.isEmpty ? nil : spans($0) }
                 paragraph += "<span ttm:role=\"x-bg\"\(times(backing)) ttm:agent=\"\(voice(backing.singer))\">"
-                    + bodyText(backing) + notes(backing) + "</span>"
+                    + bodyText(backing) + notes(backing, timedReading: reading) + "</span>"
                 index += 1
             }
             entries.append(paragraph + "</p>")
@@ -458,17 +460,20 @@ private struct TTML {
                     let backing = node.isBacking
                     let vocal = readVocal(node, timing: timing, singer: singer, voices: voices)
                     let notes = annotationMap[key]
+                    var owner: UUID?
                     if var line = self.line(vocal, timing: timing, singer: singer, backing: backing) {
                         if let lead = notes?.lead { line = lead.applied(to: line) }
                         line.section = pendingSection
                         pendingSection = nil
                         markedTiming = markedTiming || timing.explicit || timing.start > 0
+                        if !backing { owner = line.id }
                         result.lines.append(line)
                     }
                     for (index, (background, position, voice)) in vocal.backgrounds.enumerated() {
                         let backingVocal = readVocal(background, timing: position, singer: voice, voices: voices)
                         if var line = self.line(backingVocal, timing: position, singer: voice, backing: true) {
                             if let annotation = notes?.backing[index] { line = annotation.applied(to: line) }
+                            line.backingFor = owner
                             line.section = pendingSection
                             pendingSection = nil
                             markedTiming = markedTiming || position.explicit || position.start > 0

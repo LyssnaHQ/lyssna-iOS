@@ -309,11 +309,11 @@ actor RemoteLyrics {
         document.timing = payload.type == "Syllable" ? .word : payload.type == "Line" ? .line : .text
         for entry in payload.content ?? payload.lines ?? [] where entry.type != "Interlude" {
             let singer: Singer = entry.oppositeAligned == true ? .duet : .lead
-            if let line = (entry.lead ?? entry.vocal).line(singer: singer, backing: false, defaults: entry.vocal) {
-                document.lines.append(line)
-            }
+            let lead = (entry.lead ?? entry.vocal).line(singer: singer, backing: false, defaults: entry.vocal)
+            if let lead { document.lines.append(lead) }
             for vocal in entry.background ?? [] {
-                if let line = vocal.line(singer: singer, backing: true, defaults: entry.vocal) {
+                if var line = vocal.line(singer: singer, backing: true, defaults: entry.vocal) {
+                    line.backingFor = lead?.id
                     document.lines.append(line)
                 }
             }

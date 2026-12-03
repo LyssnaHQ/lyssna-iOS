@@ -127,6 +127,7 @@ struct LyricLine: Codable, Equatable, Identifiable, Sendable {
     var romanizedWords: [LyricWord]?
     var singer: Singer = .lead
     var backing = false
+    var backingFor: UUID?
     var section: String?
 
     func contains(_ time: TimeInterval) -> Bool { start <= time && time < end }
@@ -169,12 +170,15 @@ struct LyricDocument: Codable, Equatable, Sendable {
             return line
         }
         guard timing != .text else { return copy }
-        copy.lines = copy.lines.enumerated().sorted {
+        let leads = Set(copy.lines.filter { !$0.backing }.map(\.id))
+        let attached = Dictionary(grouping: copy.lines.filter { $0.backingFor.map(leads.contains) == true },
+                                  by: \.backingFor)
+        copy.lines = copy.lines.enumerated().filter { $0.element.backingFor.map(leads.contains) != true }.sorted {
             $0.element.start == $1.element.start ? $0.offset < $1.offset : $0.element.start < $1.element.start
-        }.map(\.element)
+        }.flatMap { [ $0.element ] + (attached[$0.element.id] ?? []) }
         for index in copy.lines.indices where copy.lines[index].end <= copy.lines[index].start {
             let start = copy.lines[index].start
-            let next = copy.lines[(index + 1)...].first { $0.start > start }?.start
+            let next = copy.lines.lazy.map(\.start).filter { $0 > start }.min()
             let fallback = duration > start ? min(duration, start + 8) : start + 4
             copy.lines[index].end = next ?? fallback
         }
@@ -314,15 +318,45 @@ enum StageBackground: String, CaseIterable, Codable, Identifiable {
     var id: Self { self }
 }
 
-enum StageFont: String, CaseIterable, Codable, Identifiable {
-    case inter = "Inter"
-    case metropolis = "Metropolis"
-    case system = "System"
-    case rounded = "Rounded"
-    case serif = "Serif"
-    case mono = "Monospaced"
+enum StageFont: Hashable, Codable, Identifiable {
+    case inter, metropolis, system, rounded, serif, mono
+    case imported(String)
 
+    static let builtIn: [Self] = [.inter, .metropolis, .system, .rounded, .serif, .mono]
+    private static let importedPrefix = "imported:"
     var id: Self { self }
+
+    var title: String {
+        switch self {
+        case .inter: return "Inter"
+        case .metropolis: return "Metropolis"
+        case .system: return "System"
+        case .rounded: return "Rounded"
+        case .serif: return "Serif"
+        case .mono: return "Monospaced"
+        case .imported(let name): return name
+        }
+    }
+
+    init(from decoder: any Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let name = try container.decode(String.self)
+        if let builtIn = Self.builtIn.first(where: { $0.title == name }) {
+            self = builtIn
+        } else if name.hasPrefix(Self.importedPrefix) {
+            self = .imported(String(name.dropFirst(Self.importedPrefix.count)))
+        } else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Unknown Lyssna font.")
+        }
+    }
+
+    func encode(to encoder: any Encoder) throws {
+        var container = encoder.singleValueContainer()
+        let value: String
+        if case .imported(let name) = self { value = Self.importedPrefix + name }
+        else { value = title }
+        try container.encode(value)
+    }
 }
 
 enum LyricAlignment: String, CaseIterable, Codable, Identifiable {

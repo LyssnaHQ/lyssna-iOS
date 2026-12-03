@@ -14,11 +14,27 @@ struct SpaceGravityLyrics: View {
     @GestureState private var touchBegan = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 60, paused: scenePhase != .active)) { _ in
-            let time = position()
-            Canvas { context, size in
-                simulation.draw(document, at: time, frame: ProcessInfo.processInfo.systemUptime,
-                                size: size, settings: settings, motion: motion.sample, context: context)
+        GeometryReader { geometry in
+            TimelineView(.animation(minimumInterval: 1 / 60, paused: scenePhase != .active)) { _ in
+                let snapshot = simulation.step(document, at: position(), frame: ProcessInfo.processInfo.systemUptime,
+                                               size: geometry.size, settings: settings, motion: motion.sample)
+                ZStack(alignment: .topLeading) {
+                    if settings.gravityLinks {
+                        snapshot.links.stroke(.white.opacity(0.14), style: StrokeStyle(lineWidth: 1, lineCap: .round))
+                    }
+                    ForEach(snapshot.words) { word in
+                        Text(verbatim: word.text)
+                            .font(settings.font.sized(word.fontSize, weight: .bold))
+                            .foregroundStyle(.white)
+                            .opacity(word.opacity)
+                            .shadow(color: .white.opacity(word.glow), radius: 8)
+                            .fixedSize()
+                            .rotationEffect(.radians(word.angle))
+                            .position(word.position)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             }
         }
         .background { GravityWindow(motion: motion).allowsHitTesting(false) }
@@ -91,7 +107,22 @@ private struct GravityWindow: UIViewRepresentable {
     func updateUIView(_ view: UIView, context: Context) {}
 }
 
-private final class GravitySimulation {
+@MainActor private final class GravitySimulation {
+    struct Frame {
+        var links = Path()
+        var words = [VisibleWord]()
+    }
+
+    struct VisibleWord: Identifiable {
+        let id: Int
+        let text: String
+        let fontSize: Double
+        let position: CGPoint
+        let angle: Double
+        let opacity: Double
+        let glow: Double
+    }
+
     private struct Word {
         let id: Int
         let line: Int
@@ -122,6 +153,8 @@ private final class GravitySimulation {
 
     private var lines = [LyricLine]()
     private var words = [[Word]]()
+    private var vocalEnds = [TimeInterval]()
+    private var leadIndices = [Int]()
     private var particles = [Int: Particle]()
     private var drawOrder = [Int]()
     private var lastFrame: TimeInterval?
@@ -136,9 +169,9 @@ private final class GravitySimulation {
         let letterCase: LyricWordCase
     }
 
-    func draw(_ document: LyricDocument, at time: TimeInterval, frame: TimeInterval, size: CGSize,
-              settings: LyssnaSettings, motion: GravityMotion.Sample, context: GraphicsContext) {
-        guard size.width >= 24, size.height >= 28 else { return }
+    func step(_ document: LyricDocument, at time: TimeInterval, frame: TimeInterval, size: CGSize,
+              settings: LyssnaSettings, motion: GravityMotion.Sample) -> Frame {
+        guard size.width >= 24, size.height >= 28 else { return Frame() }
         let dt = min(1 / 24, max(0, frame - (lastFrame ?? frame)))
         let jumped = lastPosition.map { time < $0 - 0.1 || abs(time - $0) > 0.65 } ?? false
         if document.lines != lines { configure(document.lines) }
@@ -149,10 +182,10 @@ private final class GravitySimulation {
         lastFrame = frame
         lastPosition = time
 
-        let lead = lines.indices.last { !lines[$0].backing && lines[$0].start <= time && time < lines[$0].vocalEnd }
-            ?? lines.indices.first { !lines[$0].backing && lines[$0].start > time }
-            ?? lines.indices.last { !lines[$0].backing }
-        guard let lead else { return }
+        let lead = leadIndices.last { lines[$0].start <= time && time < vocalEnds[$0] }
+            ?? leadIndices.first { lines[$0].start > time }
+            ?? leadIndices.last
+        guard let lead else { return Frame() }
         let fontSize = min(35, max(15, size.width * 0.072)) * min(1.7, max(0.7, settings.fontSize))
         let limit = max(12, min(52, Int((size.width * size.height / 8_000 + 12) * settings.gravityDensity / 100)))
         let nearby = visibleWords(lead: lead, time: time, limit: limit)
@@ -172,17 +205,15 @@ private final class GravitySimulation {
 
         for word in nearby where particles[word.id] == nil {
             let size = word.backing ? fontSize * 0.62 : fontSize
-            let text = context.resolve(Text(settings.wordCase.apply(word.text)).font(settings.font.sized(size, weight: .bold)))
-            let metrics = text.measure(in: CGSize(width: 4_000, height: 200))
+            let metrics = settings.font.wordSize(settings.wordCase.apply(word.text), size: size)
             particles[word.id] = makeParticle(word, frame: frame, width: metrics.width, height: metrics.height)
         }
         drawOrder = particles.keys.sorted()
         advance(dt: dt, time: frame, motion: motion)
-        if settings.gravityLinks { drawLinks(context, at: time, lead: lead) }
-        for id in drawOrder {
-            guard let particle = particles[id] else { continue }
-            drawWord(particle, at: time, lead: lead, frame: frame, fontSize: fontSize, settings: settings, context: context)
+        let rendered = drawOrder.compactMap { particles[$0] }.map {
+            visibleWord($0, at: time, lead: lead, frame: frame, fontSize: fontSize, wordCase: settings.wordCase)
         }
+        return Frame(links: settings.gravityLinks ? links(at: time, lead: lead) : Path(), words: rendered)
     }
 
     func moveTouch(to point: CGPoint) { touch = point }
@@ -210,6 +241,9 @@ private final class GravitySimulation {
     private func configure(_ newLines: [LyricLine]) {
         particles.removeAll()
         lines = newLines
+        vocalEnds = lines.map(\.vocalEnd)
+        leadIndices = lines.indices.filter { !lines[$0].backing }
+        if leadIndices.isEmpty { leadIndices = Array(lines.indices) }
         var next = 0
         words = lines.enumerated().map { index, line in
             var tokens = [(String, TimeInterval, TimeInterval)]()
@@ -238,10 +272,10 @@ private final class GravitySimulation {
 
     private func visibleWords(lead: Int, time: Double, limit: Int) -> [Word] {
         let neighbors = lines.indices.filter { index in
-            index != lead && ((lines[index].start <= time && time < lines[index].vocalEnd)
+            index != lead && ((lines[index].start <= time && time < vocalEnds[index])
                 || abs(index - lead) <= 2)
         }
-        let active = neighbors.filter { lines[$0].start <= time && time < lines[$0].vocalEnd }
+        let active = neighbors.filter { lines[$0].start <= time && time < vocalEnds[$0] }
         let idle = neighbors.filter { !active.contains($0) }.sorted { abs($0 - lead) < abs($1 - lead) }
         return Array(([lead] + active + idle).lazy.flatMap { self.words[$0] }.prefix(limit))
     }
@@ -309,39 +343,31 @@ private final class GravitySimulation {
         }
     }
 
-    private func drawLinks(_ context: GraphicsContext, at time: TimeInterval, lead: Int) {
-        let sung = drawOrder.compactMap { particles[$0] }.filter { $0.word.line == lead && $0.word.from <= time }
-        for (a, b) in zip(sung, sung.dropFirst()) {
-            let distance = length(a.point - b.point)
-            guard distance < min(viewport.width, viewport.height) * 0.8 else { continue }
-            let line = Path { path in
+    private func links(at time: TimeInterval, lead: Int) -> Path {
+        let sung = drawOrder.compactMap { particles[$0] }.filter {
+            $0.retiring == nil && $0.word.line == lead && $0.word.from <= time
+        }
+        return Path { path in
+            for (a, b) in zip(sung, sung.dropFirst()) {
+                guard length(a.point - b.point) < min(viewport.width, viewport.height) * 0.8 else { continue }
                 path.move(to: .init(x: a.point.x, y: a.point.y))
                 path.addLine(to: .init(x: b.point.x, y: b.point.y))
             }
-            context.stroke(line, with: .color(.white.opacity(0.14)), style: StrokeStyle(lineWidth: 1, lineCap: .round))
         }
     }
 
-    private func drawWord(_ particle: Particle, at time: TimeInterval, lead: Int, frame: TimeInterval,
-                          fontSize: Double, settings: LyssnaSettings, context: GraphicsContext) {
+    private func visibleWord(_ particle: Particle, at time: TimeInterval, lead: Int, frame: TimeInterval,
+                             fontSize: Double, wordCase: LyricWordCase) -> VisibleWord {
         let word = particle.word
         let active = word.from <= time && time < word.to
         let progress = word.to > word.from ? min(1, max(0, (time + 0.07 - word.from) / (word.to - word.from))) : 0
-        let fade = min(1, (frame - particle.born) * 5) * (particle.retiring.map { max(0, 1 - (frame - $0) / 0.7) } ?? 1)
-        let font = settings.font.sized(fontSize * (word.backing ? 0.62 : 1) * particle.fit, weight: .bold)
-        var text = context.resolve(Text(verbatim: settings.wordCase.apply(word.text)).font(font))
-        var layer = context
-        layer.translateBy(x: particle.point.x, y: particle.point.y)
-        layer.rotate(by: .radians(particle.angle))
-        layer.opacity = fade * (word.line == lead || active ? 1 : 0.43)
-        if active {
-            layer.addFilter(.shadow(color: .white.opacity(0.22), radius: 8))
-        }
-        let halfWidth = CGFloat(particle.extent.x)
-        let from = -halfWidth + progress * halfWidth * 2 - halfWidth * 0.3
-        text.shading = .linearGradient(Gradient(colors: [.white, .white.opacity(0.48)]),
-                                        startPoint: .init(x: from, y: 0), endPoint: .init(x: from + halfWidth * 0.3, y: 0))
-        layer.draw(text, at: .zero)
+        let fadeIn = min(1, 0.42 + (frame - particle.born) * 4)
+        let fadeOut = particle.retiring.map { max(0, 1 - (frame - $0) / 0.7) } ?? 1
+        let emphasis = active ? 0.86 + progress * 0.14 : word.line == lead ? 0.76 : 0.43
+        return VisibleWord(id: word.id, text: wordCase.apply(word.text),
+                           fontSize: fontSize * (word.backing ? 0.62 : 1) * particle.fit,
+                           position: CGPoint(x: particle.point.x, y: particle.point.y), angle: particle.angle,
+                           opacity: fadeIn * fadeOut * emphasis, glow: active ? 0.27 : 0)
     }
 
     private func fract(_ number: Double) -> Double { number - floor(number) }

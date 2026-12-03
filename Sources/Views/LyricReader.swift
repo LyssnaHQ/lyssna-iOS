@@ -36,10 +36,12 @@ struct LyricReader: View {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(reading.items) { item in
                             if let gap = item.gap {
-                                countdown(gap).padding(.bottom, gap.appears(at: time) && !reviewing ? spacing : 0)
+                                VStack(spacing: 0) {
+                                    countdown(gap).padding(.bottom, gap.appears(at: time) && !reviewing ? spacing : 0)
+                                }
                             } else {
                                 lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
-                                    .padding(.bottom, item.index == reading.lines.count - 1 ? 12 : spacing)
+                                    .padding(.bottom, reading.spacing(after: item.index, normal: spacing))
                             }
                         }
                         if showsEndCredits { endCredits }
@@ -149,12 +151,13 @@ struct LyricReader: View {
         } else {
             Optional<LyricAnimationTime>.none
         }
-        let row = LyricRow(line: line, end: end, time: animation, active: active, past: past, timed: timed,
+        let row = LyricRow(line: line, alignmentSinger: reading.alignmentSinger(for: line), end: end,
+                           time: animation, active: active, past: past, timed: timed,
                            duet: reading.duet, settings: settings, reviewing: reviewing, estimated: document.estimated)
             .equatable()
         let distance = lead.map { abs(index - $0) } ?? 0
         let blur = !active && !reviewing && !settings.compactLyrics && settings.follow && following
-            ? min(5.465, Double(distance)) * 0.625 * settings.activeMotion.blurStrength
+            ? min(4.465, Double(max(0, distance - 1))) * 0.625 * settings.activeMotion.blurStrength
             : 0
         Group {
             if let seek, timed {
@@ -253,8 +256,21 @@ private final class ReaderTiming {
         var items: [Item]
         var gaps: [ReaderGap]
         var targetIndices: [ReaderTarget: Int]
+        var leadSingers: [UUID: Singer]
         var duet: Bool
         var timed: Bool
+
+        func alignmentSinger(for line: LyricLine) -> Singer {
+            line.backingFor.flatMap { leadSingers[$0] } ?? line.singer
+        }
+
+        func spacing(after index: Int, normal: CGFloat) -> CGFloat {
+            guard lines.indices.contains(index + 1) else { return 12 }
+            let next = lines[index + 1]
+            if next.backingFor == lines[index].id ||
+                (next.backingFor != nil && next.backingFor == lines[index].backingFor) { return 6 }
+            return normal
+        }
 
         func activeLead(at time: TimeInterval) -> Int? {
             lines.indices.last { !lines[$0].backing && lines[$0].start <= time && time < ends[$0] }
@@ -278,7 +294,7 @@ private final class ReaderTiming {
         var targets = [ReaderTarget: Int]()
         var priorEnd = 0.0
         for (index, line) in lines.enumerated() {
-            if timed && line.start - priorEnd >= 2.5 {
+            if timed && !line.backing && line.start - priorEnd >= 2.5 {
                 let gap = ReaderGap(start: priorEnd, end: line.start, nextID: line.id, singer: line.singer)
                 let id = ReaderTarget.interlude(gap.nextID)
                 gaps.append(gap)
@@ -290,7 +306,8 @@ private final class ReaderTiming {
             targets[id] = index
             priorEnd = max(priorEnd, ends[index])
         }
-        let prepared = Prepared(lines: lines, ends: ends, items: items, gaps: gaps, targetIndices: targets,
+        let leadSingers = Dictionary(lines.filter { !$0.backing }.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
+        let prepared = Prepared(lines: lines, ends: ends, items: items, gaps: gaps, targetIndices: targets, leadSingers: leadSingers,
                                 duet: lines.contains { $0.singer == .duet && !$0.backing }, timed: timed)
         current = prepared
         return prepared
@@ -341,6 +358,7 @@ private struct ManualLyricScroll: ViewModifier {
 }
 private struct LyricRow: View, Equatable {
     let line: LyricLine
+    let alignmentSinger: Singer
     let end: TimeInterval
     let time: LyricAnimationTime?
     let active: Bool
@@ -358,7 +376,7 @@ private struct LyricRow: View, Equatable {
         switch settings.lyricAlignment {
         case .leading: return false
         case .trailing: return true
-        case .natural: return (line.singer == .duet) != (settings.flipDuet && duet)
+        case .natural: return (alignmentSinger == .duet) != (settings.flipDuet && duet)
         }
     }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
@@ -383,23 +401,29 @@ private struct LyricRow: View, Equatable {
     private var opacity: Double { active ? 1 : style.simple ? (past ? 0.35 : 0.45) : (past ? 0.497 : 0.51) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.line == rhs.line && lhs.end == rhs.end && lhs.time == rhs.time && lhs.active == rhs.active
+        lhs.line == rhs.line && lhs.alignmentSinger == rhs.alignmentSinger
+            && lhs.end == rhs.end && lhs.time == rhs.time && lhs.active == rhs.active
             && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
             && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.estimated == rhs.estimated
     }
 
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
-            if let section = line.section, !section.isEmpty {
+            if settings.showSectionHeaders, let section = line.section, !section.isEmpty {
                 Text(section)
                     .font(settings.interfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            if !line.words.isEmpty, timed {
+            if !line.words.isEmpty, timed, time != nil || (past && settings.effects.contains(.highlighter) && !reviewing) {
                 TimedLine(words: line.words, time: time, font: font, em: points, accent: accent, alignment: alignment,
                           highlight: !reviewing && settings.effects.contains(.highlighter),
                           style: style, estimated: estimated, sung: past, wordCase: wordCase,
                           markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung)
+            } else if timed && time == nil {
+                Text(verbatim: wordCase.apply(line.text))
+                    .font(font)
+                    .foregroundStyle(.white.opacity(active || past ? sung : unsung))
+                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end
@@ -428,7 +452,6 @@ private struct LyricRow: View, Equatable {
         .multilineTextAlignment(trailing ? .trailing : .leading)
         .padding(trailing ? .leading : .trailing, duet && !settings.wideDuet ? 28 : 0)
         .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
-        .padding(.horizontal, line.backing ? 12 : 0)
         .opacity(opacity)
         .animation(reduceMotion ? nil : .timingCurve(0.61, 1, 0.88, 1, duration: 0.4), value: opacity)
         .contentShape(Rectangle())

@@ -142,12 +142,7 @@ struct SettingsScreen: View {
             }
 
             LyssnaSection("Type") {
-                Picker("Lyrics font", selection: $preferences.values.font) {
-                    ForEach(StageFont.allCases) { Text($0.rawValue).tag($0) }
-                }
-                Picker("Interface font", selection: $preferences.values.interfaceFont) {
-                    ForEach(StageFont.allCases) { Text($0.rawValue).tag($0) }
-                }
+                FontChoices(preferences: preferences, library: preferences.fonts)
                 LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
                             range: 0.7...1.7, step: 0.05, format: percent)
                 Picker("Letter case", selection: $preferences.values.wordCase) {
@@ -160,6 +155,7 @@ struct SettingsScreen: View {
                     ForEach(LyricAlignment.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Flip duet sides", isOn: $preferences.values.flipDuet)
+                Toggle("Show lyric section headers", isOn: $preferences.values.showSectionHeaders)
                 Toggle("Wide duet lines", isOn: $preferences.values.wideDuet)
                 Toggle("Compact spacing", isOn: $preferences.values.compactLyrics)
                 Toggle("Simple word animation", isOn: $preferences.values.simpleLyrics)

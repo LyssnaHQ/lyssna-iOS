@@ -3,7 +3,7 @@
 Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from Now Playing or **Lyssna** from Spotify’s profile and settings pages.
 
 - Follow word- or line-synced lyrics, tap to seek, and show translations, romanization, duet lines, backing vocals, and credits.
-- Inter and Metropolis match the desktop lyrics and interface fonts. Plain lyrics can follow playback using estimated line timing.
+- Inter and Metropolis match the desktop fonts. Add a TTF or OTF from a direct HTTPS link under **Appearance › Type**, then choose it for lyrics or the interface. Imported fonts are stored on the device.
 - The animator uses the desktop Lyssna, Legacy, and Bouncy presets. Tune scale, lift, glow, blur, and springs under **Animator presets**.
 - Use the metronome in the lyrics stage to adjust timing for the current song while it plays.
 - Switch between fullscreen, Cinema, a wide Now Playing sidebar, or floating captions. Tune artwork, typography, offsets, animation, and pinned credits. Pin Highlighter, Space Gravity, or Lyric pulse for quick access.
@@ -33,13 +33,13 @@ Append `--play` to play the fixture. Use `--settings`, `--creator`, `--files`, `
 Use `--timing`, `--loading`, or `--confirmation` to preview those states.
 Use `--gravity` for floating words, `--snow` for seasonal snowfall, or `--time 57` to start near the last lyric.
 
-Build a local package with Python 3.11 or later, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
+Build a local package with Python 3.11 or later, Cyan, and your own decrypted Spotify IPA. Supported versions are **9.2.4 build 920402656** and **9.2.2 build 920202587**.
 
 ```sh
 make ipa SPOTIFY_IPA="/path/to/Spotify.ipa"
 ```
 
-The package is named `Lyssna-<version>-9.2.2.ipa`. Set `LYSSNA_IPA_OUTPUT` to send it to a different folder. The build replaces older Lyssna IPAs there after validating the new archive.
+The package is named `Lyssna-<version>-<spotify-version>.ipa`. Set `LYSSNA_IPA_OUTPUT` to send it to a different folder. The build replaces older Lyssna IPAs there after validating the new archive.
 
 To update a prior Lyssna IPA for the same Spotify build, run `make ipa LYSSNA_BASE_IPA="/path/to/Lyssna.ipa"`.
 

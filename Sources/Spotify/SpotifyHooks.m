@@ -1,4 +1,5 @@
 #import <UIKit/UIKit.h>
+#import <AVFoundation/AVFoundation.h>
 #import <objc/message.h>
 #import <objc/runtime.h>
 #import <os/log.h>
@@ -156,6 +157,7 @@ static NSDictionary *currentTrack;
 static IMP originalStateChanged;
 static IMP originalSubscriptionState;
 static IMP originalPlaybackInit;
+static BOOL usesStateRestrictions;
 
 static id underlyingPlayer(id candidate) {
     Protocol *playerProtocol = NSProtocolFromString(@"SPTPlayer");
@@ -174,7 +176,30 @@ static id authorizedController(void) {
     return readFlag(controller, NSSelectorFromString(@"isInAdBreak"), YES) ? nil : controller;
 }
 
+static id controlledState(id player) {
+    id state = readObject(player, NSSelectorFromString(@"state"));
+    NSString *uri = stringValue(readObject(readObject(state, NSSelectorFromString(@"track")), NSSelectorFromString(@"URI")));
+    return ![uri isEqualToString:currentTrack[@"uri"]] || readFlag(state, NSSelectorFromString(@"isLoading"), YES)
+        ? nil : state;
+}
+
+static BOOL allowsAction(id state, NSString *restriction) {
+    id restrictions = readObject(state, NSSelectorFromString(@"restrictions"));
+    return !readFlag(restrictions, NSSelectorFromString(restriction), YES);
+}
+
 static BOOL seekPlayback(double seconds) {
+    if (usesStateRestrictions) {
+        id player = activePlayer;
+        id state = controlledState(player);
+        SEL selector = NSSelectorFromString(@"seekTo:");
+        IMP implementation = checkedImplementation(player, selector, "v@:d");
+        if (!implementation || !isfinite(seconds) || !allowsAction(state, @"disallowSeeking")) return NO;
+        double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
+        if (duration <= 0) return NO;
+        ((void (*)(id, SEL, double))implementation)(player, selector, fmin(duration, fmax(0, seconds)));
+        return YES;
+    }
     id controller = authorizedController();
     if (!isfinite(seconds) || !readFlag(controller, NSSelectorFromString(@"seekingAllowed"), NO)) return NO;
     id state = readObject(activePlayer, NSSelectorFromString(@"state"));
@@ -191,6 +216,28 @@ static BOOL seekPlayback(double seconds) {
 }
 
 static BOOL sendPlaybackCommand(NSString *name) {
+    if (usesStateRestrictions) {
+        id player = activePlayer;
+        id state = controlledState(player);
+        NSString *method;
+        NSString *restriction;
+        if ([name isEqualToString:@"toggle"]) {
+            BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), YES);
+            method = paused ? @"resume:" : @"pause:";
+            restriction = paused ? @"disallowResuming" : @"disallowPausing";
+        } else if ([name isEqualToString:@"next"]) {
+            method = @"skipToNextTrackWithOptions:";
+            restriction = @"disallowSkippingToNextTrack";
+        } else if ([name isEqualToString:@"previous"]) {
+            method = @"skipToPreviousTrackWithOptions:";
+            restriction = @"disallowSkippingToPreviousTrack";
+        } else return NO;
+        SEL selector = NSSelectorFromString(method);
+        IMP implementation = checkedImplementation(player, selector, "@@:@");
+        if (!implementation || !allowsAction(state, restriction)) return NO;
+        ((id (*)(id, SEL, id))implementation)(player, selector, nil);
+        return YES;
+    }
     id controller = authorizedController();
     if (!controller) return NO;
 
@@ -594,6 +641,142 @@ static BOOL insidePlayer(UIView *view) {
     return NO;
 }
 
+static NSURL *coverImageURL(NSString *artwork) {
+    if ([artwork hasPrefix:@"spotify:image:"]) {
+        NSString *identifier = [artwork substringFromIndex:@"spotify:image:".length];
+        if (identifier.length != 40 || [identifier rangeOfCharacterFromSet:
+                [NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdefABCDEF"].invertedSet].location != NSNotFound) {
+            return nil;
+        }
+        artwork = [@"https://i.scdn.co/image/" stringByAppendingString:identifier];
+    }
+    NSURL *url = artwork.length ? [NSURL URLWithString:artwork] : nil;
+    if (![url.scheme isEqualToString:@"https"] || url.user || url.password || url.port) return nil;
+    return [url.host isEqualToString:@"i.scdn.co"] || [url.host hasSuffix:@".spotifycdn.com"] ? url : nil;
+}
+
+static BOOL hasVisibleVideo(CALayer *layer) {
+    if (layer.hidden || layer.opacity < 0.02) return NO;
+    if ([layer isKindOfClass:AVPlayerLayer.class] && [(AVPlayerLayer *)layer isReadyForDisplay]) return YES;
+    if ([layer isKindOfClass:AVSampleBufferDisplayLayer.class]) {
+        AVSampleBufferDisplayLayer *video = (AVSampleBufferDisplayLayer *)layer;
+        if (@available(iOS 17.4, *)) return video.isReadyForDisplay;
+        return video.sampleBufferRenderer.status == AVQueuedSampleBufferRenderingStatusRendering;
+    }
+    for (CALayer *child in layer.sublayers) if (hasVisibleVideo(child)) return YES;
+    return NO;
+}
+
+static BOOL hasVisibleCover(UIView *view, UIView *fallback) {
+    if (view == fallback || view.hidden || view.alpha < 0.02) return NO;
+    if ([view isKindOfClass:UIImageView.class] && [(UIImageView *)view image] &&
+        view.bounds.size.width >= 120 && view.bounds.size.height >= 120) return YES;
+    for (UIView *child in view.subviews) if (hasVisibleCover(child, fallback)) return YES;
+    return NO;
+}
+
+@interface LyssnaCoverFallback : UIImageView
+@property (nonatomic) NSTimer *observation;
+@property (nonatomic) NSURLSessionDataTask *request;
+@property (nonatomic) NSURL *requestedURL;
+@property (nonatomic) BOOL canvasCell;
+- (void)refresh;
+@end
+
+@implementation LyssnaCoverFallback
+- (void)didMoveToWindow {
+    [super didMoveToWindow];
+    [self.observation invalidate];
+    self.observation = nil;
+    if (!self.window) {
+        [self.request cancel];
+        if (self.request) self.requestedURL = nil;
+        self.request = nil;
+        return;
+    }
+    __weak LyssnaCoverFallback *weakSelf = self;
+    self.observation = [NSTimer scheduledTimerWithTimeInterval:0.35 repeats:YES block:^(NSTimer *timer) {
+        LyssnaCoverFallback *fallback = weakSelf;
+        if (fallback) [fallback refresh];
+        else [timer invalidate];
+    }];
+    [self refresh];
+}
+
+- (void)refresh {
+    UIView *content = self.superview;
+    if (!self.window || !content) return;
+    CGSize area = content.bounds.size;
+    CGFloat side = floor(MIN(area.width - 44, area.height - 36));
+    NSURL *url = coverImageURL(currentTrack[@"artwork"]);
+    BOOL hasArtwork = self.canvasCell ? hasVisibleVideo(content.layer) : hasVisibleCover(content, self);
+    self.hidden = side < 120 || !url || hasArtwork;
+    if (self.hidden) return;
+    self.frame = CGRectMake((area.width - side) / 2, (area.height - side) / 2, side, side);
+    if ([url isEqual:self.requestedURL]) return;
+
+    [self.request cancel];
+    self.request = nil;
+    self.requestedURL = url;
+    static NSCache<NSURL *, UIImage *> *covers;
+    static NSURLSession *session;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        covers = [NSCache new];
+        covers.countLimit = 16;
+        NSURLSessionConfiguration *configuration = NSURLSessionConfiguration.ephemeralSessionConfiguration;
+        configuration.timeoutIntervalForResource = 15;
+        session = [NSURLSession sessionWithConfiguration:configuration];
+    });
+    self.image = [covers objectForKey:url];
+    if (self.image) return;
+    __weak LyssnaCoverFallback *weakSelf = self;
+    self.request = [session dataTaskWithURL:url completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+        if (error || !coverImageURL(response.URL.absoluteString) || data.length > 4 * 1024 * 1024) return;
+        UIImage *image = [UIImage imageWithData:data];
+        if (!image) return;
+        [covers setObject:image forKey:url];
+        dispatch_async(dispatch_get_main_queue(), ^{
+            LyssnaCoverFallback *fallback = weakSelf;
+            if ([fallback.requestedURL isEqual:url]) {
+                fallback.request = nil;
+                fallback.image = image;
+            }
+        });
+    }];
+    [self.request resume];
+}
+@end
+
+static void hookArtworkFallback(NSString *className, BOOL canvas) {
+    Class cls = NSClassFromString(className);
+    if (![cls isSubclassOfClass:UICollectionViewCell.class]) return;
+    static char portraitKey;
+    SEL selector = @selector(layoutSubviews);
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(UICollectionViewCell *cell) {
+        ((void (*)(id, SEL))original)(cell, selector);
+        LyssnaCoverFallback *fallback = objc_getAssociatedObject(cell, &portraitKey);
+        if (!cell.window || !insidePlayer(cell)) {
+            [fallback removeFromSuperview];
+            return;
+        }
+        if (!fallback) {
+            fallback = [LyssnaCoverFallback new];
+            fallback.canvasCell = canvas;
+            fallback.contentMode = UIViewContentModeScaleAspectFit;
+            fallback.layer.cornerRadius = 8;
+            fallback.clipsToBounds = YES;
+            fallback.userInteractionEnabled = NO;
+            fallback.accessibilityElementsHidden = YES;
+            objc_setAssociatedObject(cell, &portraitKey, fallback, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
+        }
+        if (fallback.superview != cell.contentView) [cell.contentView addSubview:fallback];
+        [fallback refresh];
+    });
+    if (!installMethod(cls, selector, "v@:", replacement, &original)) imp_removeBlock(replacement);
+}
+
 static BOOL hookPanel(NSString *className, NSString *item, BOOL playerOnly) {
     Class cls = NSClassFromString(className);
     if (![cls isSubclassOfClass:UIView.class]) return NO;
@@ -855,15 +1038,17 @@ static void installLyssna(void) {
             ?: [bundle objectForInfoDictionaryKey:@"CFBundleShortVersionString"];
         id spotifyBuild = [bundle objectForInfoDictionaryKey:@"LyssnaSpotifyBundleVersion"]
             ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
-        if (![bundle.executableURL.lastPathComponent isEqualToString:@"Spotify"] ||
-            ![spotifyVersion isEqual:@"9.2.2"] || ![spotifyBuild isEqual:@"920202587"]) return;
+        if (![bundle.executableURL.lastPathComponent isEqualToString:@"Spotify"]) return;
+        BOOL previousHost = [spotifyVersion isEqual:@"9.2.2"] && [spotifyBuild isEqual:@"920202587"];
+        usesStateRestrictions = [spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"];
+        if (!previousHost && !usesStateRestrictions) return;
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);
         BOOL subscription = installMethod(NSClassFromString(@"SPTEsperantoPlayer"),
             NSSelectorFromString(@"globalPlayerSubscription:gotStateUpdate:"), "v@:@@",
             (IMP)subscriptionStateDidChange, &originalSubscriptionState);
-        BOOL controls = installMethod(NSClassFromString(@"SPTNowPlayingPlaybackControllerImplementation"),
+        BOOL controls = usesStateRestrictions || installMethod(NSClassFromString(@"SPTNowPlayingPlaybackControllerImplementation"),
             NSSelectorFromString(@"initWithPlayer:testManager:inStreamClient:"), "@@:@@@", (IMP)capturePlayback, &originalPlaybackInit);
         BOOL footer = hookLayout(PlayerFooter, ^(UIViewController *controller) { placeFooterEntry(controller); });
         hookLayout(PlayerPage, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
@@ -879,6 +1064,9 @@ static void installLyssna(void) {
         installMethod(cell, @selector(prepareForReuse), "v@:", (IMP)reuseCell, &originalReuseCell);
         hookPanel(@"_TtC14Home_PillUIKit14PillScrollView", @"homePills", NO);
         hookPanel(@"_TtC17Canvas_PlayerImpl16CanvasPlayerView", @"canvas", YES);
+        hookArtworkFallback(@"_TtC17Canvas_CommonImpl20CanvasNowPlayingCell", YES);
+        hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl", NO);
+        hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl22LegacyCoverArtCellImpl", NO);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl18ChatEntryPointView", @"playerAssistant", YES);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl28ChatEntryPointBackgroundView", @"playerAssistant", YES);
 
@@ -893,7 +1081,7 @@ static void installLyssna(void) {
 
         dispatch_async(dispatch_get_main_queue(), ^{ observeDeclutter(); });
         os_log_info(os_log_create("org.lyssna.spotify", "host"),
-                    "Spotify 9.2.2 hooks state=%{public}d subscription=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
-                    state, subscription, controls, footer, settings, loaderLyrics, httpLyrics);
+                    "Spotify %{public}@ hooks state=%{public}d subscription=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
+                    spotifyVersion, state, subscription, controls, footer, settings, loaderLyrics, httpLyrics);
     }
 }
