@@ -71,6 +71,15 @@ import OSLog
             var excluded = disabled
             return ([preferred].compactMap { $0 } + order).filter { excluded.insert($0).inserted }
         }
+
+        func rank(of document: LyricDocument, in sources: [LyricSource]) -> Int? {
+            guard let index = sources.firstIndex(of: document.source) else { return nil }
+            if document.source == .spicy, document.upstreamSource == .apple, preferred != .spicy,
+               let appleIndex = sources.firstIndex(of: .apple) {
+                return max(index, appleIndex)
+            }
+            return index
+        }
     }
 
     init(playback: Playback? = nil, preview: Bool = false) {
@@ -152,13 +161,19 @@ import OSLog
         let sources = request.sources
         var reachedSource = false
         var failure: String?
-        for source in sources {
+        var relayedApple: LyricDocument?
+        for (index, source) in sources.enumerated() {
             guard isCurrent(request) else { return }
             do {
                 let result = try await lyrics(from: source, for: song, request: request)
                 guard isCurrent(request) else { return }
                 reachedSource = true
                 if let result, result.usable {
+                    // A Spicy community sync keeps its place. Relayed Apple Music waits for the Apple Music provider.
+                    if source == .spicy, let rank = request.rank(of: result, in: sources), rank > index {
+                        relayedApple = result
+                        continue
+                    }
                     let resolved = await preferWordSync(over: result, song: song, request: request, sources: sources)
                     guard isCurrent(request) else { return }
                     install(resolved, song: song)
@@ -168,6 +183,10 @@ import OSLog
                 guard isCurrent(request) else { return }
                 Self.sourceLog.notice("Provider \(source.rawValue, privacy: .public) failed. \(error.localizedDescription, privacy: .private)")
                 failure = error.localizedDescription
+            }
+            if source == .apple, let relayedApple {
+                install(relayedApple, song: song)
+                return
             }
         }
         guard isCurrent(request) else { return }
@@ -223,7 +242,7 @@ import OSLog
         let currentOrder = current.sources
         guard let song = current.song, song.uri == uri, !library.isTemporary(song),
               let nativeRank = currentOrder.firstIndex(of: .spotify) else { return }
-        let shownRank = self.document.flatMap { currentOrder.firstIndex(of: $0.source) } ?? Int.max
+        let shownRank = self.document.flatMap { current.rank(of: $0, in: currentOrder) } ?? Int.max
         if activeLoad?.request == current || nativeRank <= shownRank {
             invalidateLoad()
         }
@@ -311,7 +330,8 @@ import OSLog
               request.preferred != .apple, let index = sources.firstIndex(of: .apple) else { return result }
         for candidate in sources.dropFirst(index + 1) where candidate == .spicy || candidate == .lrcred {
             guard isCurrent(request) else { break }
-            if let alternate = try? await lyrics(from: candidate, for: song, request: request), alternate.timing == .word {
+            if let alternate = try? await lyrics(from: candidate, for: song, request: request),
+               alternate.timing == .word, alternate.upstreamSource != .apple {
                 return alternate
             }
         }

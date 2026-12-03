@@ -40,6 +40,7 @@ struct LyricCredits: View {
         if document.source == .apple, text.isEmpty || text == document.source.title || text == "Apple Music via Lyssna" {
             return "Apple Music (via Lyssna)"
         }
+        if text == "Apple Music via Spicy Lyrics" { return "Apple Music (via Spicy Lyrics)" }
         return text.isEmpty ? document.source.title : text
     }
 

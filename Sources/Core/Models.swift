@@ -139,6 +139,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var lines = [LyricLine]()
     var timing: LyricTiming = .text
     var source: LyricSource = .local
+    var upstreamSource: LyricSource?
     var instrumental = false
     var credit: String?
     var creditLinks: [LyricCreditLink]?

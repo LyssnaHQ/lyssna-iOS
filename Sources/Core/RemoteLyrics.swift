@@ -309,8 +309,12 @@ actor RemoteLyrics {
                 ?? payload.legacyAttribution?.maker?.link(role: "Maker")
             document.credit = "Spicy Lyrics"
             document.creditLinks = [uploader, maker].compactMap { $0 }
-        case "apple_music": document.credit = "Apple Music via Spicy Lyrics"
-        case "spotify": document.credit = "Spotify via Spicy Lyrics"
+        case "apple_music":
+            document.upstreamSource = .apple
+            document.credit = "Apple Music (via Spicy Lyrics)"
+        case "spotify":
+            document.upstreamSource = .spotify
+            document.credit = "Spotify via Spicy Lyrics"
         default: return nil
         }
         document.writers = (payload.writers ?? payload.legacyWriters ?? []).compactMap(\.name)
