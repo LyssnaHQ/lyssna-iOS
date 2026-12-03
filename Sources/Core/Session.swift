@@ -169,7 +169,7 @@ import OSLog
                 guard isCurrent(request) else { return }
                 reachedSource = true
                 if let result, result.usable {
-                    // A Spicy community sync keeps its place. Relayed Apple Music waits for the Apple Music provider.
+                    // Relayed Apple Music waits for the Apple Music provider.
                     if source == .spicy, let rank = request.rank(of: result, in: sources), rank > index {
                         relayedApple = result
                         continue
@@ -326,9 +326,19 @@ import OSLog
     }
 
     private func preferWordSync(over result: LyricDocument, song: Song, request: Request, sources: [LyricSource]) async -> LyricDocument {
+        guard let index = sources.firstIndex(of: result.source) else { return result }
+        let later = sources.dropFirst(index + 1)
+        if result.source == .spicy, result.upstreamSource == nil, request.preferred != .spicy, later.contains(.apple) {
+            if let apple = try? await lyrics(from: .apple, for: song, request: request),
+               apple.timing == .word, apple.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) {
+                return apple
+            }
+            return result
+        }
+
         guard result.source == .apple, result.timing != .word, !result.instrumental,
-              request.preferred != .apple, let index = sources.firstIndex(of: .apple) else { return result }
-        for candidate in sources.dropFirst(index + 1) where candidate == .spicy || candidate == .lrcred {
+              request.preferred != .apple else { return result }
+        for candidate in later where candidate == .spicy || candidate == .lrcred {
             guard isCurrent(request) else { break }
             if let alternate = try? await lyrics(from: candidate, for: song, request: request),
                alternate.timing == .word, alternate.upstreamSource != .apple {
