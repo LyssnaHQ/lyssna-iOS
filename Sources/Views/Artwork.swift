@@ -65,12 +65,11 @@ struct StageBackdrop: View {
                     wash.brightness(brightness - 1)
                     if !videoInArtworkLane && (background == .canvas || background == .motionCover) {
                         let clip = background == .canvas ? song?.canvas : motionCover ?? song?.motionCover
+                        image(blur: 32, size: proxy.size)
                         if let clip, !reduceMotion, scenePhase == .active {
                             ArtworkLoop(url: clip)
                                 .blur(radius: extraBlur * 45)
                                 .brightness(brightness - 1)
-                        } else {
-                            image(blur: 32, size: proxy.size)
                         }
                     } else if background != .color {
                         if background == .animated && !reduceMotion, song?.artwork != nil {
@@ -210,52 +209,68 @@ private struct ArtworkLoop: UIViewRepresentable {
     let url: URL
     var playing = true
 
-    func makeUIView(context: Context) -> LoopView {
-        let view = LoopView()
+    func makeUIView(context: Context) -> ArtworkPlayerView {
+        let view = ArtworkPlayerView()
         view.setURL(url)
         view.setPlaying(playing)
         return view
     }
 
-    func updateUIView(_ uiView: LoopView, context: Context) {
+    func updateUIView(_ uiView: ArtworkPlayerView, context: Context) {
         uiView.setURL(url)
         uiView.setPlaying(playing)
     }
 
-    static func dismantleUIView(_ uiView: LoopView, coordinator: ()) { uiView.stop() }
+    static func dismantleUIView(_ uiView: ArtworkPlayerView, coordinator: ()) { uiView.stop() }
+}
 
-    final class LoopView: UIView {
-        override class var layerClass: AnyClass { AVPlayerLayer.self }
+@objc(LyssnaArtworkPlayerView)
+final class ArtworkPlayerView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
 
-        private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
-        private var current: URL?
-        private var looper: AVPlayerLooper?
+    private var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+    private var current: URL?
+    private var looper: AVPlayerLooper?
+    private var readiness: NSKeyValueObservation?
 
-        func setURL(_ url: URL) {
-            guard current != url, url.scheme?.lowercased() == "https" else { return }
-            stop()
-            current = url
-            let player = AVQueuePlayer()
-            player.isMuted = true
-            let clip = AVPlayerItem(url: url)
-            looper = AVPlayerLooper(player: player, templateItem: clip)
-            playerLayer.videoGravity = .resizeAspectFill
-            playerLayer.player = player
+    @objc(setArtworkURL:)
+    func setURL(_ url: URL) {
+        guard current != url, url.scheme?.lowercased() == "https" else { return }
+        stop()
+        current = url
+        let player = AVQueuePlayer()
+        player.isMuted = true
+        let clip = AVPlayerItem(url: url)
+        looper = AVPlayerLooper(player: player, templateItem: clip)
+        isUserInteractionEnabled = false
+        isOpaque = false
+        playerLayer.videoGravity = .resizeAspectFill
+        playerLayer.player = player
+        // Until the first frame arrives, the still artwork underneath stays visible.
+        readiness = playerLayer.observe(\.isReadyForDisplay, options: [.initial, .new]) { [weak self] _, _ in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.playerLayer.opacity = self.playerLayer.isReadyForDisplay ? 1 : 0
+            }
         }
+    }
 
-        func setPlaying(_ playing: Bool) {
-            guard let player = playerLayer.player else { return }
-            if playing && player.timeControlStatus == .paused { player.play() }
-            else if !playing && player.timeControlStatus != .paused { player.pause() }
-        }
+    @objc
+    func setPlaying(_ playing: Bool) {
+        guard let player = playerLayer.player else { return }
+        if playing && player.timeControlStatus == .paused { player.play() }
+        else if !playing && player.timeControlStatus != .paused { player.pause() }
+    }
 
-        func stop() {
-            playerLayer.player?.pause()
-            looper?.disableLooping()
-            (playerLayer.player as? AVQueuePlayer)?.removeAllItems()
-            playerLayer.player = nil
-            looper = nil
-            current = nil
-        }
+    @objc
+    func stop() {
+        readiness = nil
+        playerLayer.opacity = 0
+        playerLayer.player?.pause()
+        looper?.disableLooping()
+        (playerLayer.player as? AVQueuePlayer)?.removeAllItems()
+        playerLayer.player = nil
+        looper = nil
+        current = nil
     }
 }

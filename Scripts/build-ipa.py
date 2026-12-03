@@ -154,6 +154,10 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
                     info.pop("CFBundleAlternateIcons", None)
                     info.update(icon_metadata)
                     info.setdefault("NSMotionUsageDescription", "Lyssna uses device motion to move the words in Space Gravity.")
+                    info.setdefault("NSLocalNetworkUsageDescription", "Lyssna looks up the model of the AirPlay receiver you selected.")
+                    services = info.setdefault("NSBonjourServices", [])
+                    if "_airplay._tcp" not in services:
+                        services.append("_airplay._tcp")
                 expected[entry.filename] = (spotify_version, spotify_build)
                 target.writestr(metadata, plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False), compress_type=zipfile.ZIP_DEFLATED)
             else:

@@ -25,7 +25,9 @@ struct SpaceGravityLyrics: View {
                     ForEach(snapshot.words) { word in
                         Text(verbatim: word.text)
                             .font(settings.font.sized(word.fontSize, weight: .bold))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(LinearGradient(colors: [.white, .white.opacity(0.55)],
+                                                            startPoint: UnitPoint(x: word.fill - 0.12, y: 0.5),
+                                                            endPoint: UnitPoint(x: word.fill + 0.12, y: 0.5)))
                             .opacity(word.opacity)
                             .shadow(color: .white.opacity(word.glow), radius: 8)
                             .fixedSize()
@@ -37,6 +39,7 @@ struct SpaceGravityLyrics: View {
                 .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
             }
         }
+        .clipped()
         .background { GravityWindow(motion: motion).allowsHitTesting(false) }
         .contentShape(Rectangle())
         .gesture(DragGesture(minimumDistance: 9)
@@ -121,6 +124,7 @@ private struct GravityWindow: UIViewRepresentable {
         let angle: Double
         let opacity: Double
         let glow: Double
+        let fill: Double
     }
 
     private struct Word {
@@ -187,14 +191,16 @@ private struct GravityWindow: UIViewRepresentable {
             ?? leadIndices.last
         guard let lead else { return Frame() }
         let fontSize = min(35, max(15, size.width * 0.072)) * min(1.7, max(0.7, settings.fontSize))
-        let limit = max(12, min(52, Int((size.width * size.height / 8_000 + 12) * settings.gravityDensity / 100)))
+        let wordArea = 9 * fontSize * fontSize
+        let capacity = size.width * size.height / wordArea * settings.gravityDensity / 100
+        let limit = min(32, max(5, Int(capacity)))
         let nearby = visibleWords(lead: lead, time: time, limit: limit)
         let desired = Set(nearby.map(\.id))
         for id in Array(particles.keys) {
             guard var particle = particles[id] else { continue }
             if desired.contains(id) {
                 particle.retiring = nil
-            } else if frame - (particle.retiring ?? frame) >= 0.7 {
+            } else if frame - (particle.retiring ?? frame) >= 0.2 {
                 particles.removeValue(forKey: id)
                 continue
             } else {
@@ -203,13 +209,14 @@ private struct GravityWindow: UIViewRepresentable {
             particles[id] = particle
         }
 
+        drawOrder = particles.keys.sorted()
+        advance(dt: dt, time: frame, motion: motion)
         for word in nearby where particles[word.id] == nil {
             let size = word.backing ? fontSize * 0.62 : fontSize
             let metrics = settings.font.wordSize(settings.wordCase.apply(word.text), size: size)
-            particles[word.id] = makeParticle(word, frame: frame, width: metrics.width, height: metrics.height)
+            particles[word.id] = place(word, frame: frame, width: metrics.width, height: metrics.height)
         }
         drawOrder = particles.keys.sorted()
-        advance(dt: dt, time: frame, motion: motion)
         let rendered = drawOrder.compactMap { particles[$0] }.map {
             visibleWord($0, at: time, lead: lead, frame: frame, fontSize: fontSize, wordCase: settings.wordCase)
         }
@@ -276,25 +283,41 @@ private struct GravityWindow: UIViewRepresentable {
                 || abs(index - lead) <= 2)
         }
         let active = neighbors.filter { lines[$0].start <= time && time < vocalEnds[$0] }
-        let idle = neighbors.filter { !active.contains($0) }.sorted { abs($0 - lead) < abs($1 - lead) }
-        return Array(([lead] + active + idle).lazy.flatMap { self.words[$0] }.prefix(limit))
+        let current = words[lead] + active.flatMap { words[$0] }
+        let byTime = current.sorted { left, right in
+            let first = max(left.from - time, time - left.to, 0)
+            let second = max(right.from - time, time - right.to, 0)
+            return first == second ? left.id < right.id : first < second
+        }
+        let activeLines = Set(active)
+        let nearby = neighbors.filter { !activeLines.contains($0) }
+            .sorted { abs($0 - lead) < abs($1 - lead) }
+            .lazy.flatMap { self.words[$0] }
+        return Array((byTime + nearby.prefix(max(0, limit - byTime.count))).prefix(limit))
     }
 
-    private func makeParticle(_ word: Word, frame: TimeInterval, width: Double, height: Double) -> Particle {
+    private func place(_ word: Word, frame: TimeInterval, width: Double, height: Double) -> Particle? {
         let seed = Double(word.id)
-        let x = 0.16 + fract(0.43 + seed * 0.618034) * 0.68
-        let y = 0.13 + fract(0.33 + seed * 0.754878) * 0.74
         let radians = seed * 2.39996
-        let fit = min(1, (viewport.width - 14) / max(1, width))
-        let extent = SIMD2(width * fit * 0.5 + 4, max(8, height * fit * 0.53 + 2))
-        return Particle(word: word, born: frame, point: .init(x * viewport.width, y * viewport.height),
-                        velocity: .init(cos(radians) * 33, sin(radians) * 29), angle: sin(radians) * 0.14,
-                        spin: sin(seed * 1.13) * 0.24, extent: extent, fit: fit)
+        let fit = min(1, (viewport.width - 20) / max(1, width), (viewport.height - 12) / max(1, height))
+        let extent = SIMD2(width * fit * 0.55 + 5, height * fit * 0.53 + 4)
+        var particle = Particle(word: word, born: frame, point: .zero,
+                                velocity: .init(cos(radians) * 19, sin(radians) * 17), angle: sin(radians) * 0.09,
+                                spin: sin(seed * 1.13) * 0.14, extent: extent, fit: fit)
+        for attempt in 0..<48 {
+            let x = fract(0.43 + seed * 0.618034 + Double(attempt) * 0.754878)
+            let y = fract(0.33 + seed * 0.754878 + Double(attempt) * 0.569840)
+            particle.point = .init(x * viewport.width, y * viewport.height)
+            constrain(&particle)
+            if !collides(particle) { return particle }
+        }
+        return nil
     }
 
     private func advance(dt: TimeInterval, time: TimeInterval, motion: GravityMotion.Sample) {
         for id in drawOrder {
             guard var p = particles[id] else { continue }
+            let previous = p
             let rhythm = time * 0.75 + Double(id)
             var force = motion.force + SIMD2(cos(rhythm) * 10, sin(rhythm) * 10)
             if let touch {
@@ -302,33 +325,28 @@ private struct GravityWindow: UIViewRepresentable {
                 let distance = length(delta)
                 if distance > 0.1 && distance < 120 { force += delta / distance * (120 - distance) * 3.4 }
             }
-            p.velocity = (p.velocity + force * dt) * exp(-0.58 * dt)
+            p.velocity = (p.velocity + force * dt) * exp(-1.25 * dt)
             let speed = length(p.velocity)
             if speed > 390 { p.velocity *= 390 / speed }
             p.point += p.velocity * dt
-            p.angle += (p.spin + motion.spin * 0.43) * dt
+            p.angle = min(0.20, max(-0.20, p.angle + (p.spin + motion.spin * 0.28 - p.angle) * dt))
             constrain(&p)
+            if collides(p) {
+                p.point = previous.point
+                p.angle = previous.angle
+                p.velocity *= -0.64
+                p.spin *= -1
+            }
             particles[id] = p
         }
-        for (start, first) in drawOrder.enumerated() {
-            for second in drawOrder.dropFirst(start + 1) {
-                guard var a = particles[first], var b = particles[second] else { continue }
-                let overlap = a.rotatedExtent + b.rotatedExtent - simd_abs(a.point - b.point)
-                guard overlap.x > 0, overlap.y > 0 else { continue }
-                let axis = overlap.x < overlap.y ? 0 : 1
-                let direction: Double = b.point[axis] >= a.point[axis] ? 1 : -1
-                a.point[axis] -= direction * overlap[axis] * 0.47
-                b.point[axis] += direction * overlap[axis] * 0.47
-                let relative = (b.velocity[axis] - a.velocity[axis]) * direction
-                if relative < 0 {
-                    a.velocity[axis] += relative * direction * 0.87
-                    b.velocity[axis] -= relative * direction * 0.87
-                }
-                constrain(&a)
-                constrain(&b)
-                particles[first] = a
-                particles[second] = b
-            }
+    }
+
+    private func collides(_ particle: Particle) -> Bool {
+        let extent = particle.rotatedExtent
+        return particles.values.contains { other in
+            guard other.word.id != particle.word.id else { return false }
+            let overlap = extent + other.rotatedExtent - simd_abs(particle.point - other.point)
+            return overlap.x > 0 && overlap.y > 0
         }
     }
 
@@ -362,12 +380,13 @@ private struct GravityWindow: UIViewRepresentable {
         let active = word.from <= time && time < word.to
         let progress = word.to > word.from ? min(1, max(0, (time + 0.07 - word.from) / (word.to - word.from))) : 0
         let fadeIn = min(1, 0.42 + (frame - particle.born) * 4)
-        let fadeOut = particle.retiring.map { max(0, 1 - (frame - $0) / 0.7) } ?? 1
-        let emphasis = active ? 0.86 + progress * 0.14 : word.line == lead ? 0.76 : 0.43
+        let fadeOut = particle.retiring.map { max(0, 1 - (frame - $0) / 0.2) } ?? 1
+        let emphasis = active || word.line == lead ? 1 : (word.to < time ? 0.33 : 0.5)
+        let fill = active ? -0.12 + progress * 1.24 : (word.to <= time ? 1.12 : -0.12)
         return VisibleWord(id: word.id, text: wordCase.apply(word.text),
                            fontSize: fontSize * (word.backing ? 0.62 : 1) * particle.fit,
                            position: CGPoint(x: particle.point.x, y: particle.point.y), angle: particle.angle,
-                           opacity: fadeIn * fadeOut * emphasis, glow: active ? 0.27 : 0)
+                           opacity: fadeIn * fadeOut * emphasis, glow: active ? 0.27 : 0, fill: fill)
     }
 
     private func fract(_ number: Double) -> Double { number - floor(number) }

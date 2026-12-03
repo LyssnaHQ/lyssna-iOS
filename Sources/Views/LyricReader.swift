@@ -11,9 +11,9 @@ struct LyricReader: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var following = true
-    @State private var scrollPosition: ReaderTarget?
     @State private var timing = ReaderTiming()
     @State private var atEnd = false
+    @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
     private let glowBleed: CGFloat = 40
 
     var body: some View {
@@ -28,68 +28,78 @@ struct LyricReader: View {
             let gap = timed && !reviewing ? reading.gaps.last { $0.appears(at: focusTime) } : nil
             let destination = gap.map { ReaderTarget.interlude($0.nextID) } ?? lead.map { ReaderTarget.lyric(reading.lines[$0].id) }
             let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
+            let gapHeight = max(spacing, captionSize * min(max(settings.fontSize, 0.7), 1.7) * 0.7)
 
             GeometryReader { bounds in
                 let width = bounds.size.width
                 let bleed = min(glowBleed, width * 0.22)
-                ScrollView {
-                    LazyVStack(alignment: .leading, spacing: 0) {
-                        ForEach(reading.items) { item in
-                            if let gap = item.gap {
-                                VStack(spacing: 0) {
-                                    countdown(gap).padding(.bottom, gap.appears(at: time) && !reviewing ? spacing : 0)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(reading.items) { item in
+                                VStack(alignment: .leading, spacing: 0) {
+                                    if let gap = item.gap {
+                                        ZStack {
+                                            Color.clear
+                                            countdown(gap)
+                                        }
+                                        .frame(height: reviewing ? 0 : gapHeight)
+                                        .allowsHitTesting(false)
+                                    } else {
+                                        lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
+                                            .padding(.bottom, reading.spacing(after: item.index, normal: spacing))
+                                    }
                                 }
-                            } else {
-                                lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
-                                    .padding(.bottom, reading.spacing(after: item.index, normal: spacing))
+                                .id(item.id)
                             }
+                            if showsEndCredits { endCredits }
                         }
-                        if showsEndCredits { endCredits }
+                        .frame(width: max(0, width - 8), alignment: .topLeading)
+                        .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
+                        .padding(.bottom, 16)
+                        .padding(.horizontal, 4 + bleed)
+                        .background { ReaderScrollLimit().accessibilityHidden(true) }
                     }
-                    .scrollTargetLayout()
-                    .frame(width: max(0, width - 8), alignment: .topLeading)
-                    .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
-                    .padding(.bottom, 16)
-                    .padding(.horizontal, 4 + bleed)
-                    .background { ReaderScrollLimit().accessibilityHidden(true) }
-                }
-                .defaultScrollAnchor(.top)
-                .scrollPosition(id: $scrollPosition, anchor: .center)
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
-                .modifier(ReaderEndVisibility { atEnd = $0 })
-                .modifier(ManualLyricScroll {
-                    if timed { following = false }
-                })
-                .mask { readerMask(timed: timed) }
-                .onChange(of: destination, initial: true) { before, next in
-                    guard following && settings.follow, let next else { return }
-                    let jump = before.flatMap { reading.targetIndices[$0] }.map { old in
-                        abs((reading.targetIndices[next] ?? old) - old) > 3
-                    } ?? false
-                    scroll(to: next, animated: before != next, gliding: jump)
-                }
-                .onChange(of: settings.follow) { _, enabled in
-                    if enabled {
-                        following = true
-                        scroll(to: destination, gliding: true)
+                    .defaultScrollAnchor(.top)
+                    .scrollIndicators(.hidden)
+                    .scrollClipDisabled()
+                    .modifier(ReaderEndVisibility { atEnd = $0 })
+                    .modifier(ManualLyricScroll {
+                        if timed { following = false }
+                    })
+                    .mask { readerMask(timed: timed) }
+                    .onChange(of: destination, initial: true) { before, next in
+                        guard following && settings.follow, let next else { return }
+                        let jump = before.flatMap { reading.targetIndices[$0] }.map { old in
+                            abs((reading.targetIndices[next] ?? old) - old) > 3
+                        } ?? false
+                        scroll(proxy, to: next, animated: before != next, gliding: jump)
                     }
-                }
-                .overlay(alignment: .bottomTrailing) {
-                    if !following, settings.follow, timed {
-                        Button {
+                    .onChange(of: bounds.size) {
+                        if following && settings.follow { scroll(proxy, to: destination, animated: false) }
+                    }
+                    .onChange(of: settings.follow) { _, enabled in
+                        if enabled {
                             following = true
-                            scroll(to: destination, gliding: true)
-                        } label: {
-                            Label("Follow", systemImage: "location.fill")
-                                .font(.footnote.weight(.semibold))
-                                .padding(.horizontal, 14)
-                                .frame(minHeight: 44)
-                                .background(LyssnaColor.panel, in: .capsule)
+                            scroll(proxy, to: destination, gliding: true)
                         }
-                        .buttonStyle(.plain)
-                        .padding(.vertical, 5)
-                        .padding(.trailing, 5 + bleed)
+                    }
+                    .overlay(alignment: .bottomTrailing) {
+                        if !following, settings.follow, timed {
+                            Button {
+                                following = true
+                                scroll(proxy, to: destination, gliding: true)
+                            } label: {
+                                Label("Follow", systemImage: "location.fill")
+                                    .font(.footnote.weight(.semibold))
+                                    .padding(.horizontal, 14)
+                                    .frame(minHeight: 44)
+                                    .background(LyssnaColor.panel, in: .capsule)
+                            }
+                            .buttonStyle(.plain)
+                            .padding(.vertical, 5)
+                            .padding(.trailing, 5 + bleed)
+                        }
                     }
                 }
                 .frame(width: width + 2 * bleed)
@@ -133,7 +143,6 @@ struct LyricReader: View {
                 (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
             CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics, fontSize: settings.fontSize)
                 .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
-                .transition(.opacity)
         }
     }
 
@@ -156,7 +165,7 @@ struct LyricReader: View {
                            duet: reading.duet, settings: settings, reviewing: reviewing, estimated: document.estimated)
             .equatable()
         let distance = lead.map { abs(index - $0) } ?? 0
-        let blur = !active && !reviewing && !settings.compactLyrics && settings.follow && following
+        let blur = !active && !past && !reviewing && !settings.compactLyrics && settings.follow && following
             ? min(4.465, Double(max(0, distance - 1))) * 0.625 * settings.activeMotion.blurStrength
             : 0
         Group {
@@ -170,23 +179,23 @@ struct LyricReader: View {
             }
         }
         .blur(radius: blur)
-        .opacity(faded ? 0 : 1)
-        .allowsHitTesting(!faded)
-        .accessibilityHidden(faded)
+        .opacity(faded ? 0.7 : 1)
     }
 
-    private func scroll(to target: ReaderTarget?, animated: Bool = true, gliding: Bool = false) {
+    private func scroll(_ proxy: ScrollViewProxy, to target: ReaderTarget?, animated: Bool = true, gliding: Bool = false) {
+        guard let target else { return }
+        let move = { proxy.scrollTo(target, anchor: .center) }
         if reduceMotion || reviewing || !animated {
-            scrollPosition = target
+            move()
         } else if !settings.smoothScroll {
-            withAnimation(.easeInOut(duration: 0.24)) { scrollPosition = target }
+            withAnimation(.easeInOut(duration: 0.24), move)
         } else if gliding {
-            withAnimation(.timingCurve(0.65, 0, 0.35, 1, duration: 0.7)) { scrollPosition = target }
+            withAnimation(.timingCurve(0.65, 0, 0.35, 1, duration: 0.7), move)
         } else {
             let motion = settings.activeMotion
             let spring = Animation.interpolatingSpring(mass: 1, stiffness: motion.scrollFrequency * motion.scrollFrequency,
                                                       damping: 2 * motion.scrollFrequency * motion.scrollDamping)
-            withAnimation(spring) { scrollPosition = target }
+            withAnimation(spring, move)
         }
     }
 }
@@ -414,16 +423,11 @@ private struct LyricRow: View, Equatable {
                     .font(settings.interfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            if !line.words.isEmpty, timed, time != nil || (past && settings.effects.contains(.highlighter) && !reviewing) {
+            if !line.words.isEmpty, timed {
                 TimedLine(words: line.words, time: time, font: font, em: points, accent: accent, alignment: alignment,
                           highlight: !reviewing && settings.effects.contains(.highlighter),
                           style: style, estimated: estimated, sung: past, wordCase: wordCase,
                           markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung)
-            } else if timed && time == nil {
-                Text(verbatim: wordCase.apply(line.text))
-                    .font(font)
-                    .foregroundStyle(.white.opacity(active || past ? sung : unsung))
-                    .fixedSize(horizontal: false, vertical: true)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end

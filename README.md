@@ -12,6 +12,7 @@ Lyssna adds a lyrics stage to Spotify for iPhone and iPad. Open **Lyrics** from 
 - Import TTML, XML, LRC, and Lyssna for Windows lyric JSON for one load, one session, or persistent use. Bulk load with manual track matching or transfer compatible preferences and saved lyrics with Lyssna for Desktop.
 - Time lines, words, and syllables in TTML Creator. Edit cue boundaries, undo or redo edits, and resume timing from saved drafts. Open local audio for waveform and spectrogram views, review drafts, save for playback, or export TTML.
 - Hide selected Home, Search, and Now Playing surfaces, including episode shelves, artist biographies, promos, and Spotify’s lyrics card. The track menu offers clean links, track details, queue, and audio routes.
+- Set your device name under **Settings › Spotify Connect**. Enable **Share active AirPlay receiver** to include the receiver name and, with Local Network access, its model when available.
 
 Spotify still handles playback, subscriptions, and account access.
 

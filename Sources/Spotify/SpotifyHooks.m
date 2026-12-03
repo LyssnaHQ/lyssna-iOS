@@ -15,8 +15,23 @@
 + (void)invalidateLyricsForURI:(NSString *)uri;
 @end
 
+@interface LyssnaArtworkPlayerView : UIView
+- (void)setArtworkURL:(NSURL *)url;
+- (void)setPlaying:(BOOL)playing;
+- (void)stop;
+@end
+
+@interface LyssnaConnectPublication : NSObject
+@property (nonatomic, readonly) NSURLRequest *request;
+@property (nonatomic, readonly) NSData *uploadData;
++ (NSString *)displayName;
++ (void)observeRoute;
++ (LyssnaConnectPublication *)updateRequest:(NSURLRequest *)request uploadData:(NSData *)body;
+@end
+
 static NSString *const PlayerPage = @"_TtC21NowPlaying_ScrollImpl23NPVScrollViewController";
 static NSString *const PlayerFooter = @"_TtC20NowPlaying_ModesImpl18FooterElementsUnit";
+static NSString *const PlayerInformation = @"_TtC20NowPlaying_ModesImpl23InformationElementsUnit";
 static NSString *const CompactPlayer = @"_TtC18NowPlaying_BarImpl27NowPlayingBarViewController";
 static NSString *const PreferencesPage = @"_TtC21Settings_PlatformImpl26SettingsListViewController";
 static NSString *const ProfilePage = @"_TtC23SideDrawer_ListPageImpl18ListViewController";
@@ -115,6 +130,8 @@ static void setText(NSMutableDictionary *row, NSString *key, NSString *value) {
     if (value.length) row[key] = value;
 }
 
+static NSURL *coverImageURL(NSString *artwork);
+
 static NSDictionary *trackPayload(id track, double duration) {
     NSString *uri = stringValue(readObject(track, NSSelectorFromString(@"URI")));
     if (![uri hasPrefix:@"spotify:track:"] && ![uri hasPrefix:@"spotify:local:"]) return nil;
@@ -140,10 +157,15 @@ static NSDictionary *trackPayload(id track, double duration) {
         }
         if (artists.count) payload[@"artists"] = artists;
     }
-    setText(payload, @"artwork", stringValue(readObject(track, NSSelectorFromString(@"imageURL"))) ?: firstMetadata(metadata, @[@"image_url"]));
+    NSString *artwork = firstMetadata(metadata, @[@"image_large_url", @"image_xlarge_url"]);
+    if (!coverImageURL(artwork)) {
+        artwork = stringValue(readObject(track, NSSelectorFromString(@"imageURL"))) ?: firstMetadata(metadata, @[@"image_url"]);
+    }
+    setText(payload, @"artwork", artwork);
     setText(payload, @"isrc", firstMetadata(metadata, @[@"isrc", @"track_isrc", @"external_id_isrc"]));
     setText(payload, @"upc", firstMetadata(metadata, @[@"upc", @"album_upc", @"ean", @"gtin"]));
     setText(payload, @"canvas", firstMetadata(metadata, @[@"canvas.url"]));
+    setText(payload, @"canvasType", firstMetadata(metadata, @[@"canvas.type"]));
     if (duration <= 0) duration = firstMetadata(metadata, @[@"duration_ms"]).doubleValue / 1000.0;
     if (isfinite(duration) && duration > 0) payload[@"duration"] = @(duration);
     return payload;
@@ -154,6 +176,7 @@ static NSDictionary *trackPayload(id track, double duration) {
 static __weak id activePlayer;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
+static BOOL currentTrackPlaying;
 static IMP originalStateChanged;
 static IMP originalSubscriptionState;
 static IMP originalPlaybackInit;
@@ -279,6 +302,7 @@ static void publishPlayback(id state) {
     BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), !playing && speed <= 0);
     BOOL loading = readFlag(state, NSSelectorFromString(@"isLoading"), NO);
     double rate = paused || loading ? 0 : (speed > 0 ? speed : (playing ? 1 : 0));
+    currentTrackPlaying = rate > 0;
 
     NSMutableArray *queue = [NSMutableArray array];
     id upcoming = readObject(state, NSSelectorFromString(@"future"));
@@ -655,15 +679,15 @@ static NSURL *coverImageURL(NSString *artwork) {
     return [url.host isEqualToString:@"i.scdn.co"] || [url.host hasSuffix:@".spotifycdn.com"] ? url : nil;
 }
 
-static BOOL hasVisibleVideo(CALayer *layer) {
-    if (layer.hidden || layer.opacity < 0.02) return NO;
+static BOOL hasVisibleVideo(CALayer *layer, CALayer *fallback) {
+    if (layer == fallback || layer.hidden || layer.opacity < 0.02) return NO;
     if ([layer isKindOfClass:AVPlayerLayer.class] && [(AVPlayerLayer *)layer isReadyForDisplay]) return YES;
     if ([layer isKindOfClass:AVSampleBufferDisplayLayer.class]) {
         AVSampleBufferDisplayLayer *video = (AVSampleBufferDisplayLayer *)layer;
         if (@available(iOS 17.4, *)) return video.isReadyForDisplay;
         return video.sampleBufferRenderer.status == AVQueuedSampleBufferRenderingStatusRendering;
     }
-    for (CALayer *child in layer.sublayers) if (hasVisibleVideo(child)) return YES;
+    for (CALayer *child in layer.sublayers) if (hasVisibleVideo(child, fallback)) return YES;
     return NO;
 }
 
@@ -675,10 +699,84 @@ static BOOL hasVisibleCover(UIView *view, UIView *fallback) {
     return NO;
 }
 
+static NSMapTable<UIViewController *, UIView *> *playerInformationViews;
+
+static UIViewController *playerPageForView(UIView *view) {
+    for (UIResponder *node = view; node; node = node.nextResponder) {
+        if ([node isKindOfClass:UIViewController.class]) {
+            UIViewController *page = controllerAncestor((UIViewController *)node, PlayerPage);
+            if (page) return page;
+        }
+    }
+    return nil;
+}
+
+static CGRect trackInformationFrame(UIView *information, UIView *player) {
+    if (information.window != player.window || information.hidden || information.alpha <= 0.02) return CGRectNull;
+    CGFloat maximumHeight = player.bounds.size.height * 0.45;
+    NSMutableArray<UIView *> *pending = [NSMutableArray arrayWithObject:information];
+    for (NSUInteger index = 0; index < pending.count && index < 48; index++) {
+        UIView *view = pending[index];
+        if (view.hidden || view.alpha <= 0.02) continue;
+        CGFloat height = view.bounds.size.height;
+        if ([view isKindOfClass:UIStackView.class] && height > 8 && height < maximumHeight) {
+            return [view convertRect:view.bounds toView:player];
+        }
+        [pending addObjectsFromArray:view.subviews];
+    }
+    CGFloat height = information.bounds.size.height;
+    return height > 8 && height < maximumHeight ? [information convertRect:information.bounds toView:player] : CGRectNull;
+}
+
+static CGRect artworkArea(UIView *content, BOOL canvasCell) {
+    UIViewController *page = playerPageForView(content);
+    UIView *player = page.viewIfLoaded;
+    if (!player.window || player.window != content.window) return CGRectNull;
+    CGRect visible = player.safeAreaLayoutGuide.layoutFrame;
+    CGRect controls = trackInformationFrame([playerInformationViews objectForKey:page], player);
+    if (CGRectIntersectsRect(visible, controls)) {
+        visible.size.height = MAX(0, CGRectGetMinY(controls) - 14 - CGRectGetMinY(visible));
+    } else if (canvasCell) {
+        // Keep the fallback in the upper part of the player until its track information is laid out.
+        visible.size.height *= 0.57;
+    }
+    if (canvasCell) {
+        visible.origin.y += 48;
+        visible.size.height = MAX(0, visible.size.height - 48);
+    }
+    CGRect lane = [player convertRect:visible toView:content];
+    return CGRectIntersection(CGRectInset(content.bounds, 20, 8), lane);
+}
+
+static NSURL *playingCanvasURL(void) {
+    if (suppresses(@"canvas")) return nil;
+    NSString *address = currentTrack[@"canvas"];
+    NSString *type = currentTrack[@"canvasType"];
+    if (!address.length || (type.length && ![type hasPrefix:@"VIDEO"])) return nil;
+    NSURL *url = [NSURL URLWithString:address];
+    if (![url.scheme isEqualToString:@"https"] || url.user || url.password || url.port) return nil;
+    NSString *host = url.host;
+    if (![host hasSuffix:@".scdn.co"] && ![host hasSuffix:@".spotifycdn.com"]) return nil;
+    return url;
+}
+
+static BOOL playerHasCanvas(UIView *content, CALayer *fallback) {
+    if (hasVisibleVideo(content.layer, fallback)) return YES;
+    UIViewController *page = playerPageForView(content);
+    if (!page) return NO;
+    for (UIView *panel in knownPanels) {
+        if ([[knownPanels objectForKey:panel] isEqualToString:@"canvas"] &&
+            panel.window == content.window && playerPageForView(panel) == page &&
+            hasVisibleVideo(panel.layer, fallback)) return YES;
+    }
+    return NO;
+}
+
 @interface LyssnaCoverFallback : UIImageView
 @property (nonatomic) NSTimer *observation;
 @property (nonatomic) NSURLSessionDataTask *request;
 @property (nonatomic) NSURL *requestedURL;
+@property (nonatomic) LyssnaArtworkPlayerView *canvas;
 @property (nonatomic) BOOL canvasCell;
 - (void)refresh;
 @end
@@ -692,6 +790,7 @@ static BOOL hasVisibleCover(UIView *view, UIView *fallback) {
         [self.request cancel];
         if (self.request) self.requestedURL = nil;
         self.request = nil;
+        [self.canvas stop];
         return;
     }
     __weak LyssnaCoverFallback *weakSelf = self;
@@ -706,13 +805,39 @@ static BOOL hasVisibleCover(UIView *view, UIView *fallback) {
 - (void)refresh {
     UIView *content = self.superview;
     if (!self.window || !content) return;
-    CGSize area = content.bounds.size;
-    CGFloat side = floor(MIN(area.width - 44, area.height - 36));
+    CGRect area = artworkArea(content, self.canvasCell);
+    CGFloat side = floor(MIN(CGRectGetWidth(area), CGRectGetHeight(area)));
     NSURL *url = coverImageURL(currentTrack[@"artwork"]);
-    BOOL hasArtwork = self.canvasCell ? hasVisibleVideo(content.layer) : hasVisibleCover(content, self);
-    self.hidden = side < 120 || !url || hasArtwork;
-    if (self.hidden) return;
-    self.frame = CGRectMake((area.width - side) / 2, (area.height - side) / 2, side, side);
+    BOOL nativeVideo = self.canvasCell && playerHasCanvas(content, self.layer);
+    BOOL nativeCover = hasVisibleCover(content, self);
+    NSURL *canvasURL = self.canvasCell && !nativeVideo ? playingCanvasURL() : nil;
+    self.hidden = CGRectIsNull(area) || side < 120 || nativeVideo || (!canvasURL && (nativeCover || !url));
+    if (self.hidden) {
+        [self.canvas stop];
+        return;
+    }
+
+    // Center the fallback in the area above the track information, even for full-height Canvas cells.
+    self.frame = CGRectMake(CGRectGetMidX(area) - side / 2, CGRectGetMidY(area) - side / 2, side, side);
+    if (canvasURL) {
+        if (!self.canvas) {
+            self.canvas = [LyssnaArtworkPlayerView new];
+            self.canvas.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+            self.canvas.frame = self.bounds;
+            [self addSubview:self.canvas];
+        }
+        [self.canvas setArtworkURL:canvasURL];
+        [self.canvas setPlaying:currentTrackPlaying && self.window.windowScene.activationState == UISceneActivationStateForegroundActive];
+    } else {
+        [self.canvas stop];
+    }
+    if (!url || nativeCover) {
+        [self.request cancel];
+        self.request = nil;
+        self.requestedURL = nil;
+        self.image = nil;
+        return;
+    }
     if ([url isEqual:self.requestedURL]) return;
 
     [self.request cancel];
@@ -1028,6 +1153,55 @@ static BOOL hookLyricsTransport(NSString *className) {
     return NO;
 }
 
+#pragma mark - Spotify Connect
+
+static IMP originalConnectName;
+static IMP originalConnectDeviceName;
+
+static NSString *connectName(id object, SEL selector) {
+    return [LyssnaConnectPublication displayName] ?: ((id (*)(id, SEL))originalConnectName)(object, selector);
+}
+
+static NSString *connectDeviceName(id object, SEL selector) {
+    NSString *name = readFlag(object, NSSelectorFromString(@"isSelf"), NO) ? [LyssnaConnectPublication displayName] : nil;
+    return name ?: ((id (*)(id, SEL))originalConnectDeviceName)(object, selector);
+}
+
+static void hookConnectPublication(void) {
+    installMethod(NSClassFromString(@"SPTCoreFullAuthenticatedScopeConfiguration"),
+                  NSSelectorFromString(@"deviceName"), "@@:", (IMP)connectName, &originalConnectName);
+    installMethod(NSClassFromString(@"SPTGaiaConnectDevice"),
+                  NSSelectorFromString(@"name"), "@@:", (IMP)connectDeviceName, &originalConnectDeviceName);
+
+    Class sessionClass = object_getClass(NSURLSession.sharedSession);
+    SEL data = @selector(dataTaskWithRequest:);
+    SEL dataWithCompletion = @selector(dataTaskWithRequest:completionHandler:);
+    SEL upload = @selector(uploadTaskWithRequest:fromData:);
+    SEL uploadWithCompletion = @selector(uploadTaskWithRequest:fromData:completionHandler:);
+    __block IMP originalData, originalDataWithCompletion, originalUpload, originalUploadWithCompletion;
+    IMP dataHook = imp_implementationWithBlock(^id(NSURLSession *session, NSURLRequest *request) {
+        LyssnaConnectPublication *updated = [LyssnaConnectPublication updateRequest:request uploadData:nil];
+        return ((id (*)(id, SEL, id))originalData)(session, data, updated.request ?: request);
+    });
+    IMP dataCompletionHook = imp_implementationWithBlock(^id(NSURLSession *session, NSURLRequest *request, id completion) {
+        LyssnaConnectPublication *updated = [LyssnaConnectPublication updateRequest:request uploadData:nil];
+        return ((id (*)(id, SEL, id, id))originalDataWithCompletion)(session, dataWithCompletion, updated.request ?: request, completion);
+    });
+    IMP uploadHook = imp_implementationWithBlock(^id(NSURLSession *session, NSURLRequest *request, NSData *body) {
+        LyssnaConnectPublication *updated = [LyssnaConnectPublication updateRequest:request uploadData:body];
+        return ((id (*)(id, SEL, id, id))originalUpload)(session, upload, updated.request ?: request, updated.uploadData ?: body);
+    });
+    IMP uploadCompletionHook = imp_implementationWithBlock(^id(NSURLSession *session, NSURLRequest *request, NSData *body, id completion) {
+        LyssnaConnectPublication *updated = [LyssnaConnectPublication updateRequest:request uploadData:body];
+        return ((id (*)(id, SEL, id, id, id))originalUploadWithCompletion)(
+            session, uploadWithCompletion, updated.request ?: request, updated.uploadData ?: body, completion);
+    });
+    if (!installMethod(sessionClass, data, "@@:@", dataHook, &originalData)) imp_removeBlock(dataHook);
+    if (!installMethod(sessionClass, dataWithCompletion, "@@:@@", dataCompletionHook, &originalDataWithCompletion)) imp_removeBlock(dataCompletionHook);
+    if (!installMethod(sessionClass, upload, "@@:@@", uploadHook, &originalUpload)) imp_removeBlock(uploadHook);
+    if (!installMethod(sessionClass, uploadWithCompletion, "@@:@@@", uploadCompletionHook, &originalUploadWithCompletion)) imp_removeBlock(uploadCompletionHook);
+}
+
 #pragma mark - Launch
 
 __attribute__((constructor))
@@ -1053,6 +1227,12 @@ static void installLyssna(void) {
         BOOL footer = hookLayout(PlayerFooter, ^(UIViewController *controller) { placeFooterEntry(controller); });
         hookLayout(PlayerPage, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
         hookLayout(CompactPlayer, ^(UIViewController *controller) { addLyricsAccessibilityAction(controller); });
+        hookLayout(PlayerInformation, ^(UIViewController *controller) {
+            UIViewController *page = controllerAncestor(controller, PlayerPage);
+            if (!page || !controller.viewIfLoaded.window) return;
+            if (!playerInformationViews) playerInformationViews = [NSMapTable weakToWeakObjectsMapTable];
+            [playerInformationViews setObject:controller.viewIfLoaded forKey:page];
+        });
         BOOL settings = hookLayout(PreferencesPage, ^(UIViewController *controller) { placeSettingsEntry(controller); });
         hookLayout(ProfilePage, ^(UIViewController *controller) {
             if (!controllerAncestor(controller.parentViewController, PreferencesPage)) placeSettingsEntry(controller);
@@ -1079,7 +1259,11 @@ static void installLyssna(void) {
         BOOL loaderLyrics = hookLyricsTransport(@"SPTDataLoaderService");
         BOOL httpLyrics = hookLyricsTransport(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession");
 
-        dispatch_async(dispatch_get_main_queue(), ^{ observeDeclutter(); });
+        hookConnectPublication();
+        dispatch_async(dispatch_get_main_queue(), ^{
+            observeDeclutter();
+            [LyssnaConnectPublication observeRoute];
+        });
         os_log_info(os_log_create("org.lyssna.spotify", "host"),
                     "Spotify %{public}@ hooks state=%{public}d subscription=%{public}d controls=%{public}d footer=%{public}d settings=%{public}d loaderLyrics=%{public}d httpLyrics=%{public}d",
                     spotifyVersion, state, subscription, controls, footer, settings, loaderLyrics, httpLyrics);

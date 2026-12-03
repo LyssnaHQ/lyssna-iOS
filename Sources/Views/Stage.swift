@@ -254,8 +254,7 @@ private struct StageView: View {
             if !wide, let song {
                 HStack(spacing: 10) {
                     if settings.showArtwork {
-                        CoverArt(song: song, radius: 5, motion: reduceMotion ? nil : artworkClip,
-                                 playing: session.playback.playing)
+                        CoverArt(song: song, radius: 5)
                             .frame(width: 39, height: 39)
                     }
                     songLabel(song, expanded: false)

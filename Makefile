@@ -7,6 +7,7 @@ SIM_ARCH ?= $(shell uname -m)
 SIM_SDK := $(shell /usr/bin/xcrun --sdk iphonesimulator --show-sdk-path)
 DEVICE_SDK := $(shell /usr/bin/xcrun --sdk iphoneos --show-sdk-path)
 SHARED := $(wildcard Sources/Core/*.swift Sources/Views/*.swift)
+HOST := $(wildcard Sources/Spotify/*.swift)
 RESOURCES := $(wildcard Assets/LyssnaResources/* Assets/LyssnaResources/Fonts/*)
 PREVIEW := $(BUILD)/LyssnaPreview.app
 DEVICE := $(BUILD)/Lyssna.dylib
@@ -32,8 +33,8 @@ $(BUILD)/SpotifyHooks.o: Sources/Spotify/SpotifyHooks.m Makefile
 	mkdir -p "$(BUILD)"
 	/usr/bin/xcrun --sdk iphoneos clang -isysroot "$(DEVICE_SDK)" -target arm64-apple-ios$(MIN_IOS) -fobjc-arc -O2 -Wall -Wextra -c "$<" -o "$@"
 
-$(DEVICE): $(SHARED) Sources/Spotify/SpotifyBridge.swift $(BUILD)/SpotifyHooks.o Makefile
-	/usr/bin/xcrun --sdk iphoneos swiftc -sdk "$(DEVICE_SDK)" -target arm64-apple-ios$(MIN_IOS) -swift-version 5 -module-name Lyssna -O -emit-library $(AVAILABILITY) -Xlinker -install_name -Xlinker @rpath/Lyssna.dylib -o "$@" $(SHARED) Sources/Spotify/SpotifyBridge.swift $(BUILD)/SpotifyHooks.o
+$(DEVICE): $(SHARED) $(HOST) $(BUILD)/SpotifyHooks.o Makefile
+	/usr/bin/xcrun --sdk iphoneos swiftc -sdk "$(DEVICE_SDK)" -target arm64-apple-ios$(MIN_IOS) -swift-version 5 -module-name Lyssna -O -emit-library $(AVAILABILITY) -Xlinker -install_name -Xlinker @rpath/Lyssna.dylib -o "$@" $(SHARED) $(HOST) $(BUILD)/SpotifyHooks.o
 
 ipa: device
 	@LYSSNA_BASE_IPA="$(LYSSNA_BASE_IPA)" python3 -B Scripts/build-ipa.py "$(SPOTIFY_IPA)" "$(LYSSNA_IPA_OUTPUT)" "$(DEVICE)" "$(CYAN)" "$(MIN_IOS)"
