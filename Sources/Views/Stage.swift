@@ -17,19 +17,22 @@ struct LyssnaRoot: View {
     var onFloat: (() -> Void)?
     var modeOverride: StageMode?
     var hostActions: [HostAction: () -> Void]
+    private let opensSongTiming: Bool
 
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
 
     init(session: LyssnaSession, initialScreen: LyssnaScreen = .lyrics,
          onClose: (() -> Void)? = nil, onFloat: (() -> Void)? = nil, modeOverride: StageMode? = nil,
-         hostActions: [HostAction: () -> Void] = [:], initialSheet: StageSheet? = nil) {
+         hostActions: [HostAction: () -> Void] = [:], initialSheet: StageSheet? = nil,
+         opensSongTiming: Bool = false) {
         self.session = session
         self.initialScreen = initialScreen
         self.onClose = onClose
         self.onFloat = onFloat
         self.modeOverride = modeOverride
         self.hostActions = hostActions
+        self.opensSongTiming = opensSongTiming
         _sheet = State(initialValue: initialSheet)
         _preferences = ObservedObject(wrappedValue: session.preferences)
     }
@@ -39,7 +42,7 @@ struct LyssnaRoot: View {
             switch initialScreen {
             case .lyrics:
                 StageView(session: session, preferences: preferences, show: { sheet = $0 }, close: onClose,
-                          float: onFloat, modeOverride: modeOverride)
+                          float: onFloat, modeOverride: modeOverride, opensSongTiming: opensSongTiming)
                     .sheet(item: $sheet) { sheet in
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
@@ -94,6 +97,7 @@ private struct StageView: View {
     var close: (() -> Void)?
     var float: (() -> Void)?
     var modeOverride: StageMode?
+    var opensSongTiming = false
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -103,8 +107,8 @@ private struct StageView: View {
     @State private var dragOffset = CGSize.zero
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
-    @State private var showSync = false
     @State private var quickMenu: QuickMenu?
+    @State private var playbackNotice = false
     @State private var controlsVisible = true
     @State private var lastInteraction = 0
     @GestureState private var dragging = CGSize.zero
@@ -113,7 +117,9 @@ private struct StageView: View {
     private var mode: StageMode { modeOverride ?? settings.mode }
     private var song: Song? { session.playback.song }
 
-    private var hidesIdleControls: Bool { mode == .cinema && !voiceOver && session.playback.playing && !showSync && quickMenu == nil }
+    private var hidesIdleControls: Bool {
+        mode == .cinema && !voiceOver && session.playback.playing && quickMenu == nil && prompt == nil
+    }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
 
     private var artworkClip: URL? {
@@ -190,8 +196,7 @@ private struct StageView: View {
         .modifier(LyricTranslationModifier(request: translation, completed: finishTranslation))
         .onChange(of: song?.uri) { _, _ in
             translation = nil
-            showSync = false
-            quickMenu = nil
+            quickMenu = opensSongTiming && song != nil ? .timing : nil
             revealControls()
         }
         .task(id: CinemaActivity(hidesControls: hidesIdleControls, interaction: lastInteraction)) {
@@ -200,9 +205,18 @@ private struct StageView: View {
             try? await Task.sleep(for: .seconds(3.6))
             if !Task.isCancelled { controlsVisible = false }
         }
-        .alert("Translation", isPresented: present($translationNotice), actions: {
-            Button("OK", role: .cancel) { translationNotice = nil }
-        }, message: { Text(translationNotice ?? "") })
+        .lyssnaPrompt(prompt) {
+            if playbackNotice { playbackNotice = false }
+            else { translationNotice = nil }
+        }
+    }
+
+    private var prompt: LyssnaPrompt? {
+        if playbackNotice {
+            return LyssnaPrompt(title: "Playback action unavailable",
+                                message: "Spotify couldn’t complete that playback action.")
+        }
+        return translationNotice.map { LyssnaPrompt(title: "Translation", message: $0) }
     }
 
     private struct CinemaActivity: Equatable {
@@ -236,11 +250,7 @@ private struct StageView: View {
             }
             if let song, session.lyricsForDisplay(settings).map({ !$0.instrumental && $0.timing != .text }) == true {
                 LyricControl(icon: "metronome", label: "Adjust lyrics timing",
-                             selected: (settings.songOffsets[song.uri] ?? 0) != 0) { showSync.toggle() }
-                    .popover(isPresented: $showSync, arrowEdge: .top) {
-                        SongSyncPanel(preferences: preferences, song: song)
-                            .presentationCompactAdaptation(.popover)
-                    }
+                             selected: (settings.songOffsets[song.uri] ?? 0) != 0) { quickMenu = .timing }
             }
             LyricControl(icon: "ellipsis", label: "Lyrics menu") { quickMenu = .tools }
         }
@@ -248,6 +258,7 @@ private struct StageView: View {
 
     private enum QuickMenu: String {
         case tools = "Lyssna Lyrics", layout = "Lyrics layout", effects = "Effects", sources = "Lyric source"
+        case timing = "Song timing"
     }
 
     private func quickPanel(_ menu: QuickMenu, includingEffects: Bool, maxHeight: CGFloat) -> some View {
@@ -259,6 +270,7 @@ private struct StageView: View {
         case .layout: rows = StageMode.allCases.count + (session.preview && separateWindow ? 1 : 0)
         case .effects: rows = LyricEffect.allCases.count + (canTranslate ? 1 : 0)
         case .sources: rows = settings.enabledSources.count + 1
+        case .timing: rows = 4
         }
         return LyssnaActionPanel(title: menu.rawValue, height: min(CGFloat(rows * 46 + 10), maxHeight),
                                  back: back, close: { quickMenu = nil }) {
@@ -311,6 +323,8 @@ private struct StageView: View {
                         }
                     }
                 }
+            case .timing:
+                if let song { SongSyncPanel(preferences: preferences, song: song) }
             }
         }
     }
@@ -390,7 +404,8 @@ private struct StageView: View {
 
     private func transport(compact: Bool) -> some View {
         StageTransport(playback: session.playback, interfaceFont: settings.interfaceFont, compact: compact,
-                       action: { show(.track) }, onInteraction: revealControls)
+                       action: { show(.track) }, onInteraction: revealControls,
+                       onFailure: { playbackNotice = true })
             .modifier(ImmersiveControls(visible: showControls))
     }
 
@@ -428,7 +443,7 @@ private struct StageView: View {
                 .id(song?.uri)
             }
         case .loading:
-            ProgressView("Looking up lyrics").frame(maxWidth: .infinity, maxHeight: .infinity)
+            LoadingLyrics(fontSize: settings.fontSize)
         case .noSong:
             LyssnaMessage("Play something you love", icon: "music.note", detail: "Your lyrics will appear here.")
         case .unavailable:
@@ -493,7 +508,7 @@ private struct StageView: View {
         let maxY = max(0, (size.height - 240) / 2 - 18)
         return ZStack {
             if let song, settings.showArtwork {
-                CoverArt(song: song, radius: 44)
+                CoverArt(song: song, radius: 9)
                     .frame(width: min(size.width * 0.70, size.height * 0.53))
                     .opacity(0.55)
             }
@@ -522,7 +537,6 @@ private struct StageView: View {
 private struct SongSyncPanel: View {
     @ObservedObject var preferences: LyssnaPreferences
     let song: Song
-    @Environment(\.dismiss) private var dismiss
 
     private var millisecondDelay: Int {
         Int(((preferences.values.songOffsets[song.uri] ?? 0) * 1_000).rounded())
@@ -530,15 +544,10 @@ private struct SongSyncPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            HStack {
-                Text("Song timing").font(preferences.values.interfaceFont.styled(.headline, size: 17, weight: .bold))
-                    .accessibilityAddTraits(.isHeader)
-                Spacer()
-                Button("Done") { dismiss() }
-            }
-            Text(song.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(1)
+            Text(song.title).font(preferences.values.interfaceFont.styled(.subheadline, size: 15, weight: .semibold))
+                .foregroundStyle(LyssnaSurface.muted).lineLimit(2)
             Text(String(format: "%+d ms", millisecondDelay))
-                .font(.title2.monospacedDigit().weight(.semibold))
+                .font(preferences.values.interfaceFont.styled(.title2, size: 21, weight: .bold).monospacedDigit())
                 .accessibilityLabel("Song delay")
                 .accessibilityValue(Text(String(format: "%+d milliseconds", millisecondDelay)))
             HStack {
@@ -553,10 +562,9 @@ private struct SongSyncPanel: View {
             Button("Reset song timing") { setDelay(0) }
                 .disabled(millisecondDelay == 0)
         }
-        .padding(16)
-        .frame(idealWidth: 258)
+        .padding(11)
+        .frame(maxWidth: .infinity, alignment: .leading)
         .font(preferences.values.interfaceFont.styled(.subheadline, size: 15))
-        .presentationBackground(LyssnaColor.panel)
         .tint(LyssnaColor.accent)
     }
 
@@ -600,7 +608,7 @@ struct LyricPanel<Handle: View>: View {
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
-                    LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
             }
         }
         .padding(.horizontal, 15)
@@ -612,7 +620,7 @@ struct LyricPanel<Handle: View>: View {
     @ViewBuilder private var caption: some View {
         switch session.state {
         case .loading:
-            ProgressView("Looking up lyrics").font(.callout)
+            LoadingLyrics(compact: true)
         case .noSong:
             Text("Play a song to see lyrics").font(.callout)
         case .unavailable, .failed:
@@ -742,9 +750,9 @@ struct StageTransport: View {
     let compact: Bool
     var action: () -> Void
     var onInteraction: () -> Void
+    var onFailure: () -> Void
 
     @State private var scrub: Double?
-    @State private var transportFailed = false
 
     var body: some View {
         TimelineView(.animation(minimumInterval: 0.17, paused: !playback.playing)) { _ in
@@ -769,7 +777,7 @@ struct StageTransport: View {
                             scrub = value
                         } commit: { value in
                             onInteraction()
-                            transportFailed = !playback.seek(value)
+                            if !playback.seek(value) { onFailure() }
                             scrub = nil
                         } cancel: {
                             scrub = nil
@@ -780,9 +788,6 @@ struct StageTransport: View {
                     .foregroundStyle(.white.opacity(0.59))
                 }
             }
-            .alert("Playback action unavailable", isPresented: $transportFailed) {
-                Button("OK", role: .cancel) {}
-            }
         }
         .onChange(of: playback.song?.uri) { _, _ in scrub = nil }
     }
@@ -790,7 +795,7 @@ struct StageTransport: View {
     private func command(_ command: PlaybackCommand, icon: String, label: String, emphasized: Bool = false) -> some View {
         Button {
             onInteraction()
-            transportFailed = !playback.command(command)
+            if !playback.command(command) { onFailure() }
         } label: {
             if emphasized {
                 Image(systemName: icon)

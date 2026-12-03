@@ -175,6 +175,7 @@ extension View {
 
 struct LyssnaButtonStyle: ButtonStyle {
     var primary = false
+    var destructive = false
     @Environment(\.isEnabled) private var enabled
     @Environment(\.lyssnaInterfaceFont) private var font
 
@@ -185,10 +186,15 @@ struct LyssnaButtonStyle: ButtonStyle {
             .padding(.vertical, 7)
             .frame(minHeight: 36)
             .foregroundStyle(primary ? Color.black : Color.white)
-            .background(primary ? Color(white: configuration.isPressed ? 0.87 : 1)
-                                : (configuration.isPressed ? LyssnaSurface.hover : LyssnaSurface.field),
+            .background(fill(pressed: configuration.isPressed),
                         in: .rect(cornerRadius: LyssnaSurface.corner))
             .opacity(enabled ? 1 : 0.42)
+    }
+
+    private func fill(pressed: Bool) -> Color {
+        if destructive { return LyssnaColor.rgb(pressed ? 0x8f2e32 : 0xa9373c) }
+        if primary { return Color(white: pressed ? 0.87 : 1) }
+        return pressed ? LyssnaSurface.hover : LyssnaSurface.field
     }
 }
 
@@ -259,20 +265,20 @@ struct LyssnaRange: View {
     var body: some View {
         ViewThatFits(in: .horizontal) {
             HStack(spacing: 12) {
-                readout
+                readout(fixedTitle: true)
                 bar.frame(width: 168)
             }
             VStack(alignment: .leading, spacing: 0) {
-                readout
+                readout(fixedTitle: false)
                 bar
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private var readout: some View {
+    private func readout(fixedTitle: Bool) -> some View {
         HStack(spacing: 7) {
-            Text(title).fixedSize(horizontal: true, vertical: false)
+            Text(title).fixedSize(horizontal: fixedTitle, vertical: false)
             Spacer(minLength: 3)
             Text(format(value)).monospacedDigit().foregroundStyle(LyssnaSurface.muted)
         }

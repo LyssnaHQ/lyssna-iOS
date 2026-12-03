@@ -5,6 +5,7 @@ import SwiftUI
     @State private var showCreator = false
     @State private var menuVisible = ProcessInfo.processInfo.arguments.contains("--menu")
     @State private var menuOpenedSettings = false
+    @State private var showConfirmation = ProcessInfo.processInfo.arguments.contains("--confirmation")
     private let arguments = ProcessInfo.processInfo.arguments
 
     private var initialSheet: StageSheet? {
@@ -22,8 +23,12 @@ import SwiftUI
     var body: some Scene {
         WindowGroup {
             LyssnaRoot(session: demo.session, initialScreen: arguments.contains("--settings") ? .settings : .lyrics,
-                       modeOverride: mode, initialSheet: initialSheet)
+                       modeOverride: mode, initialSheet: initialSheet, opensSongTiming: arguments.contains("--timing"))
                 .overlay {
+                    if arguments.contains("--loading") {
+                        LoadingLyrics().padding(.horizontal, 20).padding(.vertical, 60)
+                            .background(LyssnaColor.panel.ignoresSafeArea())
+                    }
                     if menuVisible {
                         LyssnaEntryMenu(atBottom: false, close: { menuVisible = false }) { settings in
                             menuVisible = false
@@ -31,6 +36,10 @@ import SwiftUI
                         }
                     }
                 }
+                .lyssnaPrompt(showConfirmation
+                    ? LyssnaPrompt(title: "Remove saved lyrics?", message: "Afterlight", button: "Remove",
+                                  cancel: "Cancel", destructive: true)
+                    : nil) { showConfirmation = false }
                 .sheet(isPresented: $menuOpenedSettings) { SettingsScreen(session: demo.session) }
                 .task {
                     demo.start(playing: arguments.contains("--play"))

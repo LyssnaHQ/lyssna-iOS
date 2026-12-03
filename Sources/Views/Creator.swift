@@ -12,7 +12,7 @@ struct CreatorScreen: View {
     @State private var selected: UUID?
     @State private var selectedWord: Int?
     @State private var wordText = ""
-    @State private var resetWords = false
+    @State private var resetWordsLine: UUID?
     @State private var useLocalAudio = false
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
@@ -129,7 +129,6 @@ struct CreatorScreen: View {
             }
         }
         .preferredColorScheme(.dark)
-        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
         .task(id: session.playback.song?.uri) { start() }
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
@@ -149,15 +148,28 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
-        .alert("TTML Creator", isPresented: present($notice), actions: {
-            Button("OK", role: .cancel) { notice = nil }
-        }, message: { Text(notice ?? "") })
-        .confirmationDialog("Submit lyrics to Lyssna?", isPresented: $showSubmit, titleVisibility: .visible) {
-            Button("Submit to Lyssna") { send() }
-            Button("Cancel", role: .cancel) {}
-        } message: {
-            Text("This uploads the timed lyrics and Spotify song metadata to Lyssna for publication or review.")
+        .lyssnaPrompt(prompt, dismiss: dismissPrompt)
+        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+    }
+
+    private var prompt: LyssnaPrompt? {
+        if let id = resetWordsLine, let line = document.lines.first(where: { $0.id == id }) {
+            let message = line.text.stripped.isEmpty ? nil : line.text
+            return LyssnaPrompt(title: "Reset every piece in this line?", message: message, button: "Reset word timing",
+                                cancel: "Cancel", destructive: true) { clearWordTimes(id) }
         }
+        if showSubmit {
+            return LyssnaPrompt(title: "Submit lyrics to Lyssna?",
+                                message: "This uploads the timed lyrics and Spotify song metadata to Lyssna for publication or review.",
+                                button: "Submit to Lyssna", cancel: "Cancel") { send() }
+        }
+        return notice.map { LyssnaPrompt(title: "TTML Creator", message: $0) }
+    }
+
+    private func dismissPrompt() {
+        if resetWordsLine != nil { resetWordsLine = nil }
+        else if showSubmit { showSubmit = false }
+        else { notice = nil }
     }
 
     private func trackHeader(_ song: Song) -> some View {
@@ -267,24 +279,44 @@ struct CreatorScreen: View {
 
     private var lineList: some View {
         LyssnaSection("Lines · \(document.lines.count)") {
-            ForEach(document.lines) { line in
+            ForEach(Array(document.lines.enumerated()), id: \.element.id) { index, line in
+                let current = line.id == selected
                 Button {
                     select(line)
                 } label: {
-                    HStack {
-                        Image(systemName: line.id == selected ? "largecircle.fill.circle" : "circle")
-                            .foregroundStyle(line.id == selected ? LyssnaColor.accent : LyssnaSurface.muted)
+                    HStack(spacing: 9) {
+                        Text("\(index + 1)")
+                            .font(.caption.monospacedDigit())
+                            .frame(minWidth: 25)
+                            .foregroundStyle(LyssnaSurface.muted)
                             .accessibilityHidden(true)
-                        Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
-                        Spacer()
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
+                            if line.backing {
+                                Text("Backing vocal").font(.caption2).foregroundStyle(LyssnaSurface.muted)
+                            }
+                        }
+                        Spacer(minLength: 0)
                         if line.end > line.start {
-                            Text(String(format: "%.2f", line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(String(format: "%.2f", line.start))
+                                .font(.caption.monospacedDigit())
+                                .foregroundStyle(LyssnaSurface.muted)
                         }
                     }
+                    .padding(.horizontal, 8)
+                    .padding(.vertical, 4)
+                    .frame(minHeight: 44)
+                    .background(alignment: .leading) {
+                        Rectangle().fill(current ? LyssnaColor.accent : LyssnaSurface.rule).frame(width: 3)
+                    }
+                    .background(.white.opacity(current ? 0.075 : 0.032))
+                    .clipShape(.rect(cornerRadius: LyssnaSurface.corner))
+                    .overlay { RoundedRectangle(cornerRadius: LyssnaSurface.corner).strokeBorder(LyssnaSurface.rule) }
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .accessibilityAddTraits(line.id == selected ? [.isSelected] : [])
+                .accessibilityAddTraits(current ? [.isSelected] : [])
+                .listRowSeparator(.hidden)
             }
             .onDelete { offsets in
                 recordEdit()
@@ -449,15 +481,13 @@ struct CreatorScreen: View {
             }
             if line.words.contains(where: \.hasOnset) {
                 Button {
-                    resetWords = true
+                    focusedTime = nil
+                    resetWordsLine = line.id
                 } label: {
                     Image(systemName: "arrow.counterclockwise")
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("Reset word timing")
-                .confirmationDialog("Reset every piece in this line?", isPresented: $resetWords, titleVisibility: .visible) {
-                    Button("Reset word timing", role: .destructive) { clearWordTimes(line.id) }
-                }
             }
         }
     }

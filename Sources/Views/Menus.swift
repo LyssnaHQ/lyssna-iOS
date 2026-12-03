@@ -551,15 +551,9 @@ private struct LyricFilesView: View {
         .fileExporter(isPresented: $exporting, document: export, contentType: exportType, defaultFilename: exportName) { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
-        .alert("Lyrics library", isPresented: present($notice), actions: {
-            Button("OK", role: .cancel) { notice = nil }
-        }, message: { Text(notice ?? "") })
-        .confirmationDialog("Remove saved lyrics?", isPresented: present($removal), titleVisibility: .visible,
-                            presenting: removal) { record in
-            Button("Remove", role: .destructive) {
-                do { try library.remove(record.id); session.localLyricsChanged() }
-                catch { notice = error.localizedDescription }
-            }
+        .lyssnaPrompt(prompt) {
+            if removal != nil { removal = nil }
+            else { notice = nil }
         }
         .sheet(item: $assignment) { issue in
             TrackAssignment(filename: issue.name) { track in
@@ -569,6 +563,22 @@ private struct LyricFilesView: View {
                 session.localLyricsChanged()
             }
         }
+    }
+
+    private var prompt: LyssnaPrompt? {
+        if let record = removal {
+            let name = record.song.title.stripped.isEmpty ? record.name : record.song.title
+            return LyssnaPrompt(title: "Remove saved lyrics?", message: name, button: "Remove",
+                                cancel: "Cancel", destructive: true) {
+                do {
+                    try library.remove(record.id)
+                    session.localLyricsChanged()
+                } catch {
+                    notice = error.localizedDescription
+                }
+            }
+        }
+        return notice.map { LyssnaPrompt(title: "Lyrics library", message: $0) }
     }
 
     private func matches(_ record: SavedLyrics) -> Bool {
@@ -663,17 +673,11 @@ private struct SettingsTransferScreen: View {
         .fileExporter(isPresented: $exporting, document: export, contentType: .json, defaultFilename: "Lyssna Settings") { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
-        .alert("Settings transfer", isPresented: present($notice), actions: {
-            Button("OK", role: .cancel) { notice = nil }
-        }, message: { Text(notice ?? "") })
+        .lyssnaNotice("Settings transfer", message: $notice)
     }
 }
 
 let lyricTypes: [UTType] = [.xml, .plainText, .json] + ["ttml", "lrc"].compactMap { UTType(filenameExtension: $0) }
-
-func present<Value>(_ value: Binding<Value?>) -> Binding<Bool> {
-    Binding(get: { value.wrappedValue != nil }, set: { if !$0 { value.wrappedValue = nil } })
-}
 
 func externalData(_ url: URL, maxBytes: Int) throws -> Data {
     let accessed = url.startAccessingSecurityScopedResource()

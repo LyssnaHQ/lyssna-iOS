@@ -30,6 +30,7 @@ xcrun simctl launch booted org.lyssna.preview
 Select one booted device or replace `booted` with a device ID if several are running. The preview uses original fixture lyrics and a playback clock. It supports iPhone, iPad, and an extra Cinema window when the Simulator supports multiple windows. The Spotify device IPA needs physical hardware. [Apple’s Simulator and device guide](https://developer.apple.com/documentation/Xcode/running-your-app-on-simulated-or-physical-devices)
 
 Append `--play` to play the fixture. Use `--settings`, `--creator`, `--files`, `--track`, `--cinema`, `--floating`, or `--menu` to open a specific view.
+Use `--timing`, `--loading`, or `--confirmation` to preview those states.
 
 Build a local package with Python 3.11 or later, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
 

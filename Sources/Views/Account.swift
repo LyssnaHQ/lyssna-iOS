@@ -32,6 +32,7 @@ struct LyssnaAccountScreen: View {
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                     Button("Connect account") { connect() }
+                        .buttonStyle(LyssnaButtonStyle(primary: true))
                         .disabled(pasted.stripped.isEmpty)
                     Button("Start over", role: .cancel) { pending = nil; pasted = "" }
                 } else {
@@ -42,9 +43,13 @@ struct LyssnaAccountScreen: View {
                             openURL(signIn.url)
                         }
                     }
+                    .buttonStyle(LyssnaButtonStyle(primary: true))
                     .disabled(!saved.accountAvailable || session.preview)
                 }
-                if busy { ProgressView() }
+                if busy {
+                    ProgressView("Updating account").tint(.white)
+                        .font(.footnote)
+                }
             }
 
             LyssnaSection {
@@ -63,6 +68,7 @@ struct LyssnaAccountScreen: View {
                         profile = try await session.service.profile()
                     }
                 }
+                .buttonStyle(LyssnaButtonStyle(primary: true))
                 .disabled(configuration == saved)
             } header: {
                 Text("Provider access")
@@ -80,9 +86,7 @@ struct LyssnaAccountScreen: View {
                 catch { notice = error.localizedDescription }
             }
         }
-        .alert("Lyssna account", isPresented: present($notice), actions: {
-            Button("OK", role: .cancel) { notice = nil }
-        }, message: { Text(notice ?? "") })
+        .lyssnaNotice("Lyssna account", message: $notice)
     }
 
     private func publicField(_ title: String, text: Binding<String>) -> some View {
