@@ -7,6 +7,8 @@ actor RemoteLyrics {
     private var retryAfter = [LyricSource: Date]()
     private var lastSpicyKey: String?
     private var recordingCodeCache = [String: (codes: [String], expires: Date)]()
+    private var communityRequests = [URL: Task<LyricsHTTP.Reply?, any Error>]()
+    private var winterCache = [URL: (schedule: WinterSchedule?, expires: Date)]()
 
     init(lyssna: LyssnaService = .shared) { self.lyssna = lyssna }
 
@@ -44,6 +46,22 @@ actor RemoteLyrics {
     }
 
     private func community(for song: Song) async throws -> LyricDocument? {
+        guard let endpoint = communityEndpoint(for: song),
+              let reply = try await communityReply(endpoint), reply.status != 404 else { return nil }
+        let view = try reply.decode(LyssnaLyricsReply.self)
+        guard view.source == nil || view.source == "lyssna" else { return nil }
+        return try fromLyssna(view, source: .lyssna, duration: song.duration)
+    }
+
+    func winterSchedule(for song: Song) async throws -> WinterSchedule? {
+        guard let endpoint = communityEndpoint(for: song) else { return nil }
+        let url = LyricsHTTP.url(host: "api.lyssna.org", path: endpoint.path, query: endpoint.query)
+        if let cached = winterCache[url], cached.expires > Date() { return cached.schedule }
+        guard let reply = try await communityReply(endpoint) else { return nil }
+        return (try? reply.decode(WinterReply.self))?.gimmicks?.winter
+    }
+
+    private func communityEndpoint(for song: Song) -> (path: String, query: [URLQueryItem])? {
         let path: String
         var query = timedQuery("lyssna", duration: song.duration)
         if let id = song.spotifyID {
@@ -54,10 +72,24 @@ actor RemoteLyrics {
         } else {
             return nil
         }
-        guard let reply = try await lyssna.lookup(path, query: query) else { return nil }
-        let view = try reply.decode(LyssnaLyricsReply.self)
-        guard view.source == nil || view.source == "lyssna" else { return nil }
-        return try fromLyssna(view, source: .lyssna, duration: song.duration)
+        return (path, query)
+    }
+
+    private func communityReply(_ endpoint: (path: String, query: [URLQueryItem])) async throws -> LyricsHTTP.Reply? {
+        let url = LyricsHTTP.url(host: "api.lyssna.org", path: endpoint.path, query: endpoint.query)
+        if let pending = communityRequests[url] { return try await pending.value }
+        let task = Task { try await lyssna.lookup(endpoint.path, query: endpoint.query, includingMiss: true) }
+        communityRequests[url] = task
+        defer { communityRequests[url] = nil }
+        let reply = try await task.value
+        if let reply {
+            if winterCache.count >= 128, let oldest = winterCache.min(by: { $0.value.expires < $1.value.expires })?.key {
+                winterCache.removeValue(forKey: oldest)
+            }
+            let season = (try? reply.decode(WinterReply.self))?.gimmicks?.winter
+            winterCache[url] = (season, Date().addingTimeInterval(300))
+        }
+        return reply
     }
 
     private func apple(for song: Song) async throws -> LyricDocument? {
@@ -132,6 +164,7 @@ actor RemoteLyrics {
             for index in document.lines.indices { document.lines[index].words = [] }
         }
         if let credit = view.credit?.text?.stripped, !credit.isEmpty { document.credit = credit }
+        document.winterSchedule = view.gimmicks?.winter
         document.contributors = Array(Set(document.contributors + (view.contributors ?? []).compactMap(\.username))).sorted()
         if source == .lyssna, view.song?.id != nil || view.contributors != nil {
             document.attribution = LyssnaAttribution(songID: view.song?.id.flatMap(UUID.init(uuidString:)),
@@ -387,12 +420,13 @@ private struct LyssnaLyricsReply: Decodable {
     var credit: Credit?
     var contributors: [Contributor]?
     var revisionID: String?
+    var gimmicks: WinterReply.Gimmicks?
     var ttml: String?
     var offset: Double?
     var timing: String?
 
     enum CodingKeys: String, CodingKey {
-        case source, song, appleID = "apple_id", isrc, instrumental, credit, contributors, ttml
+        case source, song, appleID = "apple_id", isrc, instrumental, credit, contributors, ttml, gimmicks
         case offset = "offset_ms", timing = "timing_kind", revisionID = "revision_id"
     }
 }

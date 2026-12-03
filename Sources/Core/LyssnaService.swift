@@ -22,8 +22,9 @@ struct LyssnaConfiguration: Codable, Equatable, Sendable {
         return LyssnaConfiguration(
             projectKey: projectKey,
             clientID: Bundle.main.object(forInfoDictionaryKey: "LyssnaClientID") as? String ?? "",
-            spicyKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaSpicyKey") as? String ?? "",
-            allowAppleArtwork: false
+            spicyKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaSpicyKey") as? String
+                ?? "sl_pk_2bickG_gRxepd6CvYUPwUpsMcLWaOE9zJ3mdk9fEF8Y",
+            allowAppleArtwork: true
         )
     }
 
@@ -99,6 +100,7 @@ actor LyssnaService {
         let bundled = (try? LyssnaConfiguration.bundled().validated()) ?? LyssnaConfiguration()
         var resolved = stored.flatMap { try? JSONDecoder().decode(LyssnaConfiguration.self, from: $0) } ?? bundled
         if resolved.projectKey.stripped.isEmpty { resolved.projectKey = bundled.projectKey }
+        if resolved.spicyKey.stripped.isEmpty { resolved.spicyKey = bundled.spicyKey }
         config = resolved
     }
 
@@ -106,7 +108,11 @@ actor LyssnaService {
 
     func configure(_ value: LyssnaConfiguration) throws {
         var updated = try value.validated()
-        if updated.projectKey.isEmpty { updated.projectKey = try LyssnaConfiguration.bundled().validated().projectKey }
+        if updated.projectKey.isEmpty || updated.spicyKey.isEmpty {
+            let bundled = try LyssnaConfiguration.bundled().validated()
+            if updated.projectKey.isEmpty { updated.projectKey = bundled.projectKey }
+            if updated.spicyKey.isEmpty { updated.spicyKey = bundled.spicyKey }
+        }
         let encoded = try JSONEncoder().encode(updated)
 
         if updated.projectKey != config.projectKey || updated.clientID != config.clientID {
@@ -271,10 +277,10 @@ actor LyssnaService {
             : "\(title) is waiting for review on Lyssna.")
     }
 
-    func lookup(_ path: String, query: [URLQueryItem] = []) async throws -> LyricsHTTP.Reply? {
+    func lookup(_ path: String, query: [URLQueryItem] = [], includingMiss: Bool = false) async throws -> LyricsHTTP.Reply? {
         guard config.lyricsAvailable else { return nil }
         let reply = try await api(path, query: query)
-        if reply.status == 404 { return nil }
+        if reply.status == 404 { return includingMiss ? reply : nil }
         try requireSuccess(reply, fallback: "Couldn’t load lyrics from Lyssna.")
         return reply
     }

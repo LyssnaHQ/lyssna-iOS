@@ -13,6 +13,8 @@ struct LyricReader: View {
     @State private var following = true
     @State private var scrollPosition: ReaderTarget?
     @State private var timing = ReaderTiming()
+    @State private var atEnd = false
+    private let glowBleed: CGFloat = 40
 
     var body: some View {
         if document.instrumental {
@@ -28,6 +30,8 @@ struct LyricReader: View {
             let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
 
             GeometryReader { bounds in
+                let width = bounds.size.width
+                let bleed = min(glowBleed, width * 0.22)
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(reading.items) { item in
@@ -35,19 +39,23 @@ struct LyricReader: View {
                                 countdown(gap).padding(.bottom, gap.appears(at: time) && !reviewing ? spacing : 0)
                             } else {
                                 lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
-                                    .padding(.bottom, spacing)
+                                    .padding(.bottom, item.index == reading.lines.count - 1 ? 12 : spacing)
                             }
                         }
                         if showsEndCredits { endCredits }
                     }
                     .scrollTargetLayout()
+                    .frame(width: max(0, width - 8), alignment: .topLeading)
                     .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
-                    .padding(.bottom, timed ? max(32, bounds.size.height * 0.49) : 12)
-                    .padding(.horizontal, 4)
+                    .padding(.bottom, 16)
+                    .padding(.horizontal, 4 + bleed)
+                    .background { ReaderScrollLimit().accessibilityHidden(true) }
                 }
                 .defaultScrollAnchor(.top)
                 .scrollPosition(id: $scrollPosition, anchor: .center)
                 .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .modifier(ReaderEndVisibility { atEnd = $0 })
                 .modifier(ManualLyricScroll {
                     if timed { following = false }
                 })
@@ -78,9 +86,12 @@ struct LyricReader: View {
                                 .background(LyssnaColor.panel, in: .capsule)
                         }
                         .buttonStyle(.plain)
-                        .padding(5)
+                        .padding(.vertical, 5)
+                        .padding(.trailing, 5 + bleed)
                     }
                 }
+                .frame(width: width + 2 * bleed)
+                .offset(x: -bleed)
             }
         }
     }
@@ -109,7 +120,7 @@ struct LyricReader: View {
             LinearGradient(stops: [.init(color: .clear, location: 0),
                                    .init(color: .black, location: 0.035),
                                    .init(color: .black, location: 0.94),
-                                   .init(color: .clear, location: 1)],
+                                   .init(color: atEnd ? .black : .clear, location: 1)],
                            startPoint: .top, endPoint: .bottom)
         }
     }
@@ -173,6 +184,44 @@ struct LyricReader: View {
             let spring = Animation.interpolatingSpring(mass: 1, stiffness: motion.scrollFrequency * motion.scrollFrequency,
                                                       damping: 2 * motion.scrollFrequency * motion.scrollDamping)
             withAnimation(spring) { scrollPosition = target }
+        }
+    }
+}
+
+private struct ReaderScrollLimit: UIViewRepresentable {
+    func makeUIView(context: Context) -> Marker { Marker() }
+
+    func updateUIView(_ view: Marker, context: Context) { view.limitBounce() }
+
+    final class Marker: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            limitBounce()
+        }
+
+        func limitBounce() {
+            var parent = superview
+            while let view = parent {
+                if let scroll = view as? UIScrollView {
+                    scroll.bounces = false
+                    return
+                }
+                parent = view.superview
+            }
+        }
+    }
+}
+
+private struct ReaderEndVisibility: ViewModifier {
+    let change: (Bool) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content.onScrollGeometryChange(for: Bool.self) { geometry in
+                geometry.visibleRect.maxY >= geometry.contentSize.height - 18
+            } action: { _, atEnd in change(atEnd) }
+        } else {
+            content
         }
     }
 }
@@ -350,7 +399,7 @@ private struct LyricRow: View, Equatable {
                 TimedLine(words: line.words, time: time, font: font, em: points, accent: accent, alignment: alignment,
                           highlight: !reviewing && settings.effects.contains(.highlighter),
                           style: style, estimated: estimated, sung: past, wordCase: wordCase,
-                          markerRGB: settings.highlighterRGB, sungOpacity: sung, unsungOpacity: unsung)
+                          markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end

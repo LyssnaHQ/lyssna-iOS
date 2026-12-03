@@ -153,6 +153,7 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
                     info.pop("CFBundleIconName", None)
                     info.pop("CFBundleAlternateIcons", None)
                     info.update(icon_metadata)
+                    info.setdefault("NSMotionUsageDescription", "Lyssna uses device motion to move the words in Space Gravity.")
                 expected[entry.filename] = (spotify_version, spotify_build)
                 target.writestr(metadata, plistlib.dumps(info, fmt=plistlib.FMT_BINARY, sort_keys=False), compress_type=zipfile.ZIP_DEFLATED)
             else:

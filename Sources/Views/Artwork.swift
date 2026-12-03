@@ -4,6 +4,9 @@ import SwiftUI
 struct CoverArt: View {
     var song: Song?
     var radius: CGFloat = 22
+    var motion: URL?
+    var playing = false
+    @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
         Group {
@@ -17,6 +20,9 @@ struct CoverArt: View {
             }
         }
         .aspectRatio(1, contentMode: .fit)
+        .overlay {
+            if let motion { ArtworkLoop(url: motion, playing: playing && scenePhase == .active) }
+        }
         .clipShape(.rect(cornerRadius: radius))
         .accessibilityHidden(true)
     }
@@ -44,8 +50,6 @@ struct StageBackdrop: View {
     var song: Song?
     var background: StageBackground
     var motionCover: URL?
-    var gravity: Bool
-    var focus: CGPoint
     var brightness = 1.0
     var extraBlur = 0.0
     var videoInArtworkLane = false
@@ -93,9 +97,6 @@ struct StageBackdrop: View {
                         .init(color: .black.opacity(0.24), location: 0.40),
                         .init(color: .black.opacity(0.78), location: 1)
                     ], startPoint: .top, endPoint: .bottom)
-                }
-                if gravity && !reduceMotion {
-                    GravityField(focus: focus)
                 }
             }
             .frame(width: proxy.size.width, height: proxy.size.height)
@@ -171,31 +172,6 @@ struct StageVideoArtwork: View {
         .ignoresSafeArea(edges: [.top, .bottom, edge])
         .accessibilityHidden(true)
         .allowsHitTesting(false)
-    }
-}
-
-private struct GravityField: View {
-    var focus: CGPoint
-    @Environment(\.scenePhase) private var scenePhase
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 24, paused: scenePhase != .active)) { frame in
-            let time = frame.date.timeIntervalSinceReferenceDate
-            Canvas { context, size in
-                for index in 0..<44 {
-                    let seed = Double(index)
-                    let x = (seed * 0.618).truncatingRemainder(dividingBy: 1)
-                    let y = (seed * 0.351).truncatingRemainder(dividingBy: 1)
-                    let flow = sin(time * (0.13 + seed * 0.002) + seed) * 0.075
-                    let attract = 0.16 + abs(flow)
-                    let point = CGPoint(x: (x + (focus.x - x) * attract + flow) * size.width,
-                                        y: (y + (focus.y - y) * attract - flow) * size.height)
-                    let radius = 1.1 + (seed * 0.23).truncatingRemainder(dividingBy: 2.5)
-                    let rect = CGRect(x: point.x, y: point.y, width: radius, height: radius)
-                    context.fill(Path(ellipseIn: rect), with: .color(LyssnaColor.mint.opacity(0.22 + abs(flow))))
-                }
-            }
-        }
     }
 }
 

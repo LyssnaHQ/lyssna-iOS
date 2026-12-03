@@ -283,7 +283,8 @@ private struct WordSweep: TextRenderer {
     let trailing: Bool
 
     var displayPadding: EdgeInsets {
-        EdgeInsets(top: em * 0.28, leading: 3, bottom: em * 0.15, trailing: 3)
+        let glow = max(21, em * 0.85)
+        return EdgeInsets(top: glow, leading: 3, bottom: glow, trailing: 3)
     }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {

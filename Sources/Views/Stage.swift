@@ -21,6 +21,7 @@ struct LyssnaRoot: View {
 
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     init(session: LyssnaSession, initialScreen: LyssnaScreen = .lyrics,
          onClose: (() -> Void)? = nil, onFloat: (() -> Void)? = nil, modeOverride: StageMode? = nil,
@@ -61,11 +62,24 @@ struct LyssnaRoot: View {
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }
         }
-        .task(id: MotionRequest(song: session.playback.song, enabled: preferences.values.background == .motionCover)) {
-            if initialScreen == .lyrics, preferences.values.background == .motionCover, let song = session.playback.song {
+        .task(id: MotionRequest(song: session.playback.song, enabled: loadsMotionCover)) {
+            if loadsMotionCover, let song = session.playback.song {
                 await session.loadMotionCover(for: song)
             }
         }
+        .task(id: MotionRequest(song: session.playback.song, enabled: preferences.values.snowfall && !reduceMotion)) {
+            if initialScreen == .lyrics, preferences.values.snowfall, !reduceMotion, let song = session.playback.song {
+                await session.loadWinterSchedule(for: song)
+            }
+        }
+    }
+
+    private var loadsMotionCover: Bool {
+        let settings = preferences.values
+        if initialScreen != .lyrics || !settings.showArtwork || reduceMotion { return false }
+        if settings.background == .motionCover { return true }
+        return settings.background == .animated && settings.showMotionCovers
+            && (!settings.showCanvas || session.playback.song?.canvas == nil)
     }
 
     private struct MotionRequest: Equatable {
@@ -103,7 +117,6 @@ private struct StageView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
-    @State private var focus = CGPoint(x: 0.52, y: 0.37)
     @State private var dragOffset = CGSize.zero
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
@@ -121,12 +134,16 @@ private struct StageView: View {
         mode == .cinema && !voiceOver && session.playback.playing && quickMenu == nil && prompt == nil
     }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
+    private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
+    private var motionCover: URL? { session.motionCover ?? song?.motionCover }
 
     private var artworkClip: URL? {
         switch settings.background {
         case .canvas: return song?.canvas
-        case .motionCover: return session.motionCover ?? song?.motionCover
-        case .animated: return settings.showCanvas ? song?.canvas : nil
+        case .motionCover: return motionCover
+        case .animated:
+            if settings.showCanvas, let canvas = song?.canvas { return canvas }
+            return settings.showMotionCovers ? motionCover : nil
         default: return nil
         }
     }
@@ -161,27 +178,27 @@ private struct StageView: View {
                     .accessibilityHidden(quickMenu != nil)
                 if let quickMenu {
                     LyssnaPanelBackdrop { self.quickMenu = nil }
-                    quickPanel(quickMenu, includingEffects: !wide && mode != .floating,
-                               maxHeight: max(74, bounds.size.height - 119))
+                    quickPanel(quickMenu, maxHeight: max(74, bounds.size.height - 119))
                         .frame(width: min(310, bounds.size.width - 2 * gutter))
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, gutter - 4)
                         .padding(.top, 49)
                 }
             }
-            .coordinateSpace(name: "stage")
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { revealControls() }, including: mode == .cinema ? .all : .none)
-            .simultaneousGesture(DragGesture(minimumDistance: 7, coordinateSpace: .named("stage")).onChanged { drag in
-                guard settings.effects.contains(.gravity), bounds.size.width > 0, bounds.size.height > 0 else { return }
-                focus = CGPoint(x: min(max(drag.location.x / bounds.size.width, 0), 1),
-                                y: min(max(drag.location.y / bounds.size.height, 0), 1))
-            }, including: settings.effects.contains(.gravity) ? .all : .none)
             .background {
                 StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
-                              gravity: settings.effects.contains(.gravity), focus: focus,
                               brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
                               videoInArtworkLane: splitVideo)
+                    .overlay {
+                        if settings.snowfall, let schedule = session.winterSchedule ?? session.document?.winterSchedule {
+                            SeasonalSnowfall(schedule: schedule, playback: session.playback, document: session.document,
+                                             offset: session.offset + (session.document?.offset ?? 0))
+                                .ignoresSafeArea()
+                                .id(song?.uri)
+                        }
+                    }
                     .overlay(alignment: .bottom) {
                         if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
                             LyricPulse(playback: session.playback, lines: document.lines,
@@ -237,7 +254,9 @@ private struct StageView: View {
             if !wide, let song {
                 HStack(spacing: 10) {
                     if settings.showArtwork {
-                        CoverArt(song: song, radius: 5).frame(width: 39, height: 39)
+                        CoverArt(song: song, radius: 5, motion: reduceMotion ? nil : artworkClip,
+                                 playing: session.playback.playing)
+                            .frame(width: 39, height: 39)
                     }
                     songLabel(song, expanded: false)
                 }
@@ -252,42 +271,68 @@ private struct StageView: View {
                 LyricControl(icon: "metronome", label: "Adjust lyrics timing",
                              selected: (settings.songOffsets[song.uri] ?? 0) != 0) { quickMenu = .timing }
             }
-            LyricControl(icon: "ellipsis", label: "Lyrics menu") { quickMenu = .tools }
+            lyricsMenu(includingEffects: !wide)
         }
     }
 
     private enum QuickMenu: String {
-        case tools = "Lyssna Lyrics", layout = "Lyrics layout", effects = "Effects", sources = "Lyric source"
+        case layout = "Lyrics layout", effects = "Effects"
         case timing = "Song timing"
     }
 
-    private func quickPanel(_ menu: QuickMenu, includingEffects: Bool, maxHeight: CGFloat) -> some View {
-        let back: (() -> Void)? = menu == .sources || (menu == .effects && includingEffects)
-            ? { quickMenu = .tools } : nil
+    private func lyricsMenu(includingEffects: Bool) -> some View {
+        Menu {
+            Section {
+                Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
+                Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
+                Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
+            }
+            Section {
+                if let song {
+                    Menu("Lyric source", systemImage: "square.stack") {
+                        Picker("Lyric source", selection: $preferences.values.preferredSources[song.uri]) {
+                            Text("Automatic").tag(Optional<LyricSource>.none)
+                            ForEach(settings.enabledSources) { source in
+                                Text(source.title).tag(Optional(source))
+                            }
+                        }
+                    }
+                    Button("Reload lyrics", systemImage: "arrow.clockwise") { session.reload() }
+                }
+                if includingEffects {
+                    Menu("Lyric effects", systemImage: "sparkle") {
+                        ForEach(LyricEffect.allCases) { effect in
+                            Toggle(effect.rawValue, systemImage: effect.icon, isOn: Binding(
+                                get: { settings.effects.contains(effect) },
+                                set: { if $0 != settings.effects.contains(effect) { toggle(effect) } }
+                            ))
+                        }
+                        if canTranslate {
+                            Button("Translate missing lines", systemImage: "translate", action: translateMissing)
+                                .disabled(translation != nil)
+                        }
+                    }
+                }
+                Button("Lyssna settings", systemImage: "slider.horizontal.3") { show(.settings) }
+            }
+        } label: {
+            LyricControlGlyph(icon: "ellipsis")
+                .glassSurface(true, active: true, radius: 22)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel("Lyrics menu")
+    }
+
+    private func quickPanel(_ menu: QuickMenu, maxHeight: CGFloat) -> some View {
         let rows: Int
         switch menu {
-        case .tools: rows = (song == nil ? 4 : 6) + (includingEffects ? 1 : 0)
         case .layout: rows = StageMode.allCases.count + (session.preview && separateWindow ? 1 : 0)
         case .effects: rows = LyricEffect.allCases.count + (canTranslate ? 1 : 0)
-        case .sources: rows = settings.enabledSources.count + 1
         case .timing: rows = 4
         }
         return LyssnaActionPanel(title: menu.rawValue, height: min(CGFloat(rows * 46 + 10), maxHeight),
-                                 back: back, close: { quickMenu = nil }) {
+                                 close: { quickMenu = nil }) {
             switch menu {
-            case .tools:
-                menuRow("Track details", "music.note") { show(.track) }.disabled(song == nil)
-                menuRow("Load lyrics", "doc.badge.plus") { show(.files) }
-                menuRow("TTML Creator", "pencil.and.waveform") { show(.creator) }.disabled(song == nil)
-                if let song {
-                    LyssnaActionRow(title: "Lyric source", icon: "square.stack", showsSubmenu: true) { quickMenu = .sources }
-                        .accessibilityValue(settings.preferredSources[song.uri]?.title ?? "Automatic")
-                    menuRow("Reload lyrics", "arrow.clockwise") { session.reload() }
-                }
-                if includingEffects {
-                    LyssnaActionRow(title: "Lyric effects", icon: "sparkle", showsSubmenu: true) { quickMenu = .effects }
-                }
-                menuRow("Lyssna settings", "slider.horizontal.3") { show(.settings) }
             case .layout:
                 ForEach(StageMode.allCases) { layout in
                     menuRow(layout.title, layout.icon, selected: mode == layout) {
@@ -304,24 +349,9 @@ private struct StageView: View {
                         toggle(effect)
                     }
                 }
-                if canTranslate, let document = session.document, let song {
-                    menuRow(translation == nil ? "Translate missing lines" : "Translating…", "translate") {
-                        translation = LyricTranslationRequest(songURI: song.uri, document: document,
-                                                              language: Locale.autoupdatingCurrent.language)
-                    }
-                    .disabled(translation != nil)
-                }
-            case .sources:
-                if let song {
-                    let source = settings.preferredSources[song.uri]
-                    menuRow("Automatic", "list.bullet", selected: source == nil) {
-                        preferences.values.preferredSources.removeValue(forKey: song.uri)
-                    }
-                    ForEach(settings.enabledSources) { item in
-                        menuRow(item.title, "text.quote", selected: source == item) {
-                            preferences.values.preferredSources[song.uri] = item
-                        }
-                    }
+                if canTranslate {
+                    menuRow(translation == nil ? "Translate missing lines" : "Translating…", "translate", action: translateMissing)
+                        .disabled(translation != nil)
                 }
             case .timing:
                 if let song { SongSyncPanel(preferences: preferences, song: song) }
@@ -334,6 +364,11 @@ private struct StageView: View {
             return song != nil && session.document?.lines.contains { $0.translation.isEmpty } == true
         }
         return false
+    }
+
+    private func translateMissing() {
+        guard canTranslate, let song, let document = session.document else { return }
+        translation = LyricTranslationRequest(songURI: song.uri, document: document, language: Locale.autoupdatingCurrent.language)
     }
 
     private func menuRow(_ title: String, _ icon: String, selected: Bool = false, action: @escaping () -> Void) -> some View {
@@ -433,12 +468,20 @@ private struct StageView: View {
         switch session.state {
         case .ready:
             if let document = session.lyricsForDisplay(settings) {
-                LyricPlaybackTimeline(playing: session.playback.playing) { frame in
-                    LyricReader(document: document, time: session.playback.time(at: frame) - session.offset - document.offset,
-                                settings: settings, frame: frame, reviewing: session.reviewingLyrics(settings),
-                                showsEndCredits: true, seek: session.playback.seekAction == nil ? nil : { time in
-                                    session.playback.seek(time + session.offset + document.offset)
-                                })
+                let offset = session.offset + document.offset
+                let reviewing = session.reviewingLyrics(settings)
+                let seek: ((TimeInterval) -> Void)? = session.playback.seekAction == nil ? nil : {
+                    session.playback.seek($0 + offset)
+                }
+                Group {
+                    if usesGravity && !reviewing && !document.instrumental && document.timing != .text {
+                        SpaceGravityLyrics(document: document, settings: settings, position: { session.playback.elapsed - offset }, seek: seek)
+                    } else {
+                        LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                            LyricReader(document: document, time: session.playback.time(at: frame) - offset,
+                                        settings: settings, frame: frame, reviewing: reviewing, showsEndCredits: true, seek: seek)
+                        }
+                    }
                 }
                 .id(song?.uri)
             }
@@ -458,7 +501,7 @@ private struct StageView: View {
     }
 
     @ViewBuilder private var credits: some View {
-        if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
+        if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
             LyricCredits(document: document, interfaceFont: settings.interfaceFont,
                          showsWriters: settings.pinnedWriters, alignment: alignment)
@@ -669,7 +712,7 @@ struct LyricPanel<Handle: View>: View {
                         TimedLine(words: line.words, time: live ? time : nil, font: font, em: captionSize, accent: tint,
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
                                   style: style, estimated: estimated, sung: past, wordCase: settings.wordCase,
-                                  markerRGB: settings.highlighterRGB, lineLimit: 3)
+                                  markerRGB: settings.markerRGB, lineLimit: 3)
                     }
                         .accessibilityElement()
                         .accessibilityLabel(text)

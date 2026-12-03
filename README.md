@@ -31,6 +31,7 @@ Select one booted device or replace `booted` with a device ID if several are run
 
 Append `--play` to play the fixture. Use `--settings`, `--creator`, `--files`, `--track`, `--cinema`, `--floating`, or `--menu` to open a specific view.
 Use `--timing`, `--loading`, or `--confirmation` to preview those states.
+Use `--gravity` for floating words, `--snow` for seasonal snowfall, or `--time 57` to start near the last lyric.
 
 Build a local package with Python 3.11 or later, Cyan, and your own decrypted **Spotify 9.2.2 build 920202587** IPA.
 
@@ -48,4 +49,4 @@ Sign the IPA with your local sideloading setup. Lyssna keeps Spotify’s bundle 
 
 Reorder the sources under **Lyssna settings › Sources**. Spotify lyrics become available when Spotify loads them. LRCLIB accepts song metadata and lrc.red requires an ISRC. Netease is opt-in and uses a third-party proxy. [LRCLIB API](https://lrclib.net/docs)
 
-Lyssna community and Apple Music lyrics use the bundled Lyssna project key. Add a publishable Spicy Lyrics key with its no-origin option under **Account and providers**. Lyssna sign-in and Creator submissions need a registered OAuth client with the `https://lyssna.org/connect/code` callback. Apple motion cover lookup is opt-in and needs the album UPC. [Spicy Lyrics keys](https://developers.spicylyrics.org/docs/keys)
+Lyssna and Spicy Lyrics use bundled publishable keys. You can override the Spicy Lyrics key under **Account and providers** with a publishable key that allows native requests. Lyssna sign-in and Creator submissions need a registered OAuth client with the `https://lyssna.org/connect/code` callback. Apple motion cover lookup needs the album UPC. [Spicy Lyrics keys](https://developers.spicylyrics.org/docs/keys)

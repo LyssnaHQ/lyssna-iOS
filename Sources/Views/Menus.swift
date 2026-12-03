@@ -130,6 +130,7 @@ struct SettingsScreen: View {
                 }
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
                 Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
+                Toggle("Show animated covers", isOn: $preferences.values.showMotionCovers)
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
                 LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
@@ -172,10 +173,17 @@ struct SettingsScreen: View {
                 ForEach(LyricEffect.allCases) { effect in
                     Toggle(effect.rawValue, systemImage: effect.icon, isOn: membership($preferences.values.effects, effect))
                 }
+                Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
+                if preferences.values.effects.contains(.gravity) {
+                    Toggle("Connect sung words", isOn: $preferences.values.gravityLinks)
+                    LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150, step: 5) {
+                        "\(Int($0))%"
+                    }
+                }
                 if preferences.values.effects.contains(.highlighter) {
-                    ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)
-                    if preferences.values.highlighterRGB != nil {
-                        Button("Use singer colors") { preferences.values.highlighterRGB = nil }
+                    Toggle("Use singer colors", isOn: $preferences.values.useSingerColors)
+                    if !preferences.values.useSingerColors {
+                        ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)
                     }
                 }
                 if preferences.values.effects.contains(.pulse) {
@@ -205,8 +213,9 @@ struct SettingsScreen: View {
     }
 
     private var markerColor: Binding<Color> {
-        Binding(get: { preferences.values.highlighterRGB.map(LyssnaColor.rgb) ?? LyssnaColor.mint },
-                set: { preferences.values.highlighterRGB = LyssnaColor.rgb(of: $0) })
+        Binding(get: { LyssnaColor.rgb(preferences.values.highlighterRGB) }, set: { color in
+            if let rgb = LyssnaColor.rgb(of: color) { preferences.values.highlighterRGB = rgb }
+        })
     }
 
     private var timing: some View {

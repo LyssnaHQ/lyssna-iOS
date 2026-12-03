@@ -18,6 +18,7 @@ import OSLog
     private(set) var document: LyricDocument?
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
+    private(set) var winterSchedule: WinterSchedule?
     private(set) var revision = 0
 
     @ObservationIgnored private var native = [String: LyricDocument]()
@@ -246,12 +247,19 @@ import OSLog
         motionCover = url
     }
 
+    func loadWinterSchedule(for song: Song) async {
+        guard !preview, let winter = try? await remote.winterSchedule(for: song), !Task.isCancelled,
+              playback.song?.uri == song.uri else { return }
+        winterSchedule = winter
+    }
+
     private func trackChanged(to song: Song?) {
         cancelLoad()
         library.trackChanged(to: song)
         displayedSong = song?.uri
         document = nil
         motionCover = song?.motionCover
+        winterSchedule = nil
         state = song == nil ? .noSong : .loading
     }
 

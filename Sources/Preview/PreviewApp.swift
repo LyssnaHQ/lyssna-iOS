@@ -8,6 +8,12 @@ import SwiftUI
     @State private var showConfirmation = ProcessInfo.processInfo.arguments.contains("--confirmation")
     private let arguments = ProcessInfo.processInfo.arguments
 
+    private var demoTime: TimeInterval {
+        guard let index = arguments.firstIndex(of: "--time"), arguments.indices.contains(index + 1),
+              let value = Double(arguments[index + 1]), value.isFinite else { return 8.2 }
+        return max(0, value)
+    }
+
     private var initialSheet: StageSheet? {
         if arguments.contains("--files") { return .files }
         if arguments.contains("--track") { return .track }
@@ -42,7 +48,8 @@ import SwiftUI
                     : nil) { showConfirmation = false }
                 .sheet(isPresented: $menuOpenedSettings) { SettingsScreen(session: demo.session) }
                 .task {
-                    demo.start(playing: arguments.contains("--play"))
+                    demo.start(playing: arguments.contains("--play"), time: demoTime,
+                               gravity: arguments.contains("--gravity"), snowfall: arguments.contains("--snow"))
                     if arguments.contains("--creator") {
                         await demo.session.load(demo.session.request)
                         if !Task.isCancelled { showCreator = true }
@@ -52,7 +59,7 @@ import SwiftUI
         }
         WindowGroup(id: "lyssna-cinema") {
             LyssnaRoot(session: demo.session, modeOverride: .cinema)
-                .onAppear { demo.start(playing: arguments.contains("--play")) }
+                .onAppear { demo.start(playing: arguments.contains("--play"), time: demoTime) }
         }
     }
 }
@@ -68,9 +75,10 @@ import SwiftUI
     private var index = 0
     private var started = false
 
-    func start(playing: Bool) {
+    func start(playing: Bool, time: TimeInterval, gravity: Bool = false, snowfall: Bool = false) {
         guard !started else { return }
         started = true
+        if gravity { session.preferences.values.effects.insert(.gravity) }
         let afterlight = [
             line("When the blue goes quiet", 0, 4.9, translation: "Quand le bleu se tait"),
             line("We trace the coast in silver", 5.2, 10.6, translation: "On dessine la côte en argent"),
@@ -92,8 +100,17 @@ import SwiftUI
             LyricLine(text: "There is room to start again", start: 31, end: 38),
             LyricLine(text: "On a second shore", start: 40, end: 48)
         ]
-        session.acceptPreviewLyrics(LyricDocument(lines: afterlight, timing: .word, contributors: ["June Current"],
-                                                  writers: ["June Current"]), for: songs[0])
+        var afterlightLyrics = LyricDocument(lines: afterlight, timing: .word, contributors: ["June Current"],
+                                            writers: ["June Current"])
+        if snowfall {
+            let date = DateFormatter()
+            date.locale = Locale(identifier: "en_US_POSIX")
+            date.dateFormat = "yyyy-MM-dd'T'HH:mm:ss"
+            afterlightLyrics.winterSchedule = WinterSchedule(fits: true,
+                starts: date.string(from: Date().addingTimeInterval(-3600)),
+                ends: date.string(from: Date().addingTimeInterval(3600)))
+        }
+        session.acceptPreviewLyrics(afterlightLyrics, for: songs[0])
         session.acceptPreviewLyrics(LyricDocument(lines: shore, timing: .line, contributors: ["June Current"]), for: songs[1])
         session.acceptPreviewLyrics(LyricDocument(instrumental: true), for: songs[2])
 
@@ -113,7 +130,7 @@ import SwiftUI
             return true
         }
         playback.seekAction = { _ in true }
-        select(0, time: 8.2, rate: playing ? 1 : 0)
+        select(0, time: time, rate: playing ? 1 : 0)
     }
 
     private func select(_ index: Int, time: Double, rate: Double) {

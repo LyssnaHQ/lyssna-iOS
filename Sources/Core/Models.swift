@@ -151,6 +151,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var artist: String?
     var estimated = false
     var appleOriginal: AppleOriginal?
+    var winterSchedule: WinterSchedule?
 
     var usable: Bool { instrumental || !lines.isEmpty }
 

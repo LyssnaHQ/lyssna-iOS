@@ -24,6 +24,7 @@ enum PinnedCreditMode: String, CaseIterable, Identifiable {
 }
 
 struct LyssnaSettings: Codable, Equatable {
+    static let defaultMarkerRGB = 0xd4b80f
     var mode: StageMode = .stage
     var background: StageBackground = .animated
     var backgroundBrightness = 1.0
@@ -43,23 +44,28 @@ struct LyssnaSettings: Codable, Equatable {
     var artworkOnRight = false
     var showArtwork = true
     var showCanvas = true
+    var showMotionCovers = true
     var showUpcoming = true
+    var snowfall = true
     var compactLyrics = false
     var simpleLyrics = false
     var minimalLyrics = false
     var keepOverlaps = true
-    var highlighterRGB: Int?
+    var highlighterRGB = Self.defaultMarkerRGB
+    var useSingerColors = false
     var pulseOpacity = 0.4
+    var gravityLinks = true
+    var gravityDensity = 100.0
     var pinnedCredits = true
-    var pinnedWriters = true
+    var pinnedWriters = false
     var offset: TimeInterval = 0
     var songOffsets = [String: TimeInterval]()
-    var effects: Set<LyricEffect> = [.translations, .romanization]
-    var pinnedEffects: Set<LyricEffect> = [.highlighter, .gravity]
+    var effects = Set<LyricEffect>()
+    var pinnedEffects = Set<LyricEffect>()
     var sourceOrder = LyricSource.allCases
-    var disabledSources: Set<LyricSource> = [.netease]
+    var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
-    var estimatePlainLines = true
+    var estimatePlainLines = false
     var estimateWords = false
     var animatorPreset: LyricAnimatorPreset = .lyssna
     var motion = MotionPreset()
@@ -69,6 +75,7 @@ struct LyssnaSettings: Codable, Equatable {
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
+    var markerRGB: Int? { useSingerColors ? nil : highlighterRGB }
     var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
     var pinnedCreditMode: PinnedCreditMode {
         get { !pinnedCredits ? .off : (pinnedWriters ? .full : .contributors) }
@@ -108,13 +115,18 @@ struct LyssnaSettings: Codable, Equatable {
         artworkOnRight = value(.artworkOnRight, artworkOnRight)
         showArtwork = value(.showArtwork, showArtwork)
         showCanvas = value(.showCanvas, showCanvas)
+        showMotionCovers = value(.showMotionCovers, showMotionCovers)
         showUpcoming = value(.showUpcoming, showUpcoming)
+        snowfall = value(.snowfall, snowfall)
         compactLyrics = value(.compactLyrics, compactLyrics)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
         minimalLyrics = value(.minimalLyrics, minimalLyrics)
         keepOverlaps = value(.keepOverlaps, keepOverlaps)
-        highlighterRGB = try? container.decode(Int.self, forKey: .highlighterRGB)
+        highlighterRGB = value(.highlighterRGB, highlighterRGB)
+        useSingerColors = value(.useSingerColors, useSingerColors)
         pulseOpacity = value(.pulseOpacity, pulseOpacity)
+        gravityLinks = value(.gravityLinks, gravityLinks)
+        gravityDensity = value(.gravityDensity, gravityDensity)
         pinnedCredits = value(.pinnedCredits, pinnedCredits)
         pinnedWriters = value(.pinnedWriters, pinnedWriters)
         offset = value(.offset, offset)
@@ -143,7 +155,8 @@ struct LyssnaSettings: Codable, Equatable {
         backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)
         followLead = bounded(followLead, within: 0...1, fallback: 0.2)
         pulseOpacity = bounded(pulseOpacity, within: 0...1, fallback: 0.4)
-        if let highlighterRGB, !(0...0xffffff).contains(highlighterRGB) { self.highlighterRGB = nil }
+        gravityDensity = bounded(gravityDensity, within: 50...150, fallback: 100)
+        if !(0...0xffffff).contains(highlighterRGB) { highlighterRGB = Self.defaultMarkerRGB }
         offset = bounded(offset, within: -10...10, fallback: 0)
         songOffsets = songOffsets.filter { key, value in
             !key.isEmpty && key.utf8.count <= 512 && value.isFinite && abs(value) <= 10
@@ -268,14 +281,17 @@ enum DesktopPreferences {
             "lyrics_visualiser_opacity": settings.pulseOpacity * 100,
             "lyrics_hide_artwork": !settings.showArtwork,
             "canvas_lyrics": settings.showCanvas || settings.background == .canvas,
-            "animated_covers": settings.background == .motionCover,
+            "animated_covers": settings.showMotionCovers || settings.background == .motionCover,
+            "lyrics_snowfall": settings.snowfall,
+            "gravity_links": settings.gravityLinks,
+            "gravity_word_density": settings.gravityDensity,
             "ttml_reviewer": settings.reviewer.rawValue,
             "experimental_word_sync": settings.estimateWords,
             "lyrics_source_order": settings.sourceOrder.map(\.rawValue),
             "lyrics_sources_disabled": settings.disabledSources.map(\.rawValue).sorted(),
             "pinned_lyric_effects": settings.pinnedEffects.compactMap { effectKeys[$0] }.sorted()
         ]
-        if let color = settings.highlighterRGB { result["lyrics_highlighter_color"] = String(format: "#%06x", color) }
+        if let color = settings.markerRGB { result["lyrics_highlighter_color"] = String(format: "#%06x", color) }
         result["lyrics_animator"] = [
             "preset": settings.animatorPreset.rawValue,
             "custom": desktopMotion(settings.motion),
@@ -316,7 +332,6 @@ enum DesktopPreferences {
 
         if let background = values["lyrics_background"] as? String, let mode = backgrounds[background] {
             settings.background = mode
-            if mode == .animated, values["animated_covers"] as? Bool == true { settings.background = .motionCover }
         }
         if let brightness = values["lyrics_background_brightness"] as? Double { settings.backgroundBrightness = brightness / 100 }
         if let blur = values["lyrics_background_blur"] as? Double { settings.backgroundBlur = blur / maximumBlur }
@@ -340,9 +355,16 @@ enum DesktopPreferences {
         if let overlaps = values["lyrics_keep_overlaps"] as? Bool { settings.keepOverlaps = overlaps }
         if let opacity = values["lyrics_visualiser_opacity"] as? Double { settings.pulseOpacity = opacity / 100 }
         if let color = values["lyrics_highlighter_color"] as? String, color.count == 7, color.hasPrefix("#"),
-           let rgb = Int(color.dropFirst(), radix: 16) { settings.highlighterRGB = rgb }
+           let rgb = Int(color.dropFirst(), radix: 16) {
+            settings.highlighterRGB = rgb
+            settings.useSingerColors = false
+        }
         if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
         if let canvas = values["canvas_lyrics"] as? Bool { settings.showCanvas = canvas }
+        if let motion = values["animated_covers"] as? Bool { settings.showMotionCovers = motion }
+        if let snowfall = values["lyrics_snowfall"] as? Bool { settings.snowfall = snowfall }
+        if let links = values["gravity_links"] as? Bool { settings.gravityLinks = links }
+        if let density = values["gravity_word_density"] as? Double { settings.gravityDensity = density }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
         if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }

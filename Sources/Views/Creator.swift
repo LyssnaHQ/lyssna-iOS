@@ -622,8 +622,7 @@ struct CreatorScreen: View {
                     .padding(.horizontal, 17)
             }
             .background {
-                StageBackdrop(song: song, background: session.preferences.values.background, motionCover: session.motionCover,
-                              gravity: false, focus: .zero)
+                StageBackdrop(song: song, background: session.preferences.values.background, motionCover: session.motionCover)
             }
             .safeAreaInset(edge: .bottom) {
                 HStack {

@@ -73,7 +73,7 @@ struct LyssnaAccountScreen: View {
             } header: {
                 Text("Provider access")
             } footer: {
-                Text("Lyssna includes a project key for community and Apple Music lyrics. Spicy Lyrics uses your native key. Motion cover lookup sends the album UPC to Apple.")
+                Text("Lyssna includes publishable keys for Lyssna and Spicy Lyrics. To use a different Spicy Lyrics key, enable native access for it. Motion cover lookup sends the album UPC to Apple.")
             }
         }
         .lyssnaPage("Account and providers")
