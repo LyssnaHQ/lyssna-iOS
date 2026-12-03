@@ -1,32 +1,21 @@
 import SwiftUI
 
 struct SeasonalSnowfall: View {
-    let schedule: WinterSchedule
+    let song: Song
+    let schedule: WinterSchedule?
     let playback: Playback
     var document: LyricDocument?
     var offset: TimeInterval
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var visible = false
 
     var body: some View {
-        Color.clear.overlay {
-            if visible && !reduceMotion && scenePhase == .active {
+        TimelineView(.periodic(from: .now, by: 15)) { frame in
+            let season = WinterSchedule.snowfall(for: song, reported: schedule, now: frame.date)
+            if !reduceMotion, season?.localWindow?.contains(frame.date) == true {
                 SnowfallCanvas(playback: playback, cues: cues, offset: offset)
+            } else {
+                Color.clear
             }
-        }
-        .task(id: ScheduleCheck(schedule: schedule, observing: scenePhase == .active && !reduceMotion)) {
-            visible = false
-            guard scenePhase == .active, !reduceMotion, let window = schedule.localWindow else { return }
-            let now = Date()
-            if now >= window.upperBound { return }
-            if now < window.lowerBound {
-                try? await Task.sleep(for: .seconds(window.lowerBound.timeIntervalSince(now)))
-            }
-            guard !Task.isCancelled, window.contains(Date()) else { return }
-            visible = true
-            try? await Task.sleep(for: .seconds(max(0, window.upperBound.timeIntervalSinceNow)))
-            if !Task.isCancelled { visible = false }
         }
         .allowsHitTesting(false)
         .accessibilityHidden(true)
@@ -37,10 +26,6 @@ struct SeasonalSnowfall: View {
         return document.lines.filter { !$0.backing && $0.start.isFinite && $0.end > $0.start }.map(\.start)
     }
 
-    private struct ScheduleCheck: Equatable {
-        var schedule: WinterSchedule
-        var observing: Bool
-    }
 }
 
 private struct SnowfallCanvas: View {

@@ -191,6 +191,8 @@ final class KaraokeTextCanvas: UIView {
     private var currentMs = 0
     private var active = false
     private var renderingMotion = false
+    private var marker: UIColor?
+    private var markerConnected = false
     private var motions: [KaraokeWordMotion] = []
     private var onSeek: (() -> Void)?
     private let haloLayer = CALayer()
@@ -219,8 +221,9 @@ final class KaraokeTextCanvas: UIView {
         if let plan { updateHalo(in: plan) }
     }
 
-    func update(plan: KaraokeTextPlan, currentMs: Int, active: Bool, onSeek: @escaping () -> Void) {
-        let changed = self.plan !== plan || self.active != active
+    func update(plan: KaraokeTextPlan, currentMs: Int, active: Bool,
+                marker: UIColor?, connected: Bool, onSeek: @escaping () -> Void) {
+        let changed = self.plan !== plan || self.active != active || self.currentMs != currentMs
         if self.plan !== plan {
             motions = plan.segments.map { _ in KaraokeWordMotion() }
             halo = KaraokeSpring(position: 0, frequency: 1, damping: 0.5)
@@ -229,6 +232,8 @@ final class KaraokeTextCanvas: UIView {
         }
         self.plan = plan
         self.active = active
+        self.marker = marker
+        markerConnected = connected
         self.onSeek = onSeek
         updateMotion(at: currentMs)
         if changed || renderingMotion { setNeedsDisplay() }
@@ -296,7 +301,7 @@ final class KaraokeTextCanvas: UIView {
         CATransaction.setDisableActions(true)
         haloLayer.frame = bounds
         haloLayer.shadowColor = plan.inkColor.cgColor
-        haloLayer.shadowOpacity = plan.isInterlude ? 0 : Float(amount * 0.5)
+        haloLayer.shadowOpacity = plan.isInterlude || marker != nil ? 0 : Float(amount * 0.5)
         haloLayer.shadowRadius = 4 + 8 * amount
         if !plan.isInterlude, amount > 0.001 {
             let outline = CGMutablePath()
@@ -315,6 +320,7 @@ final class KaraokeTextCanvas: UIView {
     override func draw(_ rect: CGRect) {
         guard let plan, let context = UIGraphicsGetCurrentContext() else { return }
         context.saveGState()
+        if let marker { drawMarker(marker, in: context, plan: plan) }
         context.translateBy(x: plan.horizontalGutter, y: plan.verticalGutter + plan.height)
         context.scaleBy(x: 1, y: -1)
         context.textMatrix = .identity
@@ -337,14 +343,14 @@ final class KaraokeTextCanvas: UIView {
             let (matrix, _) = transform(for: glyph, in: plan)
             context.saveGState()
             context.concatenate(matrix)
-            if !plan.isInterlude, glow > 0.01 {
+            if marker == nil, !plan.isInterlude, glow > 0.01 {
                 context.setShadow(offset: .zero, blur: CGFloat(4 + 10 * glow), color: plan.glowInks[min(64, max(0, Int(glow * 64)))])
             }
             if let path = glyph.path {
-                context.setFillColor(active ? fill : plan.baseInk)
+                context.setFillColor(marker != nil ? UIColor.white.cgColor : (active ? fill : plan.baseInk))
                 context.addPath(path)
                 context.fillPath()
-                if active, !plan.isInterlude, progress > 0, progress < 1, let gradient = plan.sweepGradient {
+                if marker == nil, active, !plan.isInterlude, progress > 0, progress < 1, let gradient = plan.sweepGradient {
                     context.setShadow(offset: .zero, blur: 0, color: nil)
                     context.addPath(path); context.clip()
                     // Replace the foreground while retaining the glow outside its outline.
@@ -366,5 +372,41 @@ final class KaraokeTextCanvas: UIView {
         }
         if plan.isInterlude { context.endTransparencyLayer() }
         context.restoreGState()
+    }
+
+    private func drawMarker(_ color: UIColor, in context: CGContext, plan: KaraokeTextPlan) {
+        let position = Double(currentMs) / 1_000
+        let box = plan.inkBounds.offsetBy(dx: plan.horizontalGutter, dy: plan.verticalGutter)
+        let em = plan.fontSize
+        var reveal = CGFloat.zero
+        for (index, segment) in plan.segments.enumerated() {
+            let start = Double(segment.highlightStartMs) / 1_000
+            let end = Double(segment.highlightEndMs) / 1_000
+            let following = plan.segments.indices.contains(index + 1)
+                ? Double(plan.segments[index + 1].highlightStartMs) / 1_000 : nil
+            let timing = markerConnected ? end : HighlighterTiming.strokeEnd(start: start, end: end, following: following)
+            let progress = HighlighterTiming.progress(at: position, start: start, end: timing)
+            let leading = plan.rtl ? plan.inkBounds.maxX - segment.bounds.maxX : segment.bounds.minX - plan.inkBounds.minX
+            if progress > 0 { reveal = max(reveal, leading + segment.bounds.width * progress) }
+        }
+        guard reveal > 0.5 else { return }
+        let leading = markerConnected ? 0 : em * 0.16 * min(1, reveal / max(1, em * 0.5))
+        let height = box.height * 0.84
+        let band = CGRect(x: plan.rtl ? box.maxX - reveal : box.minX - leading,
+                          y: box.midY - height / 2, width: reveal + leading, height: height)
+        let duration = Double(plan.endMs - plan.startMs) / 1_000
+        let alpha = markerConnected ? 0.24 : HighlighterTiming.alpha(widthEm: box.width / em, duration: duration)
+        context.addPath(HighlighterBand.path(in: band, em: em, rtl: plan.rtl).cgPath)
+        context.setFillColor(color.withAlphaComponent(alpha).cgColor)
+        context.fillPath()
+        let tipOpacity = max(0, 1 - Double(max(0, currentMs - plan.endMs)) / 300)
+        if !markerConnected, active, tipOpacity > 0 {
+            let nib = min(reveal, em * 0.42)
+            let tip = CGRect(x: plan.rtl ? band.minX - nib * 0.65 : band.maxX - nib * 0.35,
+                             y: band.minY, width: nib, height: height)
+            context.addPath(HighlighterBand.path(in: tip, em: em, rtl: plan.rtl).cgPath)
+            context.setFillColor(color.withAlphaComponent(0.88 * tipOpacity).cgColor)
+            context.fillPath()
+        }
     }
 }

@@ -253,13 +253,15 @@ struct LyricContributor: Codable, Equatable, Sendable {
 enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
     case local, lyssna, apple, spicy, spotify, lrcred, lrclib, netease
 
+    static let defaultOrder: [Self] = [.lyssna, .spicy, .apple, .local, .spotify, .lrcred, .lrclib, .netease]
+
     var id: Self { self }
 
     var title: String {
         switch self {
         case .local: return "Imported lyrics"
         case .lyssna: return "Lyssna Lyrics"
-        case .apple: return "Apple Music via Lyssna"
+        case .apple: return "Apple Music"
         case .spicy: return "Spicy Lyrics"
         case .spotify: return "Spotify"
         case .lrcred: return "lrc.red"

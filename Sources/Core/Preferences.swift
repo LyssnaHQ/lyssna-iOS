@@ -63,7 +63,7 @@ struct LyssnaSettings: Codable, Equatable {
     var songOffsets = [String: TimeInterval]()
     var effects = Set<LyricEffect>()
     var pinnedEffects = Set<LyricEffect>()
-    var sourceOrder = LyricSource.allCases
+    var sourceOrder = LyricSource.defaultOrder
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
     var estimatePlainLines = false
@@ -136,6 +136,7 @@ struct LyssnaSettings: Codable, Equatable {
         effects = value(.effects, effects)
         pinnedEffects = value(.pinnedEffects, pinnedEffects)
         sourceOrder = value(.sourceOrder, sourceOrder)
+        if sourceOrder == LyricSource.allCases { sourceOrder = LyricSource.defaultOrder }
         disabledSources = value(.disabledSources, disabledSources)
         preferredSources = value(.preferredSources, preferredSources)
         estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
@@ -151,7 +152,7 @@ struct LyssnaSettings: Codable, Equatable {
 
     mutating func normalize() {
         var seen = Set<LyricSource>()
-        sourceOrder = (sourceOrder + LyricSource.allCases).filter { seen.insert($0).inserted }
+        sourceOrder = (sourceOrder + LyricSource.defaultOrder).filter { seen.insert($0).inserted }
         fontSize = bounded(fontSize, within: 0.5...2, fallback: 1)
         backgroundBrightness = bounded(backgroundBrightness, within: 0.2...1.5, fallback: 1)
         backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)

@@ -58,6 +58,7 @@ struct TimedLine: View {
     var sung = false
     var wordCase: LyricWordCase = .original
     var markerRGB: Int?
+    var nextMarkerStart: TimeInterval?
     var sungOpacity = 0.85
     var unsungOpacity = 0.5
     var lineLimit: Int?
@@ -73,7 +74,9 @@ struct TimedLine: View {
                     .textRenderer(WordSweep(content: resolved, frames: frames, time: time?.position,
                                             sung: sung, em: em, feather: style.feather, accent: accent,
                                             highlight: highlight, markerRGB: markerRGB, sungOpacity: sungOpacity,
-                                            unsungOpacity: unsungOpacity, trailing: alignment == .trailing))
+                                            unsungOpacity: unsungOpacity, trailing: alignment == .trailing,
+                                            markerWords: words, nextMarkerStart: nextMarkerStart,
+                                            pen: layout.markerPen, frame: time?.frame))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 WordWrap(alignment: alignment) {
@@ -172,6 +175,7 @@ private struct TimedLineContent {
 }
 
 private final class TimedLineLayout {
+    let markerPen = HighlighterPen()
     private var key: Key?
     private var content: TimedLineContent?
     private var tagged: Text?
@@ -281,14 +285,23 @@ private struct WordSweep: TextRenderer {
     let sungOpacity: Double
     let unsungOpacity: Double
     let trailing: Bool
+    let markerWords: [LyricWord]
+    let nextMarkerStart: TimeInterval?
+    let pen: HighlighterPen
+    let frame: TimeInterval?
 
     var displayPadding: EdgeInsets {
         let glow = max(21, em * 0.85)
-        return EdgeInsets(top: glow, leading: 3, bottom: glow, trailing: 3)
+        let edge = highlight ? em * 0.6 : 3
+        return EdgeInsets(top: glow, leading: edge, bottom: glow, trailing: edge)
     }
 
     func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        if time == nil && (!highlight || !sung) {
+        if highlight {
+            drawMarker(layout, in: context)
+            return
+        }
+        if time == nil {
             context.opacity *= sung ? sungOpacity : unsungOpacity
             for line in layout { context.draw(line) }
             return
@@ -326,6 +339,158 @@ private struct WordSweep: TextRenderer {
         }
     }
 
+    private struct MarkerStretch {
+        var word: Int
+        var from: CGFloat
+        var to: CGFloat
+    }
+
+    private struct MarkerLane {
+        var bounds: CGRect
+        var rtl: Bool
+        var distance: CGFloat
+        var stretches: [MarkerStretch]
+    }
+
+    private func drawMarker(_ layout: Text.Layout, in context: GraphicsContext) {
+        let timestamp = time ?? (sung ? .infinity : -.infinity)
+        var length: CGFloat = 0
+        var lanes = [MarkerLane]()
+        for line in layout {
+            var words = [Int: CGRect]()
+            var direction: Bool?
+            for run in line {
+                guard let index = run[CueAttribute.self]?.word else { continue }
+                let box = run.typographicBounds.rect
+                direction = direction ?? (run.layoutDirection == .rightToLeft)
+                words[index] = words[index].map { $0.union(box) } ?? box
+            }
+            guard let bounds = words.values.reduce(nil as CGRect?, { $0?.union($1) ?? $1 }),
+                  bounds.width > 0 else { continue }
+            let rtl = direction == true
+            let stretches = words.sorted { $0.key < $1.key }.map { word, box in
+                let start = rtl ? bounds.maxX - box.maxX : box.minX - bounds.minX
+                return MarkerStretch(word: word, from: start, to: start + box.width)
+            }
+            lanes.append(MarkerLane(bounds: bounds, rtl: rtl, distance: length, stretches: stretches))
+            length += bounds.width
+        }
+
+        let target = markerDistance(lanes, at: timestamp)
+        let distance = pen.advance(to: target, length: length, em: em, frame: frame)
+        let tipLane = lanes.lastIndex { distance > $0.distance + 0.5 }
+        for (index, lane) in lanes.enumerated() {
+            let reveal = min(lane.bounds.width, max(0, distance - lane.distance))
+            guard reveal > 0.5 else { break }
+            paintMarker(lane, reveal: reveal, at: timestamp, hasTip: index == tipLane, in: context)
+        }
+
+        for line in layout {
+            for run in line {
+                guard let index = run[CueAttribute.self]?.word else { continue }
+                let syllable = content.syllables[index]
+                let motion = frames[index]?.word
+                let word = markerWords[index]
+                let started = timestamp >= word.start
+                var text = context
+                text.opacity *= time != nil || started ? 1 : unsungOpacity
+                if let motion { text.translateBy(x: 0, y: motion.lift * em) }
+                let bounds = run.typographicBounds.rect
+                let tint = markerRGB.map(LyssnaColor.rgb) ?? syllable.color(accent)
+                if started {
+                    let progress = HighlighterTiming.progress(at: timestamp, start: word.start, end: word.end)
+                    let width = bounds.width * progress
+                    if penEnd(for: index) < word.end, time != nil, progress > 0, progress < 1 {
+                        let rtl = run.layoutDirection == .rightToLeft
+                        let sync = CGRect(x: rtl ? bounds.maxX - width : bounds.minX,
+                                          y: bounds.minY + bounds.height * 0.09,
+                                          width: width, height: bounds.height * 0.82)
+                        text.fill(Path(roundedRect: sync, cornerRadius: em * 0.08), with: .color(tint.opacity(0.22)))
+                    }
+                    text.addFilter(.colorMultiply(.white.mix(with: tint, by: 0.10)))
+                }
+                text.draw(run)
+            }
+        }
+    }
+
+    private func penEnd(for index: Int) -> TimeInterval {
+        let word = markerWords[index]
+        let next = markerWords.indices.contains(index + 1) ? markerWords[index + 1].start : nextMarkerStart
+        return HighlighterTiming.strokeEnd(start: word.start, end: word.end, following: next)
+    }
+
+    private func markerDistance(_ lanes: [MarkerLane], at timestamp: TimeInterval) -> CGFloat {
+        var reached: CGFloat = 0
+        var previousEnd: TimeInterval?
+        for lane in lanes {
+            for piece in lane.stretches {
+                let start = markerWords[piece.word].start
+                let end = penEnd(for: piece.word)
+                let left = lane.distance + piece.from
+                if timestamp < start {
+                    guard let previousEnd, left > reached else { return reached }
+                    let depart = max(previousEnd, start - min(0.11, 0.02 + (left - reached) * 0.002))
+                    let across = HighlighterTiming.progress(at: timestamp, start: depart, end: start)
+                    return reached + (left - reached) * HighlighterTiming.smooth(across)
+                }
+                if timestamp < end {
+                    let fraction = HighlighterTiming.progress(at: timestamp, start: start, end: end)
+                    return left + (piece.to - piece.from) * fraction
+                }
+                reached = max(reached, lane.distance + piece.to)
+                previousEnd = end
+            }
+        }
+        return reached
+    }
+
+    private func paintMarker(_ lane: MarkerLane, reveal: CGFloat, at timestamp: TimeInterval,
+                             hasTip: Bool, in context: GraphicsContext) {
+        let bounds = lane.bounds
+        let width = bounds.width
+        let height = bounds.height * 0.84
+        let ramp = em * 0.5
+        let opening = em * 0.16 * min(1, reveal / ramp)
+        let tail = em * 0.10 * max(0, min(1, (reveal - width + ramp) / ramp))
+        let inkWidth = opening + reveal + tail
+        func box(from start: CGFloat, width: CGFloat) -> CGRect {
+            let x = lane.rtl ? bounds.maxX - start - width : bounds.minX + start
+            return CGRect(x: x, y: bounds.minY, width: width, height: height)
+        }
+        let band = box(from: -opening, width: inkWidth)
+        let outline = HighlighterBand.path(in: band, em: em, rtl: lane.rtl)
+        let direction = lane.rtl ? -1.0 : 1.0
+        let from = CGPoint(x: lane.rtl ? bounds.maxX : bounds.minX, y: band.midY)
+        let to = CGPoint(x: from.x + direction * width, y: band.midY)
+        var stops = [Gradient.Stop]()
+        for stretch in lane.stretches {
+            let word = markerWords[stretch.word]
+            let color = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent)
+            let duration = penEnd(for: stretch.word) - word.start
+            let widthEm = (stretch.to - stretch.from) / em
+            let soak = 1 - exp(-max(0, timestamp - word.start) / 0.7)
+            let depth = HighlighterTiming.depth(widthEm: widthEm, duration: duration) * soak
+            let strength = HighlighterTiming.alpha(widthEm: widthEm, duration: duration)
+            let shaded = color.mix(with: .black, by: depth).opacity(strength)
+            stops.append(.init(color: shaded, location: (stretch.from + stretch.to) / (2 * width)))
+        }
+        stops.sort { $0.location < $1.location }
+        context.fill(outline, with: .linearGradient(Gradient(stops: stops), startPoint: from, endPoint: to))
+        var edges = context
+        edges.clip(to: outline)
+        edges.stroke(outline, with: .color(.black.opacity(0.18)), lineWidth: em * 0.07)
+        if hasTip, time != nil,
+           let stretch = lane.stretches.last(where: { $0.from < reveal }) {
+            let nibWidth = min(em * 0.42, inkWidth)
+            let nib = box(from: reveal + tail - nibWidth * 0.28, width: nibWidth)
+            let tint = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent)
+            let done = max(0, timestamp - markerWords[stretch.word].end)
+            context.fill(HighlighterBand.path(in: nib, em: em, rtl: lane.rtl),
+                         with: .color(tint.opacity(0.88 * max(0, 1 - done / 0.3))))
+        }
+    }
+
     private func draw(_ run: Text.Layout.Run, with cue: CueAttribute, wordBounds: CGRect, advance: CGFloat,
                       width: CGFloat, in context: GraphicsContext) {
         let syllable = content.syllables[cue.word]
@@ -353,21 +518,7 @@ private struct WordSweep: TextRenderer {
         let edge = motion.edge
         let full = edge >= 1
         let incoming = edge <= -feather
-        if highlight && !incoming {
-            let amount = full ? bounds.width : min(bounds.width, max(0, width * (edge + feather) - advance))
-            var markerLayer = transformed
-            let marked = CGRect(x: rtl ? bounds.maxX - amount : bounds.minX, y: bounds.minY,
-                                width: amount, height: bounds.height)
-            let marker = markerRGB.map(LyssnaColor.rgb) ?? syllable.color(accent)
-            transformed.opacity *= unsungOpacity
-            transformed.draw(run)
-            markerLayer.clip(to: Path(marked))
-            markerLayer.fill(Path(roundedRect: bounds, cornerRadius: 3), with: .color(marker))
-            var markerInk = transformed
-            markerInk.opacity = 1
-            markerInk.clipToLayer { mask in mask.draw(run) }
-            markerInk.fill(Path(marked), with: .color(LyssnaColor.markerInk(for: markerRGB)))
-        } else if incoming || full || width <= 0 {
+        if incoming || full || width <= 0 {
             transformed.opacity *= full ? sungOpacity : unsungOpacity
             drawInk(run, ink: ink, motion: motion, letter: cue.letter != nil, in: transformed)
         } else {

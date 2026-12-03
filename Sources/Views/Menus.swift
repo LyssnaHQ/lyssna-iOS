@@ -174,12 +174,14 @@ struct SettingsScreen: View {
                 }
                 Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
                 if preferences.values.effects.contains(.gravity) {
-                    Toggle("Connect sung words", isOn: $preferences.values.gravityLinks)
                     LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150, step: 5) {
                         "\(Int($0))%"
                     }
                 }
                 if preferences.values.effects.contains(.highlighter) {
+                    if preferences.values.effects.contains(.gravity) {
+                        Toggle("Connect sung words with ink", isOn: $preferences.values.gravityLinks)
+                    }
                     Toggle("Use singer colors", isOn: $preferences.values.useSingerColors)
                     if !preferences.values.useSingerColors {
                         ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)

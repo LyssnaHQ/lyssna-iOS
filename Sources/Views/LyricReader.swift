@@ -10,9 +10,8 @@ struct LyricReader: View {
     var seek: ((TimeInterval) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.scenePhase) private var scenePhase
+    @Namespace private var viewportSpace
     @State private var following = true
-    @State private var scrollIdle = true
     @State private var visibleLines = Set<UUID>()
     @State private var scrollView = ReaderScrollView()
     @State private var timing = ReaderTiming()
@@ -28,16 +27,15 @@ struct LyricReader: View {
             let focusTime = time + (reviewing ? 0 : settings.followLead)
             let foreground = timed ? reading.activeLead(at: time) : nil
             let lead = timed ? reading.lead(at: focusTime) : nil
-            let gap = timed && !reviewing ? reading.gaps.last { $0.contains(time) } : nil
-            let activeCountdown = gap.flatMap { $0.appears(at: time) ? $0.nextID : nil }
-            let destination: ReaderTarget? = if let gap {
-                activeCountdown == gap.nextID ? .countdown(gap.nextID) : .lyric(gap.nextID)
+            let activeGap = timed && !reviewing ? reading.gaps.last { $0.contains(time) } : nil
+            let countdownPresence = activeGap?.presence(at: time) ?? 0
+            let destination: ReaderTarget? = if let activeGap {
+                countdownPresence == 1 ? .countdown(activeGap.nextID) : .lyric(activeGap.nextID)
             } else {
                 lead.map { .lyric(reading.lines[$0].id) }
             }
             let scrollTarget = following && settings.follow ? destination : nil
-            let activeLineVisible = foreground.map { visibleLines.contains(reading.lines[$0].id) } ?? false
-            let canResume = timed && settings.follow && !following && scrollIdle && activeLineVisible && scenePhase == .active
+            let canResume = timed && settings.follow && !following && reading.hasActiveLine(onScreen: visibleLines, at: time)
             let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
 
             GeometryReader { bounds in
@@ -49,8 +47,8 @@ struct LyricReader: View {
                             ForEach(reading.items) { item in
                                 if let gap = item.gap {
                                     VStack(spacing: 0) {
-                                        if gap.nextID == activeCountdown {
-                                            countdown(gap).padding(.bottom, spacing)
+                                        if gap.nextID == activeGap?.nextID, countdownPresence > 0 {
+                                            countdown(gap, spacing: spacing, presence: countdownPresence)
                                         }
                                     }
                                     .allowsHitTesting(false)
@@ -58,7 +56,7 @@ struct LyricReader: View {
                                 } else {
                                     let lineID = reading.lines[item.index].id
                                     lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
-                                        .modifier(ReaderLineVisibility { visible in
+                                        .modifier(ReaderLineVisibility(viewport: viewportSpace, height: bounds.size.height) { visible in
                                             if visible { visibleLines.insert(lineID) }
                                             else { visibleLines.remove(lineID) }
                                         })
@@ -69,7 +67,7 @@ struct LyricReader: View {
                             if showsEndCredits { endCredits }
                         }
                         .frame(width: max(0, width - 8), alignment: .topLeading)
-                        .padding(.top, timed && !reviewing ? max(14, spacing) : 12)
+                        .padding(.top, timed && !reviewing ? min(92, max(28, bounds.size.height * 0.12)) : 12)
                         .padding(.bottom, 16)
                         .padding(.horizontal, 4 + bleed)
                         .background { ReaderScrollLimit(scrollView: scrollView).accessibilityHidden(true) }
@@ -78,9 +76,8 @@ struct LyricReader: View {
                     .scrollIndicators(.hidden)
                     .scrollClipDisabled()
                     .modifier(ReaderEndVisibility { atEnd = $0 })
-                    .modifier(ManualLyricScroll { idle, browsing in
-                        scrollIdle = idle
-                        if timed && browsing { following = false }
+                    .modifier(ManualLyricScroll {
+                        if timed { following = false }
                     })
                     .mask { readerMask(timed: timed) }
                     .onChange(of: scrollTarget, initial: true) { before, next in
@@ -118,6 +115,7 @@ struct LyricReader: View {
                         }
                     }
                 }
+                .coordinateSpace(name: viewportSpace)
                 .frame(width: width + 2 * bleed)
                 .offset(x: -bleed)
             }
@@ -153,11 +151,11 @@ struct LyricReader: View {
         }
     }
 
-    private func countdown(_ gap: ReaderGap) -> some View {
+    private func countdown(_ gap: ReaderGap, spacing: CGFloat, presence: Double) -> some View {
         let trailing = settings.lyricAlignment == .trailing ||
             (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
         return CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics,
-                             fontSize: settings.fontSize)
+                             fontSize: settings.fontSize, spacing: spacing, presence: presence)
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
     }
 
@@ -176,6 +174,7 @@ struct LyricReader: View {
             Optional<LyricAnimationTime>.none
         }
         let row = LyricRow(line: line, alignmentSinger: reading.alignmentSinger(for: line), end: end,
+                           nextMarkerStart: reading.nextMarkerStarts[index],
                            time: animation, active: active, past: past, timed: timed,
                            duet: reading.duet, settings: settings, reviewing: reviewing, estimated: document.estimated)
             .equatable()
@@ -226,14 +225,25 @@ private final class ReaderScrollView {
     }
 
     func stayedIdle() async -> Bool {
+        let delay = Duration.milliseconds(500)
+        let clock = ContinuousClock()
+        var deadline = clock.now.advanced(by: delay)
+        var offset = view?.contentOffset
         do {
-            // iOS 17's drag gesture ends before the scroll view finishes decelerating.
-            while moving { try await Task.sleep(for: .milliseconds(100)) }
-            try await Task.sleep(for: .seconds(3))
-            return !Task.isCancelled && !moving
+            while !Task.isCancelled {
+                let now = clock.now
+                let currentOffset = view?.contentOffset
+                if moving || currentOffset != offset {
+                    deadline = now.advanced(by: delay)
+                    offset = currentOffset
+                }
+                if now >= deadline { return true }
+                try await Task.sleep(for: min(.milliseconds(25), now.duration(to: deadline)))
+            }
         } catch {
             return false
         }
+        return false
     }
 }
 
@@ -270,15 +280,15 @@ private struct ReaderScrollLimit: UIViewRepresentable {
 }
 
 private struct ReaderLineVisibility: ViewModifier {
+    let viewport: Namespace.ID
+    let height: CGFloat
     let change: (Bool) -> Void
 
     func body(content: Content) -> some View {
         content.onGeometryChange(for: Bool.self) { geometry in
-            let space = NamedCoordinateSpace.scrollView(axis: .vertical)
-            guard let bounds = geometry.bounds(of: space), bounds.height > 0 else { return false }
-            let row = geometry.frame(in: space)
-            let visible = row.intersection(CGRect(origin: .zero, size: bounds.size))
-            return !visible.isNull && row.height > 0 && visible.height >= min(row.height, bounds.height) * 0.5
+            let row = geometry.frame(in: .named(viewport))
+            let visible = min(height, row.maxY) - max(0, row.minY)
+            return row.height > 0 && visible >= min(15, row.height * 0.5)
         } action: { visible in
             change(visible)
         }
@@ -312,7 +322,11 @@ private struct ReaderGap {
     let singer: Singer
 
     func contains(_ time: TimeInterval) -> Bool { start <= time && time < end }
-    func appears(at time: TimeInterval) -> Bool { time < end - 0.5 }
+
+    func presence(at time: TimeInterval) -> Double {
+        let remaining = min(1, max(0, (end - time - 0.25) / 0.42))
+        return remaining * remaining * (3 - 2 * remaining)
+    }
 }
 
 private final class ReaderTiming {
@@ -325,6 +339,7 @@ private final class ReaderTiming {
     struct Prepared {
         var lines: [LyricLine]
         var ends: [TimeInterval]
+        var nextMarkerStarts: [TimeInterval?]
         var items: [Item]
         var gaps: [ReaderGap]
         var targetIndices: [ReaderTarget: Int]
@@ -348,6 +363,13 @@ private final class ReaderTiming {
             lines.indices.last { !lines[$0].backing && lines[$0].start <= time && time < ends[$0] }
         }
 
+        func hasActiveLine(onScreen visibleLines: Set<UUID>, at time: TimeInterval) -> Bool {
+            visibleLines.contains { id in
+                guard let index = targetIndices[.lyric(id)] else { return false }
+                return lines[index].start <= time && time < ends[index]
+            }
+        }
+
         func lead(at time: TimeInterval) -> Int? {
             activeLead(at: time)
                 ?? lines.indices.last { !lines[$0].backing && lines[$0].start <= time }
@@ -361,6 +383,20 @@ private final class ReaderTiming {
     func prepare(_ lines: [LyricLine], timed: Bool) -> Prepared {
         if let current, current.lines == lines, current.timed == timed { return current }
         let ends = lines.map(\.vocalEnd)
+        var nextMarkerStarts = [TimeInterval?](repeating: nil, count: lines.count)
+        var nextLead: TimeInterval?
+        var nextBacking: TimeInterval?
+        for index in lines.indices.reversed() {
+            let line = lines[index]
+            let start = line.words.first?.start ?? line.start
+            if line.backing {
+                nextMarkerStarts[index] = nextBacking
+                nextBacking = start
+            } else {
+                nextMarkerStarts[index] = nextLead
+                nextLead = start
+            }
+        }
         var items = [Item]()
         var gaps = [ReaderGap]()
         var targets = [ReaderTarget: Int]()
@@ -379,7 +415,8 @@ private final class ReaderTiming {
             priorEnd = max(priorEnd, ends[index])
         }
         let leadSingers = Dictionary(lines.filter { !$0.backing }.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
-        let prepared = Prepared(lines: lines, ends: ends, items: items, gaps: gaps, targetIndices: targets, leadSingers: leadSingers,
+        let prepared = Prepared(lines: lines, ends: ends, nextMarkerStarts: nextMarkerStarts, items: items,
+                                gaps: gaps, targetIndices: targets, leadSingers: leadSingers,
                                 duet: lines.contains { $0.singer == .duet && !$0.backing }, timed: timed)
         current = prepared
         return prepared
@@ -391,13 +428,15 @@ private struct CountdownDots: View {
     let time: TimeInterval
     let simple: Bool
     let fontSize: Double
+    let spacing: CGFloat
+    let presence: Double
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
 
     var body: some View {
         let em = captionSize * min(max(fontSize, 0.7), 1.7)
-        let fraction = (time - gap.start) / max(0.01, gap.end - gap.start - 0.55)
-        HStack(spacing: em * 0.13) {
+        let fraction = (time - gap.start) / max(0.01, gap.end - gap.start - 0.67)
+        HStack(spacing: em * 0.36) {
             ForEach(0..<3) { index in
                 let phase = min(1, max(0, fraction * 3 - Double(index)))
                 let glow = min(1, phase / 0.6)
@@ -411,23 +450,23 @@ private struct CountdownDots: View {
             }
         }
         .frame(height: em)
+        .offset(y: reduceMotion ? 0 : -em * 0.24 * (1 - presence))
+        .opacity(presence)
+        .frame(height: (em + spacing) * presence, alignment: .top)
         .accessibilityLabel("Next line in \(Int(ceil(gap.end - time))) seconds")
     }
 }
 
 private struct ManualLyricScroll: ViewModifier {
-    let change: (_ idle: Bool, _ browsing: Bool) -> Void
-    @GestureState private var dragging = false
+    let onScroll: () -> Void
 
     func body(content: Content) -> some View {
         if #available(iOS 18.0, *) {
             content.onScrollPhaseChange { _, phase in
-                change(phase == .idle, phase == .interacting || phase == .decelerating)
+                if phase == .interacting { onScroll() }
             }
         } else {
-            content
-                .simultaneousGesture(DragGesture(minimumDistance: 12).updating($dragging) { _, dragging, _ in dragging = true })
-                .onChange(of: dragging) { _, dragging in change(!dragging, dragging) }
+            content.simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { _ in onScroll() })
         }
     }
 }
@@ -435,6 +474,7 @@ private struct LyricRow: View, Equatable {
     let line: LyricLine
     let alignmentSinger: Singer
     let end: TimeInterval
+    let nextMarkerStart: TimeInterval?
     let time: LyricAnimationTime?
     let active: Bool
     let past: Bool
@@ -477,7 +517,7 @@ private struct LyricRow: View, Equatable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.line == rhs.line && lhs.alignmentSinger == rhs.alignmentSinger
-            && lhs.end == rhs.end && lhs.time == rhs.time && lhs.active == rhs.active
+            && lhs.end == rhs.end && lhs.nextMarkerStart == rhs.nextMarkerStart && lhs.time == rhs.time && lhs.active == rhs.active
             && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
             && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.estimated == rhs.estimated
     }
@@ -489,11 +529,12 @@ private struct LyricRow: View, Equatable {
                     .font(settings.interfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
-            if !line.words.isEmpty, timed {
-                TimedLine(words: line.words, time: time, font: font, em: points, accent: accent, alignment: alignment,
-                          highlight: !reviewing && settings.effects.contains(.highlighter),
+            let marker = timed && !reviewing && settings.effects.contains(.highlighter)
+            if timed, !line.words.isEmpty || marker {
+                TimedLine(words: marker ? HighlighterTiming.words(for: line, endingAt: end) : line.words,
+                          time: time, font: font, em: points, accent: accent, alignment: alignment, highlight: marker,
                           style: style, estimated: estimated, sung: past, wordCase: wordCase,
-                          markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung)
+                          markerRGB: settings.markerRGB, nextMarkerStart: nextMarkerStart, sungOpacity: sung, unsungOpacity: unsung)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end

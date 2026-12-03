@@ -32,6 +32,8 @@ struct GravityAppearance: Equatable {
     let wordCase: LyricWordCase
     let flipDuet: Bool
     let showsLinks: Bool
+    let highlighter: Bool
+    let markerRGB: Int?
     let density: Double
 
     init(settings: LyssnaSettings) {
@@ -44,7 +46,9 @@ struct GravityAppearance: Equatable {
         font = settings.font
         wordCase = settings.wordCase
         flipDuet = settings.flipDuet
-        showsLinks = settings.gravityLinks
+        highlighter = settings.effects.contains(.highlighter)
+        showsLinks = highlighter && settings.gravityLinks
+        markerRGB = settings.markerRGB
         density = settings.gravityDensity / 100
     }
 }
@@ -138,6 +142,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         let startMs: Int
         let endMs: Int
         let dot: Bool
+        let previous: Int?
     }
     private enum Role: Equatable { case current, next, previous }
     private final class Body {
@@ -177,7 +182,8 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
     var position: () -> TimeInterval = { 0 }
     var seekTo: ((TimeInterval) -> Void)?
     var interact: () -> Void = {}
-    private let links = CAShapeLayer()
+    private var trails = [Int: GravityInkTrail]()
+    private var trailLayers = [Int: CAShapeLayer]()
     private var words = [Word]()
     private var leadLines = [Int]()
     private var bodies = [Int: Body]()
@@ -197,11 +203,6 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         super.init(frame: frame)
         backgroundColor = .clear
         clipsToBounds = true
-        links.fillColor = nil
-        links.strokeColor = UIColor.white.withAlphaComponent(0.14).cgColor
-        links.lineWidth = 1
-        links.lineCap = .round
-        layer.addSublayer(links)
         let tap = UITapGestureRecognizer(target: self, action: #selector(revealControls))
         tap.delegate = self
         tap.cancelsTouchesInView = false
@@ -248,13 +249,17 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         layouts = KaraokeLineLayout.prepare(lines, wordCase: options.wordCase, flipDuet: options.flipDuet)
         for body in bodies.values { body.canvas.removeFromSuperview() }
         bodies.removeAll()
+        updateTrailLayers(keeping: [])
         accessibilityElements = nil
         linePositions.removeAll()
         words.removeAll()
         leadLines.removeAll()
         selection = ""
         var ordinal = 0, parent = 0
+        var previousLead: Int?
         for (index, line) in layouts.enumerated() {
+            var previousBacking: Int?
+            if line.isInterlude { previousLead = nil }
             if !line.isBackground && !line.isInterlude { parent = index; leadLines.append(index) }
             let entities: [[KaraokeSyllableDto]]
             if line.isInterlude {
@@ -270,9 +275,16 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
                 let lead = !line.isBackground && !line.isInterlude
                 let start = syllables.first?.startMs ?? line.startMs
                 let end = max(start + 1, syllables.last?.endMs ?? line.endMs)
-                words.append(Word(id: words.count, line: index, parent: parent, ordinal: lead ? ordinal : nil,
-                                  syllables: syllables, startMs: start, endMs: end, dot: line.isInterlude))
-                if lead { ordinal += 1 }
+                let id = words.count
+                words.append(Word(id: id, line: index, parent: parent, ordinal: lead ? ordinal : nil,
+                                  syllables: syllables, startMs: start, endMs: end, dot: line.isInterlude,
+                                  previous: lead ? previousLead : previousBacking))
+                if lead {
+                    ordinal += 1
+                    previousLead = id
+                } else if line.isBackground {
+                    previousBacking = id
+                }
             }
         }
         staticLayoutDirty = true
@@ -281,7 +293,6 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
 
     override func layoutSubviews() {
         super.layoutSubviews()
-        links.frame = bounds
         guard bounds.width > 1, bounds.height > 1, bounds.size != lastSize else { return }
         if lastSize.width > 1 && abs(lastSize.width - bounds.width) < 0.5 {
             for body in bodies.values {
@@ -369,6 +380,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             }
         }
         var expired = [Int]()
+        let linked = updateLinks(active, leadTime: currentMs, delta: delta)
         for body in bodies.values {
             let role = role(for: body.word, at: currentMs)
             if body.role != role {
@@ -387,32 +399,89 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             body.canvas.alpha = body.roleOpacity * presence
             body.canvas.center = body.position
             body.canvas.transform = CGAffineTransform(rotationAngle: reduced ? 0 : body.angle).scaledBy(x: body.scale, y: body.scale)
-            body.canvas.update(plan: body.plan, currentMs: currentMs, active: role == .current, onSeek: { [weak self, start = body.word.startMs] in
+            let marker = options.highlighter && !body.word.dot ? markerColor(for: body) : nil
+            body.canvas.update(plan: body.plan, currentMs: currentMs, active: role == .current,
+                               marker: marker, connected: linked.contains(body.word.id),
+                               onSeek: { [weak self, start = body.word.startMs] in
                 self?.seek(start)
             })
         }
         for id in expired { bodies.removeValue(forKey: id)?.canvas.removeFromSuperview() }
-        updateLinks(active, leadTime: currentMs)
     }
 
-    private func updateLinks(_ active: [Body], leadTime: Int) {
+    private func updateLinks(_ active: [Body], leadTime: Int, delta: TimeInterval) -> Set<Int> {
         guard options.showsLinks else {
-            links.path = nil
-            return
+            updateTrailLayers(keeping: [])
+            return []
         }
-        let sung = active.filter { !$0.word.dot && !$0.word.syllables.isEmpty && $0.word.startMs <= leadTime && $0.role == .current }
-            .sorted { $0.word.id < $1.word.id }
-        let path = CGMutablePath()
-        for (first, second) in zip(sung, sung.dropFirst()) where first.word.line == second.word.line {
-            let distance = hypot(first.position.x - second.position.x, first.position.y - second.position.y)
-            guard distance < min(bounds.width, bounds.height) * 0.8 else { continue }
-            path.move(to: first.position)
-            path.addLine(to: second.position)
-        }
+        let destinations = active.filter {
+            !$0.word.dot && $0.word.previous != nil &&
+                leadTime >= $0.word.startMs - 708 && leadTime < $0.word.startMs + 2_280
+        }.sorted { $0.word.startMs < $1.word.startMs }
+        var retained = Set<Int>()
+        var connected = Set<Int>()
         CATransaction.begin()
         CATransaction.setDisableActions(true)
-        links.path = path
-        CATransaction.commit()
+        defer { CATransaction.commit() }
+        for destination in destinations.suffix(10) {
+            guard let id = destination.word.previous, let origin = bodies[id], origin.exiting == nil else { continue }
+            let first = inkPose(origin), second = inkPose(destination)
+            let now = Double(leadTime) / 1_000
+            let start = Double(origin.word.startMs) / 1_000
+            let next = Double(destination.word.startMs) / 1_000
+            var trail = trails[id] ?? GravityInkTrail(from: first, to: second, start: start,
+                                                      end: Double(origin.word.endMs) / 1_000, next: next)
+            guard now > trail.begin else { continue }
+            let reveal = HighlighterTiming.smooth((now - trail.begin) / max(0.001, trail.finish - trail.begin))
+            let trimStart = max(trail.finish, start + 2.280)
+            let trim = HighlighterTiming.smooth((now - trimStart) / max(0.001, max(trail.finish, next) + 2.280 - trimStart))
+            guard trim < 1 else { continue }
+            let path = trail.path(from: first, to: second, delta: delta, reveal: reveal, trim: trim, seed: origin.seed)
+            let stroke = trailLayers[id] ?? CAShapeLayer()
+            if stroke.superlayer == nil {
+                layer.insertSublayer(stroke, at: 0)
+                trailLayers[id] = stroke
+            }
+            stroke.fillColor = nil
+            stroke.frame = bounds
+            stroke.strokeColor = markerColor(for: origin).withAlphaComponent(0.64).cgColor
+            stroke.path = path.cgPath
+            stroke.lineWidth = min(first.width, second.width)
+            stroke.lineJoin = .round
+            trails[id] = trail
+            retained.insert(id)
+            if reveal >= trail.wordAt { connected.insert(destination.word.id) }
+        }
+        updateTrailLayers(keeping: retained)
+        return connected
+    }
+
+    private func updateTrailLayers(keeping retained: Set<Int>) {
+        for id in Array(trailLayers.keys) where !retained.contains(id) {
+            trailLayers.removeValue(forKey: id)?.removeFromSuperlayer()
+            trails.removeValue(forKey: id)
+        }
+    }
+
+    private func markerColor(for body: Body) -> UIColor {
+        if let rgb = options.markerRGB { return UIColor(LyssnaColor.rgb(rgb)) }
+        let singer: Singer = layouts[body.word.line].isOppositeAligned ? .duet : .lead
+        return UIColor(LyssnaColor.singer(singer))
+    }
+
+    private func inkPose(_ body: Body) -> GravityInkTrail.Pose {
+        let ink = body.plan.inkBounds
+        let inset = min(ink.width * 0.25, body.plan.fontSize * 0.14)
+        let cosAngle = cos(body.angle), sinAngle = sin(body.angle)
+        func project(_ x: CGFloat) -> CGPoint {
+            let dx = (x - body.plan.layoutWidth / 2) * body.scale
+            let dy = (ink.midY - body.plan.height / 2) * body.scale
+            return CGPoint(x: body.position.x + dx * cosAngle - dy * sinAngle,
+                           y: body.position.y + dx * sinAngle + dy * cosAngle)
+        }
+        return .init(entry: project(body.plan.rtl ? ink.maxX - inset : ink.minX + inset),
+                     exit: project(body.plan.rtl ? ink.minX + inset : ink.maxX - inset),
+                     angle: body.angle + (body.plan.rtl ? .pi : 0), width: max(2, ink.height * body.scale * 0.84))
     }
 
     private func role(for word: Word, at position: Int) -> Role {

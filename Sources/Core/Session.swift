@@ -143,6 +143,11 @@ import OSLog
             install(temporary, song: song)
             return
         }
+        if request.preferred == nil, request.order == LyricSource.defaultOrder,
+           !request.disabled.contains(.local), let saved = library.document(for: song) {
+            install(saved, song: song)
+            return
+        }
         if document == nil { state = .loading }
         let sources = request.sources
         var reachedSource = false

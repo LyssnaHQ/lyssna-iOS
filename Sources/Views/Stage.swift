@@ -164,6 +164,13 @@ private struct StageView: View {
                     }
                 }
                 .accessibilityHidden(quickMenu != nil)
+                if settings.snowfall, let song {
+                    SeasonalSnowfall(song: song, schedule: session.winterSchedule ?? session.document?.winterSchedule,
+                                     playback: session.playback, document: session.document,
+                                     offset: session.offset + (session.document?.offset ?? 0))
+                        .ignoresSafeArea()
+                        .id(song.uri)
+                }
                 header(wide: wide || mode == .floating)
                     .padding(.horizontal, gutter - 6)
                     .padding(.vertical, 3)
@@ -191,14 +198,6 @@ private struct StageView: View {
                 StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
                               brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
                               videoInArtworkLane: splitVideo)
-                    .overlay {
-                        if settings.snowfall, let schedule = session.winterSchedule ?? session.document?.winterSchedule {
-                            SeasonalSnowfall(schedule: schedule, playback: session.playback, document: session.document,
-                                             offset: session.offset + (session.document?.offset ?? 0))
-                                .ignoresSafeArea()
-                                .id(song?.uri)
-                        }
-                    }
                     .overlay(alignment: .bottom) {
                         if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
                             LyricPulse(playback: session.playback, lines: document.lines,

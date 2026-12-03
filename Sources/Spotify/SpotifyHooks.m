@@ -13,6 +13,7 @@
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
++ (void)mountLyricsInView:(UIView *)view fromController:(UIViewController *)controller compact:(BOOL)compact;
 @end
 
 @interface LyssnaArtworkPlayerView : UIView
@@ -172,6 +173,14 @@ static void setText(NSMutableDictionary *row, NSString *key, NSString *value) {
     if (value.length) row[key] = value;
 }
 
+static NSString *trackMetadata(id track, NSDictionary *metadata, NSString *key) {
+    NSString *value = firstMetadata(metadata, @[key]);
+    SEL selector = NSSelectorFromString(@"metadataValueForKey:");
+    IMP getter = checkedImplementation(track, selector, "@@:@");
+    if (!value.length && getter) value = stringValue(((id (*)(id, SEL, id))getter)(track, selector, key));
+    return value;
+}
+
 static NSURL *coverImageURL(NSString *artwork);
 
 static NSDictionary *trackPayload(id track, double duration) {
@@ -206,8 +215,8 @@ static NSDictionary *trackPayload(id track, double duration) {
     setText(payload, @"artwork", artwork);
     setText(payload, @"isrc", firstMetadata(metadata, @[@"isrc", @"track_isrc", @"external_id_isrc"]));
     setText(payload, @"upc", firstMetadata(metadata, @[@"upc", @"album_upc", @"ean", @"gtin"]));
-    setText(payload, @"canvas", firstMetadata(metadata, @[@"canvas.url"]));
-    setText(payload, @"canvasType", firstMetadata(metadata, @[@"canvas.type"]));
+    setText(payload, @"canvas", trackMetadata(track, metadata, @"canvas.url"));
+    setText(payload, @"canvasType", trackMetadata(track, metadata, @"canvas.type"));
     if (duration <= 0) duration = firstMetadata(metadata, @[@"duration_ms"]).doubleValue / 1000.0;
     if (isfinite(duration) && duration > 0) payload[@"duration"] = @(duration);
     return payload;
@@ -794,7 +803,7 @@ static NSURL *playingCanvasURL(void) {
     if (suppresses(@"canvas")) return nil;
     NSString *address = currentTrack[@"canvas"];
     NSString *type = currentTrack[@"canvasType"];
-    if (!address.length || (type.length && ![type hasPrefix:@"VIDEO"])) return nil;
+    if (!address.length || (type.length && ![type.uppercaseString hasPrefix:@"VIDEO"])) return nil;
     NSURL *url = [NSURL URLWithString:address];
     if (![url.scheme isEqualToString:@"https"] || url.user || url.password || url.port) return nil;
     NSString *host = url.host;
@@ -850,7 +859,7 @@ static BOOL playerHasCanvas(UIView *content, CALayer *fallback) {
     CGRect area = artworkArea(content, self.canvasCell);
     CGFloat side = floor(MIN(CGRectGetWidth(area), CGRectGetHeight(area)));
     NSURL *url = coverImageURL(currentTrack[@"artwork"]);
-    BOOL nativeVideo = self.canvasCell && playerHasCanvas(content, self.layer);
+    BOOL nativeVideo = playerHasCanvas(content, self.layer);
     BOOL nativeCover = hasVisibleCover(content, self);
     NSURL *canvasURL = self.canvasCell && !nativeVideo ? playingCanvasURL() : nil;
     self.hidden = CGRectIsNull(area) || side < 120 || nativeVideo || (!canvasURL && (nativeCover || !url));
@@ -938,10 +947,41 @@ static void hookArtworkFallback(NSString *className, BOOL canvas) {
             fallback.accessibilityElementsHidden = YES;
             objc_setAssociatedObject(cell, &portraitKey, fallback, OBJC_ASSOCIATION_RETAIN_NONATOMIC);
         }
-        if (fallback.superview != cell.contentView) [cell.contentView addSubview:fallback];
+        if (fallback.superview != cell.contentView) [cell.contentView insertSubview:fallback atIndex:0];
         [fallback refresh];
     });
     if (!installMethod(cls, selector, "v@:", replacement, &original)) imp_removeBlock(replacement);
+}
+
+static void hookNativeLyricsSurface(NSString *name, BOOL compact) {
+    Class cls = NSClassFromString(name);
+    if (![cls isSubclassOfClass:UIView.class]) return;
+
+    void (^attach)(UIView *) = ^(UIView *view) {
+        if (!view.window || !insidePlayer(view)) return;
+        if (compact) {
+            for (UIView *parent = view.superview; parent; parent = parent.superview) {
+                NSString *type = NSStringFromClass(parent.class);
+                if ([type hasSuffix:@"CanvasNowPlayingLyricsView"] ||
+                    [type hasPrefix:@"_TtC22Lyrics_CardElementImpl"]) return;
+            }
+        }
+        UIViewController *page = playerPageForView(view);
+        if (page) [LyssnaSpotifyBridge mountLyricsInView:view fromController:page compact:compact];
+    };
+    SEL layout = @selector(layoutSubviews);
+    SEL moved = @selector(didMoveToWindow);
+    __block IMP originalLayout, originalMoved;
+    IMP layoutHook = imp_implementationWithBlock(^(UIView *view) {
+        ((void (*)(id, SEL))originalLayout)(view, layout);
+        attach(view);
+    });
+    IMP movedHook = imp_implementationWithBlock(^(UIView *view) {
+        ((void (*)(id, SEL))originalMoved)(view, moved);
+        attach(view);
+    });
+    if (!installMethod(cls, layout, "v@:", layoutHook, &originalLayout)) imp_removeBlock(layoutHook);
+    if (!installMethod(cls, moved, "v@:", movedHook, &originalMoved)) imp_removeBlock(movedHook);
 }
 
 static BOOL hookPanel(NSString *className, NSString *item, BOOL playerOnly) {
@@ -1290,6 +1330,9 @@ static void installLyssna(void) {
         hookArtworkFallback(@"_TtC17Canvas_CommonImpl20CanvasNowPlayingCell", YES);
         hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl16CoverArtCellImpl", NO);
         hookArtworkFallback(@"_TtC28NowPlaying_ContentLayersImpl22LegacyCoverArtCellImpl", NO);
+        hookNativeLyricsSurface(@"_TtC22Lyrics_CardElementImpl8CardView", NO);
+        hookNativeLyricsSurface(@"_TtC17Canvas_CommonImpl26CanvasNowPlayingLyricsView", YES);
+        hookNativeLyricsSurface(@"_TtC25Lyrics_NPVElementsKitImpl23SyncedLineContainerView", YES);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl18ChatEntryPointView", @"playerAssistant", YES);
         hookPanel(@"_TtC27Martini_NPVCardProviderImpl28ChatEntryPointBackgroundView", @"playerAssistant", YES);
 

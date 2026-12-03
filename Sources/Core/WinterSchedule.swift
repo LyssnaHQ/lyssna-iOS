@@ -4,6 +4,7 @@ struct WinterSchedule: Codable, Equatable, Sendable {
     var fits: Bool
     var starts: String
     var ends: String
+    var decided: Bool?
 
     var localWindow: Range<Date>? {
         guard fits else { return nil }
@@ -18,6 +19,22 @@ struct WinterSchedule: Codable, Equatable, Sendable {
         }
         guard let begin = parse(starts), let end = parse(ends), begin < end else { return nil }
         return begin..<end
+    }
+
+    static func snowfall(for song: Song, reported: Self?, now: Date) -> Self? {
+        if reported?.fits == true { return reported }
+        if reported?.decided == true { return nil }
+
+        let metadata = (song.title + " " + song.album).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: nil)
+        let winterNames = ["christmas", "xmas", "santa claus", "jingle bell", "winter wonderland", "let it snow", "feliz navidad"]
+        guard winterNames.contains(where: metadata.contains) else { return nil }
+        if var season = reported {
+            season.fits = true
+            if season.localWindow != nil { return season }
+        }
+
+        let year = Calendar(identifier: .gregorian).component(.year, from: now)
+        return Self(fits: true, starts: "\(year)-12-01T00:00:00", ends: "\(year + 1)-01-01T00:00:00")
     }
 }
 

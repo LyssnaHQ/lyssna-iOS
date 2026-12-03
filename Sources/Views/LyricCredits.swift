@@ -37,7 +37,9 @@ struct LyricCredits: View {
             of: #"(?i)^lyrics provided by:?[[:space:]]*"#, with: "", options: .regularExpression
         ).stripped ?? ""
         if document.source == .lyssna, text.isEmpty || text == document.source.title { return "Lyssna" }
-        if document.source == .apple, text.isEmpty || text == document.source.title { return "Apple Music (via Lyssna)" }
+        if document.source == .apple, text.isEmpty || text == document.source.title || text == "Apple Music via Lyssna" {
+            return "Apple Music (via Lyssna)"
+        }
         return text.isEmpty ? document.source.title : text
     }
 
@@ -202,11 +204,16 @@ private struct ContributorSheet: View {
     let appleSync: Bool
     let interfaceFont: StageFont
     @Environment(\.dismiss) private var dismiss
+    @State private var contentHeight: CGFloat = 0
+
+    private var fittedHeight: CGFloat {
+        min(420, max(172, contentHeight + 55))
+    }
 
     var body: some View {
         NavigationStack {
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 18) {
                     ForEach(Array(people.enumerated()), id: \.offset) { _, person in
                         HStack(spacing: 12) {
                             CreditAvatar(url: person.avatarURL, size: 40)
@@ -242,12 +249,13 @@ private struct ContributorSheet: View {
                 .font(interfaceFont.styled(.body, size: 16, weight: .semibold))
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .padding(22)
+                .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) { contentHeight = $0 }
             }
             .background(LyssnaColor.panel)
             .lyssnaPage("Contributors", close: { dismiss() })
         }
         .tint(.white)
-        .presentationDetents([.medium, .large])
+        .presentationDetents([.height(fittedHeight), .large])
     }
 
     private func percentage(_ value: Double?, for label: String) -> String? {

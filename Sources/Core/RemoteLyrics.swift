@@ -55,6 +55,17 @@ actor RemoteLyrics {
 
     func winterSchedule(for song: Song) async throws -> WinterSchedule? {
         guard let endpoint = communityEndpoint(for: song) else { return nil }
+        let direct = try await cachedWinterSchedule(endpoint)
+        if direct?.fits == true || direct?.decided == true || song.recordingCode != nil { return direct }
+        // Desktop supplies the track's ISRC even when Spotify omits it from playback metadata.
+        guard let code = try? await recordingCodes(for: song).first else { return direct }
+        var resolved = song
+        resolved.isrc = code
+        guard let identified = communityEndpoint(for: resolved) else { return direct }
+        return (try? await cachedWinterSchedule(identified)) ?? direct
+    }
+
+    private func cachedWinterSchedule(_ endpoint: (path: String, query: [URLQueryItem])) async throws -> WinterSchedule? {
         let url = LyricsHTTP.url(host: "api.lyssna.org", path: endpoint.path, query: endpoint.query)
         if let cached = winterCache[url], cached.expires > Date() { return cached.schedule }
         guard let reply = try await communityReply(endpoint) else { return nil }
@@ -292,11 +303,12 @@ actor RemoteLyrics {
         var document = LyricDocument(source: .spicy)
         switch payload.source {
         case "spicy_lyrics":
-            let credit = payload.attribution ?? payload.legacyAttribution
-            guard let uploader = credit?.uploader?.link(role: "Uploader"),
-                  let maker = credit?.maker?.link(role: "Maker") else { return nil }
+            let uploader = payload.attribution?.uploader?.link(role: "Uploader")
+                ?? payload.legacyAttribution?.uploader?.link(role: "Uploader")
+            let maker = payload.attribution?.maker?.link(role: "Maker")
+                ?? payload.legacyAttribution?.maker?.link(role: "Maker")
             document.credit = "Spicy Lyrics"
-            document.creditLinks = [uploader, maker]
+            document.creditLinks = [uploader, maker].compactMap { $0 }
         case "apple_music": document.credit = "Apple Music via Spicy Lyrics"
         case "spotify": document.credit = "Spotify via Spicy Lyrics"
         default: return nil

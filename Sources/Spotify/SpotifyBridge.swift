@@ -1,4 +1,5 @@
 import Foundation
+import ObjectiveC.runtime
 import SwiftUI
 import UIKit
 
@@ -6,6 +7,7 @@ import UIKit
 @objc(LyssnaSpotifyBridge)
 final class LyssnaSpotifyBridge: NSObject {
     private static let session = LyssnaSession()
+    private static var lyricsMountKey: UInt8 = 0
     private static let modals = NSMapTable<UIWindow, UIViewController>.weakToWeakObjects()
     private static let queueButton: AnyClass? = NSClassFromString("_TtCOOOE27Queue_QueueButtonElementKitO19LegacyUI_ECMCoreKit10Components21QueueButtonNowPlaying2UI7Private7Control")
     private static let connectButton: AnyClass? = NSClassFromString("_TtC23Connect_EntryPointsImpl17ConnectButtonView")
@@ -26,6 +28,22 @@ final class LyssnaSpotifyBridge: NSObject {
     static func openSettings(_ settings: Bool, from source: UIViewController) {
         guard let window = source.viewIfLoaded?.window else { return }
         present(settings: settings, in: window, origin: source)
+    }
+
+    @objc(mountLyricsInView:fromController:compact:)
+    static func mountLyrics(in view: UIView, from controller: UIViewController, compact: Bool) {
+        guard view.bounds.width > 0, view.bounds.height > 0 else { return }
+        let mount: SpotifyLyricsMount
+        if let existing = objc_getAssociatedObject(view, &lyricsMountKey) as? SpotifyLyricsMount {
+            mount = existing
+        } else {
+            mount = SpotifyLyricsMount(session: session, compact: compact) { [weak controller] in
+                if let controller { openSettings(false, from: controller) }
+            }
+            objc_setAssociatedObject(view, &lyricsMountKey, mount, .OBJC_ASSOCIATION_RETAIN_NONATOMIC)
+            view.addSubview(mount)
+        }
+        mount.place(in: view, controller: controller)
     }
 
     @objc(openMenuFrom:atBottom:)
