@@ -4,76 +4,70 @@ struct LyricReader: View {
     let document: LyricDocument
     let time: TimeInterval
     let settings: LyssnaSettings
+    var frame = ProcessInfo.processInfo.systemUptime
     var reviewing = false
     var seek: ((TimeInterval) -> Void)?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var following = true
-    @State private var scrollPosition: UUID?
-
-    private var lead: LyricLine? {
-        guard document.timing != .text else { return nil }
-        let focus = time + (reviewing ? 0 : settings.followLead)
-        return document.lines.last { !$0.backing && $0.contains(focus) }
-            ?? document.lines.last { !$0.backing && $0.start <= focus }
-            ?? document.lines.first { !$0.backing }
-            ?? document.lines.first
-    }
-
-    private var nextLine: LyricLine? {
-        guard document.timing != .text else { return nil }
-        return document.lines.first { !$0.backing && $0.start > time }
-    }
+    @State private var scrollPosition: ReaderTarget?
+    @State private var timing = ReaderTiming()
 
     var body: some View {
         if document.instrumental {
             ContentUnavailableView("Instrumental", systemImage: "music.note", description: Text("This track has no vocals."))
         } else {
-            let duet = document.lines.contains { $0.singer == .duet && !$0.backing }
-            let foreground = document.lines.last { !$0.backing && $0.contains(time) }
+            let timed = document.timing != .text
+            let reading = timing.prepare(document.lines, timed: timed)
+            let focusTime = time + (reviewing ? 0 : settings.followLead)
+            let foreground = timed ? reading.activeLead(at: time) : nil
+            let lead = timed ? reading.lead(at: focusTime) : nil
+            let gap = timed && !reviewing ? reading.gaps.last { $0.appears(at: focusTime) } : nil
+            let destination = gap.map { ReaderTarget.interlude($0.nextID) } ?? lead.map { ReaderTarget.lyric(reading.lines[$0].id) }
+            let spacing = reviewing || settings.compactLyrics ? 14.0 : 23.0
+
             GeometryReader { bounds in
                 ScrollView {
-                    LazyVStack(alignment: .leading, spacing: reviewing || settings.compactLyrics ? 14 : 23) {
-                        ForEach(document.lines) { line in
-                            lyricRow(line, duet: duet, foreground: foreground)
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(reading.items) { item in
+                            if let gap = item.gap {
+                                countdown(gap).padding(.bottom, gap.appears(at: time) && !reviewing ? spacing : 0)
+                            } else {
+                                lyricRow(item.index, reading: reading, foreground: foreground, lead: lead)
+                                    .padding(.bottom, spacing)
+                            }
                         }
                     }
                     .scrollTargetLayout()
-                    .padding(.top, document.timing == .text ? 12 : max(14, bounds.size.height * 0.23))
-                    .padding(.bottom, document.timing == .text ? 12 : max(32, bounds.size.height * 0.49))
+                    .padding(.top, timed ? max(14, bounds.size.height * 0.28) : 12)
+                    .padding(.bottom, timed ? max(32, bounds.size.height * 0.49) : 12)
                     .padding(.horizontal, 4)
                 }
                 .defaultScrollAnchor(.top)
                 .scrollPosition(id: $scrollPosition, anchor: .center)
                 .scrollIndicators(.hidden)
                 .modifier(ManualLyricScroll {
-                    if document.timing != .text { following = false }
+                    if timed { following = false }
                 })
-                .mask {
-                    if document.timing == .text || reduceTransparency {
-                        Rectangle()
-                    } else {
-                        LinearGradient(stops: [.init(color: .clear, location: 0),
-                                               .init(color: .black, location: 0.035),
-                                               .init(color: .black, location: 0.94),
-                                               .init(color: .clear, location: 1)],
-                                       startPoint: .top, endPoint: .bottom)
-                    }
-                }
-                .onChange(of: lead?.id, initial: true) { before, next in
-                    if following && settings.follow { scroll(to: next, animated: before != next) }
+                .mask { readerMask(timed: timed) }
+                .onChange(of: destination, initial: true) { before, next in
+                    guard following && settings.follow, let next else { return }
+                    let jump = before.flatMap { reading.targetIndices[$0] }.map { old in
+                        abs((reading.targetIndices[next] ?? old) - old) > 3
+                    } ?? false
+                    scroll(to: next, animated: before != next, gliding: jump)
                 }
                 .onChange(of: settings.follow) { _, enabled in
                     if enabled {
                         following = true
-                        scroll(to: lead?.id)
+                        scroll(to: destination, gliding: true)
                     }
                 }
                 .overlay(alignment: .bottomTrailing) {
-                    if !following, settings.follow, document.timing != .text {
+                    if !following, settings.follow, timed {
                         Button {
                             following = true
-                            scroll(to: lead?.id)
+                            scroll(to: destination, gliding: true)
                         } label: {
                             Label("Follow", systemImage: "location.fill")
                                 .font(.footnote.weight(.semibold))
@@ -85,30 +79,53 @@ struct LyricReader: View {
                         .padding(5)
                     }
                 }
-                .overlay(alignment: .topLeading) {
-                    if document.timing != .text, time >= 0, let nextLine,
-                       nextLine.start - time >= 1, nextLine.start - time <= 5,
-                       foreground == nil {
-                        ProgressView(value: max(0, 1 - (nextLine.start - time) / 5))
-                            .tint(LyssnaColor.mint)
-                            .frame(width: 44)
-                            .padding(6)
-                            .accessibilityLabel("Next line in \(Int(ceil(nextLine.start - time))) seconds")
-                    }
-                }
             }
         }
     }
 
-    @ViewBuilder private func lyricRow(_ line: LyricLine, duet: Bool, foreground: LyricLine?) -> some View {
+    @ViewBuilder private func readerMask(timed: Bool) -> some View {
+        if !timed || reduceTransparency {
+            Rectangle()
+        } else {
+            LinearGradient(stops: [.init(color: .clear, location: 0),
+                                   .init(color: .black, location: 0.035),
+                                   .init(color: .black, location: 0.94),
+                                   .init(color: .clear, location: 1)],
+                           startPoint: .top, endPoint: .bottom)
+        }
+    }
+
+    @ViewBuilder private func countdown(_ gap: ReaderGap) -> some View {
+        if gap.appears(at: time), !reviewing {
+            let trailing = settings.lyricAlignment == .trailing ||
+                (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
+            CountdownDots(gap: gap, time: time, simple: settings.simpleLyrics, fontSize: settings.fontSize)
+                .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
+                .transition(.opacity)
+        }
+    }
+
+    @ViewBuilder private func lyricRow(_ index: Int, reading: ReaderTiming.Prepared, foreground: Int?, lead: Int?) -> some View {
+        let line = reading.lines[index]
+        let end = reading.ends[index]
         let timed = document.timing != .text
-        let active = !timed || line.contains(time)
-        let overlaps = settings.keepOverlaps && foreground.map { line.start < $0.end && line.end > $0.start } == true
-        let faded = timed && !reviewing && settings.minimalLyrics && settings.follow && following
-            && line.end <= time && !overlaps
-        let row = LyricRow(line: line, time: timed && active ? time : nil, active: active, timed: timed,
-                           duet: duet, settings: settings, reviewing: reviewing)
+        let singing = timed && line.start <= time && time < end
+        let active = !timed || singing || (index == lead && time < line.start)
+        let past = timed && end <= time
+        let overlaps = settings.keepOverlaps && foreground.map { line.start < reading.ends[$0] && end > reading.lines[$0].start } == true
+        let faded = past && !reviewing && settings.minimalLyrics && settings.follow && following && !overlaps
+        let animation = if singing || (past && time < end + 1.2 && !reduceMotion) {
+            LyricAnimationTime(position: time, frame: frame)
+        } else {
+            Optional<LyricAnimationTime>.none
+        }
+        let row = LyricRow(line: line, end: end, time: animation, active: active, past: past, timed: timed,
+                           duet: reading.duet, settings: settings, reviewing: reviewing, estimated: document.estimated)
             .equatable()
+        let distance = lead.map { abs(index - $0) } ?? 0
+        let blur = !active && !reviewing && !settings.compactLyrics && settings.follow && following
+            ? min(5.465, Double(distance)) * 0.625 * settings.activeMotion.blurStrength
+            : 0
         Group {
             if let seek, timed {
                 Button { seek(line.start) } label: { row }
@@ -119,23 +136,125 @@ struct LyricReader: View {
                 row
             }
         }
+        .blur(radius: blur)
         .opacity(faded ? 0 : 1)
         .allowsHitTesting(!faded)
         .accessibilityHidden(faded)
     }
 
-    private func scroll(to id: UUID?, animated: Bool = true) {
+    private func scroll(to target: ReaderTarget?, animated: Bool = true, gliding: Bool = false) {
         if reduceMotion || reviewing || !animated {
-            scrollPosition = id
+            scrollPosition = target
         } else if !settings.smoothScroll {
-            withAnimation(.easeInOut(duration: 0.24)) { scrollPosition = id }
+            withAnimation(.easeInOut(duration: 0.24)) { scrollPosition = target }
+        } else if gliding {
+            withAnimation(.timingCurve(0.65, 0, 0.35, 1, duration: 0.7)) { scrollPosition = target }
         } else {
-            let response = 0.22 + min(max(settings.motion.response, 0), 1) * 0.55
-            let damping = 0.5 + min(max(settings.motion.damping, 0), 1) * 0.5
-            withAnimation(.spring(response: response, dampingFraction: damping)) {
-                scrollPosition = id
+            let motion = settings.activeMotion
+            let spring = Animation.interpolatingSpring(mass: 1, stiffness: motion.scrollFrequency * motion.scrollFrequency,
+                                                      damping: 2 * motion.scrollFrequency * motion.scrollDamping)
+            withAnimation(spring) { scrollPosition = target }
+        }
+    }
+}
+
+private enum ReaderTarget: Hashable {
+    case lyric(UUID)
+    case interlude(UUID)
+}
+
+private struct ReaderGap {
+    let start: TimeInterval
+    let end: TimeInterval
+    let nextID: UUID
+    let singer: Singer
+
+    func appears(at time: TimeInterval) -> Bool { time >= start && time < end - 0.5 }
+}
+
+private final class ReaderTiming {
+    struct Item: Identifiable {
+        let id: ReaderTarget
+        let index: Int
+        var gap: ReaderGap?
+    }
+
+    struct Prepared {
+        var lines: [LyricLine]
+        var ends: [TimeInterval]
+        var items: [Item]
+        var gaps: [ReaderGap]
+        var targetIndices: [ReaderTarget: Int]
+        var duet: Bool
+        var timed: Bool
+
+        func activeLead(at time: TimeInterval) -> Int? {
+            lines.indices.last { !lines[$0].backing && lines[$0].start <= time && time < ends[$0] }
+        }
+
+        func lead(at time: TimeInterval) -> Int? {
+            activeLead(at: time)
+                ?? lines.indices.last { !lines[$0].backing && lines[$0].start <= time }
+                ?? lines.indices.first { !lines[$0].backing }
+                ?? lines.indices.first
+        }
+    }
+
+    private var current: Prepared?
+
+    func prepare(_ lines: [LyricLine], timed: Bool) -> Prepared {
+        if let current, current.lines == lines, current.timed == timed { return current }
+        let ends = lines.map(\.vocalEnd)
+        var items = [Item]()
+        var gaps = [ReaderGap]()
+        var targets = [ReaderTarget: Int]()
+        var priorEnd = 0.0
+        for (index, line) in lines.enumerated() {
+            if timed && line.start - priorEnd >= 2.5 {
+                let gap = ReaderGap(start: priorEnd, end: line.start, nextID: line.id, singer: line.singer)
+                let id = ReaderTarget.interlude(gap.nextID)
+                gaps.append(gap)
+                items.append(Item(id: id, index: index, gap: gap))
+                targets[id] = index
+            }
+            let id = ReaderTarget.lyric(line.id)
+            items.append(Item(id: id, index: index))
+            targets[id] = index
+            priorEnd = max(priorEnd, ends[index])
+        }
+        let prepared = Prepared(lines: lines, ends: ends, items: items, gaps: gaps, targetIndices: targets,
+                                duet: lines.contains { $0.singer == .duet && !$0.backing }, timed: timed)
+        current = prepared
+        return prepared
+    }
+}
+
+private struct CountdownDots: View {
+    let gap: ReaderGap
+    let time: TimeInterval
+    let simple: Bool
+    let fontSize: Double
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
+
+    var body: some View {
+        let em = captionSize * min(max(fontSize, 0.7), 1.7)
+        let fraction = (time - gap.start) / max(0.01, gap.end - gap.start - 0.55)
+        HStack(spacing: em * 0.13) {
+            ForEach(0..<3) { index in
+                let phase = min(1, max(0, fraction * 3 - Double(index)))
+                let glow = min(1, phase / 0.6)
+                let swell = reduceMotion || simple ? 1 : 0.75 + phase / 4 + sin(phase * .pi) * 0.12
+                Circle()
+                    .fill(.white.opacity(0.35 + 0.65 * glow))
+                    .frame(width: em * 0.31, height: em * 0.31)
+                    .scaleEffect(swell)
+                    .offset(y: reduceMotion || simple ? 0 : -sin(phase * .pi) * em * 0.08)
+                    .shadow(color: .white.opacity(simple || reduceMotion ? 0 : glow * 0.6), radius: 4 + glow * 6)
             }
         }
+        .frame(height: em)
+        .accessibilityLabel("Next line in \(Int(ceil(gap.end - time))) seconds")
     }
 }
 
@@ -152,15 +271,17 @@ private struct ManualLyricScroll: ViewModifier {
         }
     }
 }
-
 private struct LyricRow: View, Equatable {
     let line: LyricLine
-    let time: TimeInterval?
+    let end: TimeInterval
+    let time: LyricAnimationTime?
     let active: Bool
+    let past: Bool
     let timed: Bool
     let duet: Bool
     let settings: LyssnaSettings
     let reviewing: Bool
+    let estimated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
     @State private var generatedReading = ""
@@ -174,19 +295,29 @@ private struct LyricRow: View, Equatable {
     }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
     private var wordCase: LyricWordCase { reviewing ? .original : settings.wordCase }
-    private var font: Font {
-        let points = size * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.66 : 1)
-        return (reviewing ? StageFont.inter : settings.font).sized(points, weight: line.backing ? .medium : .bold)
-    }
+    private var points: CGFloat { size * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
+    private var font: Font { (reviewing ? .inter : settings.font).sized(points, weight: line.backing ? .semibold : .bold) }
 
     private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
     private var reading: String { line.romanization.isEmpty ? generatedReading : line.romanization }
-    private var soft: Bool { !reviewing && settings.simpleLyrics }
-    private var rest: Double { active ? 0.58 : (line.backing ? 0.38 : (soft ? 0.38 : 0.50)) }
+    private var style: LyricAnimatorStyle {
+        LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,
+                            legacy: !reviewing && settings.animatorPreset == .legacy,
+                            simple: !reviewing && settings.simpleLyrics, reduceMotion: reduceMotion || reviewing)
+    }
+    private var readingStyle: LyricAnimatorStyle {
+        var reading = style
+        reading.strength = 0.35
+        return reading
+    }
+    private var sung: Double { line.backing ? 0.6 : style.simple ? 1 : 0.85 }
+    private var unsung: Double { line.backing || style.simple ? 0.3 : 0.5 }
+    private var opacity: Double { active ? 1 : style.simple ? (past ? 0.35 : 0.45) : (past ? 0.497 : 0.51) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
-        lhs.line == rhs.line && lhs.time == rhs.time && lhs.active == rhs.active && lhs.timed == rhs.timed
-            && lhs.duet == rhs.duet && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing
+        lhs.line == rhs.line && lhs.end == rhs.end && lhs.time == rhs.time && lhs.active == rhs.active
+            && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
+            && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.estimated == rhs.estimated
     }
 
     var body: some View {
@@ -197,20 +328,23 @@ private struct LyricRow: View, Equatable {
                     .foregroundStyle(.secondary)
             }
             if !line.words.isEmpty, timed {
-                TimedLine(words: line.words, time: time, font: font, accent: accent, alignment: alignment,
+                TimedLine(words: line.words, time: time, font: font, em: points, accent: accent, alignment: alignment,
                           highlight: !reviewing && settings.effects.contains(.highlighter),
-                          lift: reduceMotion || reviewing ? 0 : settings.motion.lift * (soft ? 0.33 : 1),
-                          wordCase: wordCase, markerRGB: settings.highlighterRGB, idleOpacity: rest)
+                          style: style, estimated: estimated, sung: past, wordCase: wordCase,
+                          markerRGB: settings.highlighterRGB, sungOpacity: sung, unsungOpacity: unsung)
             } else {
-                Text(wordCase.apply(line.text))
-                    .font(font)
-                    .foregroundStyle(active ? LyssnaColor.paper : LyssnaColor.paper.opacity(rest))
+                let progress = timed && !style.simple && active ? LyricMotionCue.progress(
+                    time?.position ?? line.start, start: line.start, end: end
+                ) : nil
+                LyricLineFill(text: wordCase.apply(line.text), font: font, color: .white, progress: progress,
+                              sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {
                 if timed, let words = line.romanizedWords, !words.isEmpty {
-                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16, weight: .semibold), accent: accent,
-                              alignment: alignment, highlight: false, lift: 0, idleOpacity: active ? 0.72 : 0.44)
+                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16, weight: .semibold),
+                              em: 16, accent: accent, alignment: alignment, highlight: false,
+                              style: readingStyle, estimated: estimated, sung: past)
                 } else {
                     Text(reading)
                         .font(settings.interfaceFont.styled(.callout, size: 16, weight: .semibold))
@@ -227,6 +361,8 @@ private struct LyricRow: View, Equatable {
         .padding(trailing ? .leading : .trailing, duet && !settings.wideDuet ? 28 : 0)
         .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
         .padding(.horizontal, line.backing ? 12 : 0)
+        .opacity(opacity)
+        .animation(reduceMotion ? nil : .timingCurve(0.61, 1, 0.88, 1, duration: 0.4), value: opacity)
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
@@ -243,214 +379,6 @@ private struct LyricRow: View, Equatable {
         if settings.effects.contains(.romanization) { parts.append(reading) }
         if settings.effects.contains(.translations) { parts.append(line.translation) }
         return parts.filter { !$0.isEmpty }.joined(separator: ". ")
-    }
-}
-
-struct TimedLine: View {
-    let words: [LyricWord]
-    let time: TimeInterval?
-    let font: Font
-    let accent: Color
-    let alignment: HorizontalAlignment
-    let highlight: Bool
-    let lift: Double
-    var wordCase: LyricWordCase = .original
-    var markerRGB: Int?
-    var idleOpacity = 0.58
-    var lineLimit: Int?
-
-    var body: some View {
-        Group {
-            if #available(iOS 18.0, *) {
-                TimedText(words: words, time: time, accent: accent, highlight: highlight, lift: lift,
-                          wordCase: wordCase, markerRGB: markerRGB, idleOpacity: idleOpacity)
-            } else {
-                groupedText
-            }
-        }
-        .font(font)
-        .lineLimit(lineLimit)
-        .accessibilityHidden(true)
-    }
-
-    private var groupedText: some View {
-        WordWrap(alignment: alignment) {
-            ForEach(Array(groups.enumerated()), id: \.offset) { _, group in
-                HStack(spacing: 0) {
-                    ForEach(Array(group.enumerated()), id: \.offset) { _, word in
-                        fragment(word)
-                    }
-                }
-            }
-        }
-    }
-
-    private var groups: [[LyricWord]] {
-        words.reduce(into: [[LyricWord]]()) { groups, word in
-            if groups.isEmpty || word.text.first?.isWhitespace == true { groups.append([word]) }
-            else { groups[groups.count - 1].append(word) }
-        }
-    }
-
-    private func fragment(_ word: LyricWord) -> some View {
-        let progress = time.map { wordProgress($0, start: word.start, end: word.end) } ?? 0
-        let tint = word.singer.map(LyssnaColor.singer) ?? accent
-        let marker = markerRGB.map(LyssnaColor.rgb) ?? tint
-        let text = wordCase.apply(word.text)
-        return Text(text)
-            .foregroundStyle(LyssnaColor.paper.opacity(idleOpacity))
-            .fixedSize()
-            .overlay {
-                GeometryReader { size in
-                    Text(text)
-                        .foregroundStyle(highlight ? LyssnaColor.markerInk(for: markerRGB) : tint)
-                        .fixedSize()
-                        .background(highlight ? marker : .clear)
-                        .frame(width: size.size.width * progress, height: size.size.height, alignment: .leading)
-                        .clipped()
-                }
-            }
-            .offset(y: -sin(progress * .pi) * min(max(lift, 0), 1) * 6)
-    }
-}
-
-private func wordProgress(_ time: TimeInterval, start: TimeInterval, end: TimeInterval) -> Double {
-    guard start.isFinite, end.isFinite, start >= 0, end > start else { return 0 }
-    return min(max((time - start) / max(0.015, end - start), 0), 1)
-}
-
-@available(iOS 18.0, *)
-private struct TimedWordAttribute: TextAttribute {
-    let index: Int
-    let start: TimeInterval
-    let end: TimeInterval
-    let singer: Singer?
-}
-
-@available(iOS 18.0, *)
-private struct TimedText: View {
-    let words: [LyricWord]
-    let time: TimeInterval?
-    let accent: Color
-    let highlight: Bool
-    let lift: Double
-    let wordCase: LyricWordCase
-    let markerRGB: Int?
-    let idleOpacity: Double
-
-    var body: some View {
-        let text = words.enumerated().reduce(Text(verbatim: "")) { text, item in
-            let (index, word) = item
-            let cue = TimedWordAttribute(index: index, start: word.start, end: word.end, singer: word.singer)
-            let piece = Text(verbatim: wordCase.apply(word.text)).customAttribute(cue)
-            return Text("\(text)\(piece)")
-        }
-        text.foregroundStyle(.white)
-            .textRenderer(WordSweep(time: time, accent: accent, highlight: highlight, lift: lift,
-                                    markerRGB: markerRGB, idleOpacity: idleOpacity))
-            .fixedSize(horizontal: false, vertical: true)
-    }
-}
-
-@available(iOS 18.0, *)
-private struct WordSweep: TextRenderer {
-    let time: TimeInterval?
-    let accent: Color
-    let highlight: Bool
-    let lift: Double
-    let markerRGB: Int?
-    let idleOpacity: Double
-
-    var displayPadding: EdgeInsets { EdgeInsets(top: 6, leading: 0, bottom: 0, trailing: 0) }
-
-    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
-        // A word can span several font or bidi runs. Carry its cumulative advance so
-        // the sweep traverses each part in reading order.
-        var widths = [Int: CGFloat]()
-        for line in layout {
-            for run in line {
-                if let cue = run[TimedWordAttribute.self] {
-                    widths[cue.index, default: 0] += run.typographicBounds.rect.width
-                }
-            }
-        }
-        var leading = [Int: CGFloat]()
-        for line in layout {
-            for run in line {
-                var muted = context
-                muted.opacity = idleOpacity
-                guard let time, let cue = run[TimedWordAttribute.self] else {
-                    muted.draw(run)
-                    continue
-                }
-                let fullProgress = wordProgress(time, start: cue.start, end: cue.end)
-                let bounds = run.typographicBounds.rect
-                let consumed = leading[cue.index, default: 0]
-                leading[cue.index] = consumed + bounds.width
-                let width = min(bounds.width, max(0, (widths[cue.index] ?? bounds.width) * fullProgress - consumed))
-                let rise = sin(fullProgress * .pi) * min(max(lift, 0), 1) * 6
-                muted.translateBy(x: 0, y: -rise)
-                muted.draw(run)
-                guard width > 0 else { continue }
-
-                let tint = cue.singer.map(LyssnaColor.singer) ?? accent
-                let x = run.layoutDirection == .rightToLeft ? bounds.maxX - width : bounds.minX
-                let clip = CGRect(x: x, y: bounds.minY - 3, width: width, height: bounds.height + 6)
-                var fill = context
-                fill.translateBy(x: 0, y: -rise)
-                fill.clip(to: Path(clip))
-                if highlight {
-                    let marker = markerRGB.map(LyssnaColor.rgb) ?? tint
-                    fill.fill(Path(roundedRect: bounds, cornerRadius: 3), with: .color(marker))
-                }
-                fill.addFilter(.colorMultiply(highlight ? LyssnaColor.markerInk(for: markerRGB) : tint))
-                fill.draw(run)
-            }
-        }
-    }
-}
-
-private struct WordWrap: Layout {
-    var alignment: HorizontalAlignment
-
-    private struct Row {
-        var indices = [Int]()
-        var width: CGFloat = 0
-        var height: CGFloat = 0
-    }
-
-    private func measure(_ subviews: Subviews, width: CGFloat) -> (rows: [Row], sizes: [CGSize]) {
-        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
-        var rows = [Row()]
-        for (index, size) in sizes.enumerated() {
-            if rows[rows.count - 1].width + size.width > width && !rows[rows.count - 1].indices.isEmpty {
-                rows.append(Row())
-            }
-            rows[rows.count - 1].indices.append(index)
-            rows[rows.count - 1].width += size.width
-            rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
-        }
-        return (rows, sizes)
-    }
-
-    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
-        let layout = measure(subviews, width: proposal.width ?? .infinity)
-        return CGSize(width: proposal.width ?? layout.rows.map(\.width).max() ?? 0,
-                      height: layout.rows.reduce(0) { $0 + $1.height })
-    }
-
-    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
-        let layout = measure(subviews, width: bounds.width)
-        var y = bounds.minY
-        for row in layout.rows {
-            var x = alignment == .trailing ? max(bounds.minX, bounds.maxX - row.width) : bounds.minX
-            for index in row.indices {
-                let size = layout.sizes[index]
-                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
-                x += size.width
-            }
-            y += row.height
-        }
     }
 }
 

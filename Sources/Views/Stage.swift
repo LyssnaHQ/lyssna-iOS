@@ -162,11 +162,13 @@ private struct StageView: View {
             HStack(spacing: 8) {
                 Group {
                     if let microphone = LyssnaBrand.microphone {
-                        Image(uiImage: microphone).resizable().scaledToFit().frame(width: 20, height: 20)
+                        Image(uiImage: microphone).renderingMode(.template)
+                            .resizable().scaledToFit().frame(width: 20, height: 20)
                     } else {
-                        Image(systemName: "mic.fill").foregroundStyle(LyssnaColor.mint)
+                        Image(systemName: "mic.fill")
                     }
                 }
+                .foregroundStyle(.white.opacity(0.76))
                 .accessibilityHidden(true)
                 Text("Lyrics")
                     .font(settings.interfaceFont.styled(.title2, size: 22, weight: .semibold))
@@ -336,10 +338,9 @@ private struct StageView: View {
         switch session.state {
         case .ready:
             if let document = session.lyricsForDisplay(settings) {
-                TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 12 : 1 / 30,
-                                        paused: !session.playback.playing)) { _ in
-                    LyricReader(document: document, time: session.playback.elapsed - session.offset - document.offset,
-                                settings: settings, reviewing: session.reviewingLyrics(settings),
+                LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                    LyricReader(document: document, time: session.playback.time(at: frame) - session.offset - document.offset,
+                                settings: settings, frame: frame, reviewing: session.reviewingLyrics(settings),
                                 seek: session.playback.seekAction == nil ? nil : { time in
                                     session.playback.seek(time + session.offset + document.offset)
                                 })
@@ -602,11 +603,12 @@ struct LyricPanel<Handle: View>: View {
                 if document.instrumental {
                     Text("Instrumental").font(.callout)
                 } else {
-                    TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 12 : 1 / 24,
-                                            paused: !session.playback.playing)) { _ in
-                        let time = session.playback.elapsed - session.offset - document.offset
+                    LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                        let time = session.playback.time(at: frame) - session.offset - document.offset
                         if let line = currentLine(in: document, time: time) {
-                            captionLine(line, time: time, timed: document.timing != .text)
+                            captionLine(line, time: LyricAnimationTime(position: time, frame: frame),
+                                        timed: document.timing != .text, estimated: document.estimated)
+                                .id(line.id)
                         }
                     }
                 }
@@ -617,24 +619,30 @@ struct LyricPanel<Handle: View>: View {
     private func currentLine(in document: LyricDocument, time: TimeInterval) -> LyricLine? {
         let lines = document.lines
         if document.timing == .text { return lines.first { !$0.backing } ?? lines.first }
-        return lines.last { !$0.backing && $0.contains(time) }
+        return lines.last { !$0.backing && $0.start <= time && time < $0.vocalEnd }
             ?? lines.last { !$0.backing && $0.start <= time }
             ?? lines.first { !$0.backing }
             ?? lines.last { $0.contains(time) }
             ?? lines.first
     }
 
-    private func captionLine(_ line: LyricLine, time: TimeInterval, timed: Bool) -> some View {
+    private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool, estimated: Bool) -> some View {
         let text = settings.wordCase.apply(line.text)
         let font = settings.font.sized(captionSize, weight: .bold)
         let tint = LyssnaColor.singer(line.singer)
+        let end = line.vocalEnd
+        let past = time.position >= end
+        let live = line.start <= time.position && time.position < end + 1.2
+        let style = LyricAnimatorStyle(values: settings.activeMotion, legacy: settings.animatorPreset == .legacy,
+                                       simple: settings.simpleLyrics, reduceMotion: reduceMotion, strength: 0.35)
         return VStack(alignment: .leading, spacing: 4) {
             if timed, !line.words.isEmpty {
                 if #available(iOS 18.0, *) {
                     VStack {
-                        TimedLine(words: line.words, time: line.contains(time) ? time : nil, font: font, accent: tint,
+                        TimedLine(words: line.words, time: live ? time : nil, font: font, em: captionSize, accent: tint,
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
-                                  lift: 0, wordCase: settings.wordCase, markerRGB: settings.highlighterRGB, lineLimit: 3)
+                                  style: style, estimated: estimated, sung: past, wordCase: settings.wordCase,
+                                  markerRGB: settings.highlighterRGB, lineLimit: 3)
                     }
                         .accessibilityElement()
                         .accessibilityLabel(text)
@@ -642,7 +650,10 @@ struct LyricPanel<Handle: View>: View {
                     Text(text).font(font).foregroundStyle(tint).lineLimit(3)
                 }
             } else {
-                Text(text).font(font).foregroundStyle(tint).lineLimit(3)
+                let progress = timed && !style.simple && !past
+                    ? LyricMotionCue.progress(time.position, start: line.start, end: end) : nil
+                LyricLineFill(text: text, font: font, color: tint, progress: progress,
+                              sungOpacity: 0.85, unsungOpacity: 0.5).lineLimit(3)
             }
             if settings.effects.contains(.romanization), !line.romanization.isEmpty {
                 Text(line.romanization).font(.caption).foregroundStyle(tint.opacity(0.76)).lineLimit(1)

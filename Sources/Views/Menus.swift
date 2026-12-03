@@ -284,15 +284,29 @@ private struct MotionSettings: View {
     var body: some View {
         Form {
             Section("Current preset") {
-                Slider(value: $preferences.values.motion.lift, in: 0...1) { Text("Word lift") }
-                Slider(value: $preferences.values.motion.response, in: 0...1) { Text("Scroll response") }
-                Slider(value: $preferences.values.motion.damping, in: 0...1) { Text("Scroll damping") }
-                Button("Reset sliders") { preferences.values.motion = MotionPreset() }
+                Picker("Animator", selection: $preferences.values.animatorPreset) {
+                    ForEach(LyricAnimatorPreset.allCases) { Text($0.title).tag($0) }
+                }
+                if preferences.values.animatorPreset != .custom {
+                    Button("Customize this preset") {
+                        preferences.values.motion = preferences.values.activeMotion
+                        preferences.values.animatorPreset = .custom
+                    }
+                }
+            }
+            if preferences.values.animatorPreset == .custom {
+                Section("Motion") {
+                    ForEach(MotionParameter.allCases.prefix(5)) { slider($0) }
+                }
+                Section("Springs") {
+                    ForEach(MotionParameter.allCases.dropFirst(5)) { slider($0) }
+                }
+                Button("Reset custom motion") { preferences.values.motion = MotionPreset() }
             }
             Section("Save as preset") {
                 TextField("Preset name", text: $name)
                 Button("Save preset") {
-                    preferences.values.motionPresets[String(name.stripped.prefix(60))] = preferences.values.motion
+                    preferences.values.motionPresets[String(name.stripped.prefix(60))] = preferences.values.activeMotion
                     name = ""
                 }
                 .disabled(name.stripped.isEmpty)
@@ -300,7 +314,10 @@ private struct MotionSettings: View {
             Section("Saved presets") {
                 ForEach(preferences.values.motionPresets.keys.sorted(), id: \.self) { key in
                     Button(key) {
-                        if let preset = preferences.values.motionPresets[key] { preferences.values.motion = preset }
+                        if let preset = preferences.values.motionPresets[key] {
+                            preferences.values.motion = preset
+                            preferences.values.animatorPreset = .custom
+                        }
                     }
                     .swipeActions {
                         Button("Delete", role: .destructive) { preferences.values.motionPresets.removeValue(forKey: key) }
@@ -309,6 +326,18 @@ private struct MotionSettings: View {
             }
         }
         .navigationTitle("Animator presets")
+    }
+
+    private func slider(_ parameter: MotionParameter) -> some View {
+        let value = Binding {
+            preferences.values.motion[keyPath: parameter.key]
+        } set: { next in
+            preferences.values.motion[keyPath: parameter.key] = next
+        }
+        return VStack(alignment: .leading) {
+            LabeledContent(parameter.title, value: String(format: "%.2f", value.wrappedValue))
+            Slider(value: value, in: parameter.range) { Text(parameter.title) }
+        }
     }
 }
 

@@ -1,0 +1,456 @@
+import SwiftUI
+
+struct LyricPlaybackTimeline<Content: View>: View {
+    var playing: Bool
+    @ViewBuilder let content: (TimeInterval) -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var settling = false
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 15 : 1 / 60, paused: !playing && !settling)) { _ in
+            content(ProcessInfo.processInfo.systemUptime)
+        }
+        .task(id: playing) {
+            if playing {
+                settling = !reduceMotion
+            } else if settling {
+                try? await Task.sleep(for: .seconds(1.2))
+                if !Task.isCancelled { settling = false }
+            }
+        }
+    }
+}
+
+struct LyricLineFill: View {
+    let text: String
+    let font: Font
+    let color: Color
+    let progress: Double?
+    let sungOpacity: Double
+    let unsungOpacity: Double
+
+    var body: some View {
+        let lyrics = Text(text).font(font)
+        if let progress {
+            let edge = 1.2 * progress - 0.2
+            let stops = [0, max(0, edge), min(1, edge + 0.2), 1].map { location in
+                let blend = min(1, max(0, (location - edge) / 0.2))
+                let opacity = sungOpacity + (unsungOpacity - sungOpacity) * blend
+                return Gradient.Stop(color: color.opacity(opacity), location: location)
+            }
+            lyrics.foregroundStyle(LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom))
+        } else {
+            lyrics.foregroundStyle(color.opacity(sungOpacity))
+        }
+    }
+}
+
+struct TimedLine: View {
+    let words: [LyricWord]
+    var time: LyricAnimationTime?
+    let font: Font
+    let em: CGFloat
+    let accent: Color
+    let alignment: HorizontalAlignment
+    let highlight: Bool
+    var style = LyricAnimatorStyle()
+    var estimated = false
+    var sung = false
+    var wordCase: LyricWordCase = .original
+    var markerRGB: Int?
+    var sungOpacity = 0.85
+    var unsungOpacity = 0.5
+    var lineLimit: Int?
+    @State private var layout = TimedLineLayout()
+
+    var body: some View {
+        let resolved = layout.prepare(words, wordCase: wordCase, estimated: estimated, legacy: style.legacy)
+        let frames = layout.frames(at: time, style: style)
+        Group {
+            if #available(iOS 18.0, *) {
+                layout.text(for: resolved)
+                    .foregroundStyle(.white)
+                    .textRenderer(WordSweep(content: resolved, frames: frames, time: time?.position,
+                                            sung: sung, em: em, feather: style.feather, accent: accent,
+                                            highlight: highlight, markerRGB: markerRGB, sungOpacity: sungOpacity,
+                                            unsungOpacity: unsungOpacity, trailing: alignment == .trailing))
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                WordWrap(alignment: alignment) {
+                    ForEach(resolved.groups, id: \.lowerBound) { indices in
+                        HStack(spacing: 0) {
+                            ForEach(indices, id: \.self) { index in
+                                fallback(resolved.syllables[index], frame: frames[index])
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .font(font)
+        .lineLimit(lineLimit)
+        .accessibilityHidden(true)
+    }
+
+    private func fallback(_ syllable: TimedSyllable, frame: LyricCueFrame?) -> some View {
+        let motion = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time?.position, sung: sung))
+        let color = syllable.color(accent)
+        let marker = markerRGB.map(LyssnaColor.rgb) ?? color
+        return HStack(spacing: 0) {
+            if !syllable.prefix.isEmpty { Text(verbatim: syllable.prefix).fixedSize() }
+            if syllable.letters.isEmpty {
+                fallbackPiece(syllable.text, motion: motion, marker: marker, letter: false)
+            } else {
+                HStack(spacing: 0) {
+                    ForEach(syllable.letters.indices, id: \.self) { index in
+                        let letter = frame?.letters[index] ?? LyricMotionState(edge: motion.edge)
+                        fallbackPiece(syllable.letters[index], motion: letter, marker: marker, letter: true)
+                    }
+                }
+                .scaleEffect(syllable.scales ? motion.scale : 1, anchor: .init(x: 0.5, y: 0.75))
+                .offset(y: motion.lift * em)
+            }
+            if !syllable.suffix.isEmpty { Text(verbatim: syllable.suffix).fixedSize() }
+        }
+    }
+
+    private func fallbackPiece(_ value: String, motion: LyricMotionState, marker: Color, letter: Bool) -> some View {
+        let text = Text(verbatim: value).fixedSize()
+        let edge = motion.edge
+        let strength = motion.glow * (letter ? 1.85 : 0.35)
+        let width = min(1, max(0, edge + style.feather))
+        return text.foregroundStyle(LyssnaColor.paper.opacity(edge >= 1 ? sungOpacity : unsungOpacity))
+            .overlay {
+                if edge > -style.feather, edge < 1 || highlight {
+                    GeometryReader { bounds in
+                        if highlight {
+                            text.foregroundStyle(LyssnaColor.markerInk(for: markerRGB))
+                                .background(marker, in: RoundedRectangle(cornerRadius: 3))
+                                .frame(width: width * bounds.size.width, height: bounds.size.height, alignment: .leading)
+                                .clipped()
+                        } else {
+                            let stops = [0, max(0, edge), width, 1].map { point in
+                                let alpha = 1 - min(1, max(0, (point - edge) / style.feather))
+                                return Gradient.Stop(color: .white.opacity(alpha), location: point)
+                            }
+                            LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
+                                .mask { text }
+                                .opacity((sungOpacity - unsungOpacity) / max(0.001, 1 - unsungOpacity))
+                        }
+                    }
+                }
+            }
+            .shadow(color: .white.opacity(min(1, max(0, strength))), radius: strength > 0.005 ? 4 + motion.glow * (letter ? 12 : 2) : 0)
+            .scaleEffect(motion.scale, anchor: .init(x: 0.5, y: 0.75))
+            .offset(y: motion.lift * em)
+    }
+}
+
+private struct TimedSyllable {
+    var cue: LyricMotionCue
+    var singer: Singer?
+    var prefix = ""
+    var text: String
+    var suffix = ""
+    var letters = [String]()
+    var joinedBefore = false
+    var joinedAfter = false
+    var scales = true
+
+    func edge(at time: TimeInterval?, sung: Bool) -> Double {
+        let finished = time.map { $0 >= cue.motionEnd } ?? sung
+        return cue.valid && finished ? 1 : -0.2
+    }
+
+    func color(_ accent: Color) -> Color { singer.map(LyssnaColor.singer) ?? accent }
+}
+
+private struct TimedLineContent {
+    var syllables: [TimedSyllable]
+    var cues: [LyricMotionCue]
+    var groups: [Range<Int>]
+}
+
+private final class TimedLineLayout {
+    private var key: Key?
+    private var content: TimedLineContent?
+    private var tagged: Text?
+    private let animator = LyricLineAnimator()
+    private var animating = false
+
+    private struct Key: Equatable {
+        var words: [LyricWord]
+        var wordCase: LyricWordCase
+        var estimated: Bool
+        var legacy: Bool
+    }
+
+    func prepare(_ words: [LyricWord], wordCase: LyricWordCase, estimated: Bool, legacy: Bool) -> TimedLineContent {
+        let key = Key(words: words, wordCase: wordCase, estimated: estimated, legacy: legacy)
+        if key == self.key, let content { return content }
+
+        var syllables = [TimedSyllable]()
+        var starts = [Int]()
+        for (index, word) in words.enumerated() {
+            let raw = wordCase.apply(word.text)
+            let prefix = String(raw.prefix(while: \.isWhitespace))
+            let remaining = raw.dropFirst(prefix.count)
+            let suffix = String(remaining.reversed().prefix(while: \.isWhitespace).reversed())
+            let text = String(remaining.dropLast(suffix.count))
+            let held = !estimated && word.end - word.start >= 1 && !text.isEmpty && text.count <= 32
+                && !text.contains(where: \.isWhitespace)
+                && !text.unicodeScalars.contains(where: { (0x0590...0x08ff).contains($0.value) })
+            let letters = held ? text.map(String.init) : []
+            let joinedBefore = index > 0 && prefix.isEmpty && syllables[index - 1].suffix.isEmpty
+            if !joinedBefore { starts.append(index) }
+            if joinedBefore {
+                syllables[index - 1].joinedAfter = true
+                syllables[index - 1].scales = legacy
+            }
+            syllables.append(TimedSyllable(cue: LyricMotionCue(start: word.start, end: word.end, letters: letters.count),
+                                           singer: word.singer, prefix: prefix, text: text, suffix: suffix,
+                                           letters: letters, joinedBefore: joinedBefore, scales: legacy || !joinedBefore || index == words.count - 1))
+        }
+
+        let groups = zip(starts, starts.dropFirst() + [syllables.count]).map { start, end in start..<end }
+        let content = TimedLineContent(syllables: syllables, cues: syllables.map(\.cue), groups: groups)
+        self.key = key
+        self.content = content
+        tagged = nil
+        animator.reset()
+        return content
+    }
+
+    func frames(at time: LyricAnimationTime?, style: LyricAnimatorStyle) -> [Int: LyricCueFrame] {
+        guard let time, let content else {
+            if animating {
+                animator.reset()
+                animating = false
+            }
+            return [:]
+        }
+        animating = true
+        return animator.frames(for: content.cues, time: time, style: style)
+    }
+
+    @available(iOS 18.0, *)
+    func text(for content: TimedLineContent) -> Text {
+        if let tagged { return tagged }
+        var line = Text(verbatim: "")
+        for (index, syllable) in content.syllables.enumerated() {
+            if !syllable.prefix.isEmpty {
+                let space = Text(verbatim: syllable.prefix)
+                line = Text("\(line)\(space)")
+            }
+            if syllable.letters.isEmpty {
+                let ink = Text(verbatim: syllable.text).customAttribute(CueAttribute(word: index, letter: nil))
+                line = Text("\(line)\(ink)")
+            } else {
+                for (letter, value) in syllable.letters.enumerated() {
+                    let ink = Text(verbatim: value).customAttribute(CueAttribute(word: index, letter: letter))
+                    line = Text("\(line)\(ink)")
+                }
+            }
+            if !syllable.suffix.isEmpty {
+                let space = Text(verbatim: syllable.suffix)
+                line = Text("\(line)\(space)")
+            }
+        }
+        tagged = line
+        return line
+    }
+}
+
+@available(iOS 18.0, *)
+private struct CueAttribute: TextAttribute, Hashable {
+    var word: Int
+    var letter: Int?
+}
+
+@available(iOS 18.0, *)
+private struct WordSweep: TextRenderer {
+    let content: TimedLineContent
+    let frames: [Int: LyricCueFrame]
+    let time: TimeInterval?
+    let sung: Bool
+    let em: CGFloat
+    let feather: Double
+    let accent: Color
+    let highlight: Bool
+    let markerRGB: Int?
+    let sungOpacity: Double
+    let unsungOpacity: Double
+    let trailing: Bool
+
+    var displayPadding: EdgeInsets {
+        EdgeInsets(top: em * 0.28, leading: 3, bottom: em * 0.15, trailing: 3)
+    }
+
+    func draw(layout: Text.Layout, in context: inout GraphicsContext) {
+        if time == nil && (!highlight || !sung) {
+            context.opacity *= sung ? sungOpacity : unsungOpacity
+            for line in layout { context.draw(line) }
+            return
+        }
+
+        var widths = [CueAttribute: CGFloat]()
+        for line in layout {
+            for run in line {
+                if let cue = run[CueAttribute.self] {
+                    widths[cue, default: 0] += run.typographicBounds.rect.width
+                }
+            }
+        }
+
+        var consumed = [CueAttribute: CGFloat]()
+        for line in layout {
+            var boundsByWord = [Int: CGRect]()
+            for run in line {
+                if let cue = run[CueAttribute.self] {
+                    let bounds = run.typographicBounds.rect
+                    boundsByWord[cue.word] = boundsByWord[cue.word].map { $0.union(bounds) } ?? bounds
+                }
+            }
+            for run in line {
+                guard let cue = run[CueAttribute.self], let wordBounds = boundsByWord[cue.word] else {
+                    context.draw(run)
+                    continue
+                }
+                let bounds = run.typographicBounds.rect
+                let advance = consumed[cue, default: 0]
+                consumed[cue] = advance + bounds.width
+                draw(run, with: cue, wordBounds: wordBounds, advance: advance,
+                     width: widths[cue] ?? bounds.width, in: context)
+            }
+        }
+    }
+
+    private func draw(_ run: Text.Layout.Run, with cue: CueAttribute, wordBounds: CGRect, advance: CGFloat,
+                      width: CGFloat, in context: GraphicsContext) {
+        let syllable = content.syllables[cue.word]
+        let frame = frames[cue.word]
+        let word = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time, sung: sung))
+        let motion = cue.letter.flatMap { frame?.letters[$0] } ?? word
+        let bounds = run.typographicBounds.rect
+        guard bounds.width > 0, bounds.height > 0 else { return }
+        let rtl = run.layoutDirection == .rightToLeft
+        var transformed = context
+        let start = rtl ? wordBounds.maxX : wordBounds.minX
+        let end = rtl ? wordBounds.minX : wordBounds.maxX
+        let atStart = cue.word == 0 && !trailing
+        let atEnd = cue.word == content.syllables.count - 1 && trailing
+        let pivot = syllable.joinedAfter || atEnd ? end : syllable.joinedBefore || atStart ? start : wordBounds.midX
+
+        transformed.translateBy(x: 0, y: word.lift * em)
+        if syllable.scales { scale(&transformed, around: pivot, bounds: wordBounds, amount: word.scale) }
+        if cue.letter != nil {
+            transformed.translateBy(x: 0, y: motion.lift * em)
+            if syllable.scales { scale(&transformed, around: bounds.midX, bounds: bounds, amount: motion.scale) }
+        }
+
+        let ink = LyssnaColor.paper
+        let edge = motion.edge
+        let full = edge >= 1
+        let incoming = edge <= -feather
+        if highlight && !incoming {
+            let amount = full ? bounds.width : min(bounds.width, max(0, width * (edge + feather) - advance))
+            var markerLayer = transformed
+            let marked = CGRect(x: rtl ? bounds.maxX - amount : bounds.minX, y: bounds.minY,
+                                width: amount, height: bounds.height)
+            let marker = markerRGB.map(LyssnaColor.rgb) ?? syllable.color(accent)
+            transformed.opacity *= unsungOpacity
+            transformed.draw(run)
+            markerLayer.clip(to: Path(marked))
+            markerLayer.fill(Path(roundedRect: bounds, cornerRadius: 3), with: .color(marker))
+            var markerInk = transformed
+            markerInk.opacity = 1
+            markerInk.clipToLayer { mask in mask.draw(run) }
+            markerInk.fill(Path(marked), with: .color(LyssnaColor.markerInk(for: markerRGB)))
+        } else if incoming || full || width <= 0 {
+            transformed.opacity *= full ? sungOpacity : unsungOpacity
+            drawInk(run, ink: ink, motion: motion, letter: cue.letter != nil, in: transformed)
+        } else {
+            let bleed = em * 0.35
+            let fix = (max(0, edge - 0.95) - max(0, -0.15 - edge)) * 20 * (bleed + width * 0.2)
+            let from = width * edge + fix - advance
+            let to = from + width * feather
+            let base = rtl ? bounds.maxX : bounds.minX
+            if motion.glow > 0.005 {
+                drawHalo(run, motion: motion, letter: cue.letter != nil, in: transformed)
+            }
+            transformed.clipToLayer { mask in mask.draw(run) }
+            transformed.fill(Path(bounds.insetBy(dx: -bleed, dy: -em * 0.5)),
+                             with: .linearGradient(Gradient(colors: [ink.opacity(sungOpacity), ink.opacity(unsungOpacity)]),
+                                                   startPoint: CGPoint(x: base + (rtl ? -from : from), y: bounds.midY),
+                                                   endPoint: CGPoint(x: base + (rtl ? -to : to), y: bounds.midY)))
+        }
+    }
+
+    private func drawInk(_ run: Text.Layout.Run, ink: Color, motion: LyricMotionState,
+                         letter: Bool, in context: GraphicsContext) {
+        if motion.glow > 0.005 { drawHalo(run, motion: motion, letter: letter, in: context) }
+        var foreground = context
+        foreground.addFilter(.colorMultiply(ink))
+        foreground.draw(run)
+    }
+
+    private func drawHalo(_ run: Text.Layout.Run, motion: LyricMotionState, letter: Bool,
+                          in context: GraphicsContext) {
+        var halo = context
+        let opacity = min(1, motion.glow * (letter ? 1.85 : 0.35))
+        let radius = 4 + motion.glow * (letter ? 12 : 2)
+        halo.addFilter(.shadow(color: .white.opacity(opacity), radius: radius, options: .shadowOnly))
+        halo.draw(run)
+    }
+
+    private func scale(_ context: inout GraphicsContext, around pivot: CGFloat, bounds: CGRect, amount: Double) {
+        if abs(amount - 1) <= 0.0003 { return }
+        let baseline = bounds.minY + bounds.height * 0.75
+        context.translateBy(x: pivot, y: baseline)
+        context.scaleBy(x: amount, y: amount)
+        context.translateBy(x: -pivot, y: -baseline)
+    }
+}
+private struct WordWrap: Layout {
+    var alignment: HorizontalAlignment
+
+    private struct Row {
+        var indices = [Int]()
+        var width: CGFloat = 0
+        var height: CGFloat = 0
+    }
+
+    private func measure(_ subviews: Subviews, width: CGFloat) -> (rows: [Row], sizes: [CGSize]) {
+        let sizes = subviews.map { $0.sizeThatFits(.unspecified) }
+        var rows = [Row()]
+        for (index, size) in sizes.enumerated() {
+            if rows[rows.count - 1].width + size.width > width && !rows[rows.count - 1].indices.isEmpty {
+                rows.append(Row())
+            }
+            rows[rows.count - 1].indices.append(index)
+            rows[rows.count - 1].width += size.width
+            rows[rows.count - 1].height = max(rows[rows.count - 1].height, size.height)
+        }
+        return (rows, sizes)
+    }
+
+    func sizeThatFits(proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) -> CGSize {
+        let layout = measure(subviews, width: proposal.width ?? .infinity)
+        return CGSize(width: proposal.width ?? layout.rows.map(\.width).max() ?? 0,
+                      height: layout.rows.reduce(0) { $0 + $1.height })
+    }
+
+    func placeSubviews(in bounds: CGRect, proposal: ProposedViewSize, subviews: Subviews, cache: inout ()) {
+        let layout = measure(subviews, width: bounds.width)
+        var y = bounds.minY
+        for row in layout.rows {
+            var x = alignment == .trailing ? max(bounds.minX, bounds.maxX - row.width) : bounds.minX
+            for index in row.indices {
+                let size = layout.sizes[index]
+                subviews[index].place(at: CGPoint(x: x, y: y), anchor: .topLeading, proposal: ProposedViewSize(size))
+                x += size.width
+            }
+            y += row.height
+        }
+    }
+}

@@ -294,33 +294,36 @@ static UIImage *entryImage(BOOL settings) {
         NSURL *url = [NSBundle.mainBundle URLForResource:@"Microphone" withExtension:@"png" subdirectory:@"LyssnaResources"];
         UIImage *art = url ? [UIImage imageWithContentsOfFile:url.path] : nil;
         if (!art) return;
-        CGSize size = CGSizeMake(22, 22);
+        CGSize size = CGSizeMake(20, 20);
         UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:size];
         microphone = [[renderer imageWithActions:^(__unused UIGraphicsImageRendererContext *context) {
             [art drawInRect:(CGRect){CGPointZero, size}];
-        }] imageWithRenderingMode:UIImageRenderingModeAlwaysOriginal];
+        }] imageWithRenderingMode:UIImageRenderingModeAlwaysTemplate];
     });
     return microphone ?: [UIImage systemImageNamed:@"mic.fill"];
 }
 
-static UIAction *entryAction(UIViewController *controller, BOOL settings) {
+static UIAction *entryAction(UIViewController *controller, BOOL settings, BOOL menu) {
     __weak UIViewController *source = controller;
-    return [UIAction actionWithTitle:settings ? @"Lyssna Settings" : @"Lyrics"
-                               image:entryImage(settings)
+    NSString *title = menu ? (settings ? @"Lyssna Settings" : @"Lyrics") : @"";
+    return [UIAction actionWithTitle:title
+                               image:menu ? entryImage(settings) : nil
                           identifier:nil handler:^(__unused UIAction *action) {
         openLyssna(source, settings);
     }];
 }
 
 static UIMenu *entryMenu(UIViewController *controller) {
-    return [UIMenu menuWithTitle:@"Lyssna" children:@[entryAction(controller, NO), entryAction(controller, YES)]];
+    return [UIMenu menuWithTitle:@"Lyssna" children:@[entryAction(controller, NO, YES), entryAction(controller, YES, YES)]];
 }
 
 static UIButton *launcher(UIViewController *controller, BOOL settings) {
     UIButton *button = objc_getAssociatedObject(controller, &entryKey);
     if (button) return button;
     UIButtonConfiguration *style;
-    if (@available(iOS 26.0, *)) {
+    if (!settings) {
+        style = [UIButtonConfiguration plainButtonConfiguration];
+    } else if (@available(iOS 26.0, *)) {
         style = [UIButtonConfiguration glassButtonConfiguration];
     } else {
         style = [UIButtonConfiguration tintedButtonConfiguration];
@@ -333,12 +336,14 @@ static UIButton *launcher(UIViewController *controller, BOOL settings) {
     style.title = settings ? @"Lyssna" : nil;
     style.imagePadding = 7;
     style.contentInsets = NSDirectionalEdgeInsetsMake(8, 12, 8, 12);
-    style.baseForegroundColor = UIColor.whiteColor;
+    style.baseForegroundColor = settings ? UIColor.whiteColor : [UIColor colorWithWhite:1 alpha:0.78];
     style.cornerStyle = UIButtonConfigurationCornerStyleCapsule;
-    button = [UIButton buttonWithConfiguration:style primaryAction:settings ? nil : entryAction(controller, NO)];
+    button = [UIButton buttonWithConfiguration:style primaryAction:nil];
     if (settings) {
         button.menu = entryMenu(controller);
         button.showsMenuAsPrimaryAction = YES;
+    } else {
+        [button addAction:entryAction(controller, NO, NO) forControlEvents:UIControlEventPrimaryActionTriggered];
     }
     button.overrideUserInterfaceStyle = UIUserInterfaceStyleDark;
     button.accessibilityIdentifier = settings ? @"Lyssna.Menu" : @"Lyssna.Lyrics";
@@ -602,8 +607,11 @@ static BOOL hookPanel(NSString *className, NSString *item, BOOL playerOnly) {
 }
 
 static void observeDeclutter(void) {
-    [NSNotificationCenter.defaultCenter addObserverForName:NSUserDefaultsDidChangeNotification object:nil
-        queue:NSOperationQueue.mainQueue usingBlock:^(__unused NSNotification *notification) {
+    // NotificationCenter can wait for an operation queue while posting.
+    // Keep Spotify's defaults writes independent of main-thread layout.
+    [NSNotificationCenter.defaultCenter addObserverForName:@"LyssnaDeclutterDidChange" object:nil
+        queue:nil usingBlock:^(__unused NSNotification *notification) {
+        dispatch_async(dispatch_get_main_queue(), ^{
             NSSet *updated = readDeclutter();
             if ([updated isEqualToSet:hiddenItems]) return;
             hiddenItems = updated;
@@ -614,7 +622,8 @@ static void observeDeclutter(void) {
             for (UIView *panel in knownPanels) {
                 [panel setNeedsLayout];
             }
-        }];
+        });
+    }];
 }
 
 #pragma mark - Share links

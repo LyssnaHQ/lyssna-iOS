@@ -5,7 +5,6 @@ struct CreatorScreen: View {
     let session: LyssnaSession
 
     @Environment(\.dismiss) private var dismiss
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var audio = EditorAudio()
     @State private var document = LyricDocument()
@@ -551,9 +550,9 @@ struct CreatorScreen: View {
     private var previewSheet: some View {
         let preview = prepared()
         return NavigationStack {
-            TimelineView(.animation(minimumInterval: reduceMotion ? 0.12 : 1 / 30, paused: !live)) { _ in
+            LyricPlaybackTimeline(playing: live) { frame in
                 LyricReader(document: preview, time: elapsed - document.offset, settings: session.preferences.values,
-                            reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
+                            frame: frame, reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
                     .padding(.horizontal, 17)
             }
             .background {
@@ -980,8 +979,6 @@ struct CreatorScreen: View {
 }
 
 private extension LyricWord {
-    var hasTiming: Bool { start.isFinite && end.isFinite && start >= 0 && end > start }
-
     // A negative end keeps an onset at zero distinct from an unmarked draft piece.
     var awaitsEnd: Bool { start.isFinite && start >= 0 && (end == -1 || (end == 0 && start > 0)) }
     var hasOnset: Bool { hasTiming || awaitsEnd }

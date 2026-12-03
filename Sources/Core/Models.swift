@@ -88,6 +88,8 @@ struct LyricWord: Codable, Equatable, Sendable {
     var start: TimeInterval
     var end: TimeInterval
     var singer: Singer?
+
+    var hasTiming: Bool { start.isFinite && end.isFinite && start >= 0 && end > start }
 }
 
 struct LyricLine: Codable, Equatable, Identifiable, Sendable {
@@ -104,6 +106,8 @@ struct LyricLine: Codable, Equatable, Identifiable, Sendable {
     var section: String?
 
     func contains(_ time: TimeInterval) -> Bool { start <= time && time < end }
+
+    var vocalEnd: TimeInterval { words.lazy.filter(\.hasTiming).map(\.end).max() ?? end }
 }
 
 struct LyricDocument: Codable, Equatable, Sendable {
@@ -308,12 +312,6 @@ enum LyricEffect: String, CaseIterable, Codable, Identifiable {
         case .romanization: return "textformat.abc"
         }
     }
-}
-
-struct MotionPreset: Codable, Equatable {
-    var lift = 0.55
-    var response = 0.44
-    var damping = 0.78
 }
 
 enum DeclutterItem: String, CaseIterable, Codable, Identifiable {

@@ -60,6 +60,7 @@ struct LyssnaSettings: Codable, Equatable {
     var preferredSources = [String: LyricSource]()
     var estimatePlainLines = true
     var estimateWords = false
+    var animatorPreset: LyricAnimatorPreset = .lyssna
     var motion = MotionPreset()
     var motionPresets = [String: MotionPreset]()
     var declutter: Set<DeclutterItem> = [.homePromos, .homePreviews, .playerExtras, .playerAssistant, .searchPreviews]
@@ -67,6 +68,7 @@ struct LyssnaSettings: Codable, Equatable {
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
+    var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
     var pinnedCreditMode: PinnedCreditMode {
         get { !pinnedCredits ? .off : (pinnedWriters ? .full : .contributors) }
         set {
@@ -123,6 +125,7 @@ struct LyssnaSettings: Codable, Equatable {
         estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
         estimateWords = value(.estimateWords, estimateWords)
         motion = value(.motion, motion)
+        animatorPreset = value(.animatorPreset, motion == MotionPreset() ? .lyssna : .custom)
         motionPresets = value(.motionPresets, motionPresets)
         declutter = value(.declutter, declutter)
         cleanLinks = value(.cleanLinks, cleanLinks)
@@ -143,16 +146,11 @@ struct LyssnaSettings: Codable, Equatable {
         songOffsets = songOffsets.filter { key, value in
             !key.isEmpty && key.utf8.count <= 512 && value.isFinite && abs(value) <= 10
         }
-        motion = bounded(motion)
+        motion.normalize()
         motionPresets = motionPresets.filter { !$0.key.stripped.isEmpty && $0.key.count <= 80 }
-        motionPresets = motionPresets.mapValues(bounded)
-    }
-
-    private func bounded(_ preset: MotionPreset) -> MotionPreset {
-        let defaults = MotionPreset()
-        return MotionPreset(lift: bounded(preset.lift, within: 0...1, fallback: defaults.lift),
-                            response: bounded(preset.response, within: 0...1, fallback: defaults.response),
-                            damping: bounded(preset.damping, within: 0...1, fallback: defaults.damping))
+        for name in motionPresets.keys {
+            motionPresets[name]?.normalize()
+        }
     }
 
     private func bounded(_ value: Double, within range: ClosedRange<Double>, fallback: Double) -> Double {
@@ -190,8 +188,14 @@ final class LyssnaPreferences: ObservableObject {
     }
 
     private func mirror(_ settings: LyssnaSettings) {
-        defaults.set(settings.declutter.map(\.rawValue).sorted(), forKey: "Lyssna.declutter")
-        defaults.set(settings.cleanLinks, forKey: "Lyssna.cleanLinks")
+        let hiddenItems = settings.declutter.map(\.rawValue).sorted()
+        if defaults.stringArray(forKey: "Lyssna.declutter") != hiddenItems {
+            defaults.set(hiddenItems, forKey: "Lyssna.declutter")
+            NotificationCenter.default.post(name: Notification.Name("LyssnaDeclutterDidChange"), object: nil)
+        }
+        if defaults.object(forKey: "Lyssna.cleanLinks") as? Bool != settings.cleanLinks {
+            defaults.set(settings.cleanLinks, forKey: "Lyssna.cleanLinks")
+        }
     }
 }
 
@@ -270,6 +274,14 @@ enum DesktopPreferences {
             "pinned_lyric_effects": settings.pinnedEffects.compactMap { effectKeys[$0] }.sorted()
         ]
         if let color = settings.highlighterRGB { result["lyrics_highlighter_color"] = String(format: "#%06x", color) }
+        result["lyrics_animator"] = [
+            "preset": settings.animatorPreset.rawValue,
+            "custom": desktopMotion(settings.motion),
+            "saved": settings.motionPresets.keys.sorted().compactMap { name -> [String: Any]? in
+                guard let values = settings.motionPresets[name] else { return nil }
+                return ["id": name, "name": name, "values": desktopMotion(values)]
+            }
+        ]
         for (effect, key) in effectKeys { result[key] = settings.effects.contains(effect) }
         return result
     }
@@ -345,6 +357,21 @@ enum DesktopPreferences {
         }
         if let raw = values["ttml_reviewer"] as? String, let value = LyricReviewerMode(rawValue: raw) { settings.reviewer = value }
         if let value = values["experimental_word_sync"] as? Bool { settings.estimateWords = value }
+        if let animator = values["lyrics_animator"] as? [String: Any] {
+            if let raw = animator["preset"] as? String, let preset = LyricAnimatorPreset(rawValue: raw) {
+                settings.animatorPreset = preset
+            }
+            if let custom = animator["custom"] as? [String: Double] {
+                settings.motion = importedMotion(custom)
+            }
+            if let saved = animator["saved"] as? [[String: Any]] {
+                for entry in saved {
+                    if let name = entry["name"] as? String, let values = entry["values"] as? [String: Double] {
+                        settings.motionPresets[name] = importedMotion(values)
+                    }
+                }
+            }
+        }
         if let offsets = values["lyric_song_offsets"] as? [String: Double] {
             for (id, offset) in offsets {
                 if let uri = id.spotifyTrackURI, offset.isFinite, abs(offset) <= 10_000 {
@@ -376,6 +403,19 @@ enum DesktopPreferences {
         if name.isEmpty { return defaultFont }
         let family = name.hasPrefix("lyssna ") ? String(name.dropFirst("lyssna ".count)) : name
         return desktopFonts.first { $0.value.lowercased() == family }?.key
+    }
+
+    private static func desktopMotion(_ input: MotionPreset) -> [String: Double] {
+        Dictionary(uniqueKeysWithValues: MotionParameter.desktop.map { ($0.rawValue, input[keyPath: $0.key]) })
+    }
+
+    private static func importedMotion(_ input: [String: Double]) -> MotionPreset {
+        var result = MotionPreset()
+        for parameter in MotionParameter.desktop {
+            if let value = input[parameter.rawValue] { result[keyPath: parameter.key] = value }
+        }
+        result.normalize()
+        return result
     }
 
     private static func strings(_ value: Any?) -> [String]? {
