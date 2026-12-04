@@ -441,7 +441,7 @@ private struct CountdownDots: View {
         let rowHeight = em * 1.7 * CountdownDotMotion.rowProgress(time: time, start: gap.start, exit: gap.exit, snap: still)
         let groupScale = CountdownDotMotion.groupScale(time: time, start: gap.start, exit: gap.exit, snap: still)
         let dots = motion.dots(time: time, frame: frame, start: gap.start, end: gap.end, snap: still)
-        HStack(spacing: em * 0.62) {
+        HStack(spacing: em * 0.50) {
             ForEach(dots.indices, id: \.self) { index in
                 let dot = dots[index]
                 Circle()
@@ -454,6 +454,7 @@ private struct CountdownDots: View {
         }
         .scaleEffect(groupScale)
         .opacity(min(1, max(0, (time - gap.start) / 0.3)))
+        .padding(.horizontal, em * 0.28)
         .frame(height: rowHeight)
         .accessibilityLabel("Instrumental break")
         .accessibilityHidden(time >= gap.exit)
