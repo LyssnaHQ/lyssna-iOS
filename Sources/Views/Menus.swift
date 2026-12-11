@@ -799,6 +799,11 @@ private struct LyricFilesView: View {
                     bulk = true
                     picking = true
                 }
+                NavigationLink {
+                    BeatSaberLyricsScreen(session: session).environment(\.lyssnaPageBack, true)
+                } label: {
+                    Label("Beat Saber lyrics", systemImage: "music.note.list")
+                }
                 if !session.preview {
                     Button("Submit TTML to Lyssna", systemImage: "arrow.up.doc") {
                         submissionSong = session.identifiedSong

@@ -179,6 +179,68 @@ import OSLog
         return document
     }
 
+    func beatSaberLyrics(for recording: BeatSaberRecording) async throws -> Data {
+        struct Catalogue: Decodable { let tracks: [LocalRecordingMatch.Candidate]? }
+        guard var song = recording.song else {
+            throw LyricsServiceError.unavailable("Enter a Spotify track link or an ISRC.")
+        }
+        let settings = preferences.values
+        let offset = settings.offset + (settings.songOffsets[song.uri] ?? 0)
+        if song.spotifyID != nil, let current = identifiedSong, current.uri == song.uri,
+           song.recordingCode == nil || song.recordingCode == current.recordingCode {
+            song = current
+            if let timed = timedLyrics(for: song.uri),
+               let packet = LyricFiles.beatSaber(timed, song: song, playbackOffset: offset) { return packet }
+        }
+        var lookup = request
+        lookup.preferred = song.spotifyID == nil ? nil : settings.preferredSources[song.uri]
+        let sources = song.spotifyID == nil ? lookup.sources.filter { [.lyssna, .apple, .lrcred].contains($0) } : lookup.sources
+        var firstError: (any Error)?
+        var metadataChecked = false
+        for source in sources {
+            try Task.checkCancellation()
+            let document: LyricDocument?
+            switch source {
+            case .local: document = library.document(for: song)
+            case .spotify: document = native[song.uri]
+            default:
+                guard !preview else { continue }
+                if !metadataChecked {
+                    metadataChecked = true
+                    if let id = song.spotifyID, song.title.isEmpty || song.recordingCode == nil,
+                       let response = try? await service.lookup("/v1/tracks/resolve", query: [.init(name: "q", value: id)]),
+                       let matches = try? response.decode(Catalogue.self).tracks {
+                        let match = song.recordingCode.flatMap { code in
+                            matches.first { ($0.isrcs ?? []).contains { $0.normalizedISRC == code } }
+                        } ?? (song.recordingCode == nil && matches.count == 1 ? matches.first : nil)
+                        if let match {
+                            song.title = match.title ?? song.title
+                            song.artist = match.artists?.joined(separator: ", ") ?? song.artist
+                            song.album = match.album ?? song.album
+                            if let length = match.durationMS, (1...604_800_000).contains(length) {
+                                song.duration = length / 1_000
+                            }
+                            if song.recordingCode == nil {
+                                let codes = Set((match.isrcs ?? []).compactMap(\.normalizedISRC))
+                                if codes.count == 1 { song.isrc = codes.first }
+                            }
+                        }
+                    }
+                    try Task.checkCancellation()
+                }
+                do { document = try await remote.fetch(source, for: song, uncurated: lookup.uncurated, modelTiming: lookup.modelTiming) }
+                catch {
+                    try Task.checkCancellation()
+                    if firstError == nil { firstError = error }
+                    continue
+                }
+            }
+            if let document, let packet = LyricFiles.beatSaber(document, song: song, playbackOffset: offset) { return packet }
+        }
+        if let firstError { throw firstError }
+        throw LyricsServiceError.unavailable("No timed lyrics were found for this recording.")
+    }
+
     func load(_ request: Request) async {
         guard isCurrent(request) else { return }
         if let activeLoad, activeLoad.request == request {
