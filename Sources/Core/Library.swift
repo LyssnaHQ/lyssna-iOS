@@ -83,6 +83,7 @@ struct BulkImportIssue: Identifiable {
     let name: String
     let reason: String
     let file: URL?
+    var query = ""
 
     init(name: String, reason: String, file: URL? = nil) {
         self.name = name
@@ -330,19 +331,32 @@ final class LyricLibrary: ObservableObject {
         draftCache[entry.id] = nil
     }
 
-    func importFiles(_ files: [URL], matching songs: [Song] = []) throws -> BulkImportResult {
+    func importFiles(_ files: [URL], matching songs: [Song],
+                     resolveISRC: (String) async -> Song?) async throws -> BulkImportResult {
         var entries = [SavedLyrics]()
         var seen = Set<String>()
         var result = BulkImportResult()
         var candidateIDs = Set<String>()
+        var attempted = Set<String>()
+        var resolved = [String: Song]()
         let candidates = songs.filter { candidateIDs.insert($0.uri).inserted }
         for url in files {
+            try Task.checkCancellation()
             let name = url.lastPathComponent
             do {
                 let data = try Self.readFile(url, byteLimit: LyricFiles.byteLimit)
                 let document = try LyricFiles.parse(data, filename: name)
-                guard let song = match(document, filename: name, candidates: candidates) else {
-                    result.issues.append(BulkImportIssue(name: name, reason: LibraryError.unknownTrack.localizedDescription, file: url))
+                var song = match(document, filename: name, candidates: candidates)
+                if song == nil, let code = document.isrc?.normalizedISRC {
+                    if attempted.insert(code).inserted { resolved[code] = await resolveISRC(code) }
+                    try Task.checkCancellation()
+                    song = resolved[code]
+                }
+                guard let song else {
+                    var issue = BulkImportIssue(name: name, reason: LibraryError.unknownTrack.localizedDescription, file: url)
+                    let artistAndTitle = [document.title, document.artist].compactMap { $0?.stripped }.joined(separator: " ").stripped
+                    issue.query = artistAndTitle.isEmpty ? url.deletingPathExtension().lastPathComponent : artistAndTitle
+                    result.issues.append(issue)
                     continue
                 }
                 guard seen.insert(song.uri).inserted else { throw LibraryError.duplicateTrack }
@@ -351,6 +365,7 @@ final class LyricLibrary: ObservableObject {
                 result.issues.append(BulkImportIssue(name: name, reason: error.localizedDescription))
             }
         }
+        try Task.checkCancellation()
         try store(entries)
         result.imported = entries.count
         return result
@@ -358,12 +373,26 @@ final class LyricLibrary: ObservableObject {
 
     func assign(_ file: URL, to track: String, candidates: [Song] = []) throws {
         guard let uri = track.spotifyTrackURI else { throw LibraryError.invalidSpotifyTrack }
-        let data = try Self.readFile(file, byteLimit: LyricFiles.byteLimit)
         let known = candidates.first { $0.uri == uri } ?? persistent[uri]?.song
+        try assign(file, targets: [(uri, known)])
+    }
+
+    func assign(_ file: URL, to tracks: [Song]) throws {
+        var seen = Set<String>()
+        let targets = tracks.filter { $0.spotifyID != nil && seen.insert($0.uri).inserted }
+        guard !targets.isEmpty else { throw LibraryError.invalidSpotifyTrack }
+        try assign(file, targets: targets.map { ($0.uri, Optional($0)) })
+    }
+
+    private func assign(_ file: URL, targets: [(uri: String, song: Song?)]) throws {
+        let data = try Self.readFile(file, byteLimit: LyricFiles.byteLimit)
         let name = file.lastPathComponent
-        let document = try LyricFiles.parse(data, duration: known?.duration ?? 0, filename: name)
-        let song = known ?? inferredSong(uri: uri, document: document, filename: name)
-        try store([entry(for: song, document: document, name: name, original: data)])
+        let entries = try targets.map { target in
+            let document = try LyricFiles.parse(data, duration: target.song?.duration ?? 0, filename: name)
+            let song = target.song ?? inferredSong(uri: target.uri, document: document, filename: name)
+            return entry(for: song, document: document, name: name, original: data)
+        }
+        try store(entries)
     }
 
     func transferData(settings: LyssnaSettings) throws -> Data {

@@ -58,6 +58,23 @@ enum HostAction: String {
     @ObservationIgnored var playbackRestarted: (() -> Void)?
 
     var playing: Bool { rate > 0 }
+
+    func searchLyricTracks(_ query: String) async -> [Song] {
+        guard let searchRecordings, !query.stripped.isEmpty else { return [] }
+        let rows: [[String: String]] = await withCheckedContinuation { continuation in
+            if !searchRecordings(String(query.stripped.prefix(512)), { continuation.resume(returning: $0) }) {
+                continuation.resume(returning: [])
+            }
+        }
+        guard !Task.isCancelled else { return [] }
+        var seen = Set<String>()
+        return rows.compactMap { row in
+            guard let uri = row["uri"]?.spotifyTrackURI, let title = row["title"], seen.insert(uri).inserted else { return nil }
+            let duration = row["duration_ms"].flatMap(Double.init).flatMap { (0...86_400_000).contains($0) ? $0 / 1_000 : nil }
+            return Song(uri: uri, title: title, artist: row["artist"] ?? "", album: row["album"] ?? "",
+                        duration: duration ?? 0, isrc: row["isrc"]?.normalizedISRC)
+        }
+    }
     var elapsed: TimeInterval { time(at: ProcessInfo.processInfo.systemUptime) }
 
     func time(at now: TimeInterval) -> TimeInterval {

@@ -866,6 +866,7 @@ private struct LyricFilesView: View {
     @State private var removal: SavedLyrics?
     @State private var unassigned = [BulkImportIssue]()
     @State private var assignment: BulkImportIssue?
+    @State private var bulkImport: Task<Void, Never>?
 
     private struct FileSubmission {
         let song: Song
@@ -912,10 +913,11 @@ private struct LyricFilesView: View {
                     .disabled(session.playback.song == nil || submitting)
                 }
                 if submitting { ProgressView("Submitting lyrics") }
+                if bulkImport != nil { ProgressView("Matching lyric files") }
             } header: {
                 Text("Lyric files")
             } footer: {
-                Text("Supports TTML, XML, LRC, QRC, YRC, LYS, ESLyric and Lyssna for Windows JSON. Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
+                Text("Supports TTML, XML, LRC, QRC, YRC, LYS, ESLyric and Lyssna for Windows JSON. Bulk load matches track IDs and ISRCs. Search Spotify to assign any files left over.")
             }
             if !unassigned.isEmpty {
                 LyssnaSection("Unmatched files") {
@@ -995,13 +997,15 @@ private struct LyricFilesView: View {
         }
         .firstUploadNotice(firstUpload, presented: $firstUpload.presented)
         .sheet(item: $assignment) { issue in
-            TrackAssignment(filename: issue.name) { track in
+            TrackAssignment(issue: issue, playback: session.playback) { track, songs in
                 guard let file = issue.file else { return }
-                try library.assign(file, to: track, candidates: candidateSongs)
+                if songs.isEmpty { try library.assign(file, to: track, candidates: candidateSongs) }
+                else { try library.assign(file, to: songs) }
                 unassigned.removeAll { $0.id == issue.id }
                 session.localLyricsChanged()
             }
         }
+        .onDisappear { bulkImport?.cancel() }
     }
 
     private var prompt: LyssnaPrompt? {
@@ -1039,12 +1043,25 @@ private struct LyricFilesView: View {
         do {
             let files = try result.get()
             if bulk {
-                let report = try library.importFiles(files, matching: candidateSongs)
-                for issue in report.issues where issue.file != nil {
-                    unassigned.removeAll { $0.file == issue.file }
-                    unassigned.append(issue)
+                guard bulkImport == nil else { return }
+                let candidates = candidateSongs
+                bulkImport = Task {
+                    defer { bulkImport = nil }
+                    do {
+                        let report = try await library.importFiles(files, matching: candidates) { code in
+                            await session.lyricImportTrack(for: code)
+                        }
+                        for issue in report.issues where issue.file != nil {
+                            unassigned.removeAll { $0.file == issue.file }
+                            unassigned.append(issue)
+                        }
+                        session.localLyricsChanged()
+                        notice = importReport(report)
+                    } catch is CancellationError {
+                        return
+                    } catch { notice = error.localizedDescription }
                 }
-                notice = importReport(report)
+                return
             } else if let song = importSong, let file = files.first {
                 if scope == .temporary, session.playback.song?.uri != song.uri {
                     notice = "Return to \(song.title) to load temporary lyrics."
@@ -1108,33 +1125,76 @@ private struct LyricFilesView: View {
 }
 
 private struct TrackAssignment: View {
-    let filename: String
-    let apply: (String) throws -> Void
+    let issue: BulkImportIssue
+    let playback: Playback
+    let apply: (String, [Song]) throws -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var track = ""
+    @State private var query = ""
+    @State private var results = [Song]()
+    @State private var selected = [Song]()
+    @State private var searching = false
     @State private var error: String?
 
     var body: some View {
         NavigationStack {
             LyssnaList {
                 LyssnaSection {
-                    LabeledContent("File", value: filename)
+                    LabeledContent("File", value: issue.name)
                     TextField("Spotify track link or ID", text: $track)
                         .textInputAutocapitalization(.never)
                         .autocorrectionDisabled()
                         .keyboardType(.URL)
                 }
+                if playback.searchRecordings != nil {
+                    LyssnaSection("Search Spotify") {
+                        LyssnaSearchField(prompt: "Song and artist", text: $query)
+                        if searching { ProgressView("Searching Spotify") }
+                        else if results.isEmpty, !query.stripped.isEmpty { Text("No matching tracks").foregroundStyle(.secondary) }
+                        ForEach(results) { song in
+                            Button { toggle(song) } label: {
+                                Label(song.displayName, systemImage: selected.contains(where: { $0.uri == song.uri })
+                                    ? "checkmark.circle.fill" : "circle")
+                            }
+                            .buttonStyle(.plain)
+                        }
+                    }
+                    if !selected.isEmpty {
+                        LyssnaSection("Selected tracks") {
+                            ForEach(selected) { song in
+                                Button(song.displayName, systemImage: "xmark.circle") { toggle(song) }
+                            }
+                        }
+                    }
+                }
                 if let error { Text(error).foregroundStyle(.red) }
             }
             .lyssnaPage("Assign lyrics", close: { dismiss() }) {
                 Button("Save") {
-                    do { try apply(track); dismiss() }
+                    do { try apply(track, selected); dismiss() }
                     catch { self.error = error.localizedDescription }
                 }
                 .buttonStyle(LyssnaButtonStyle(primary: true))
-                .disabled(track.spotifyTrackURI == nil)
+                .disabled(track.spotifyTrackURI == nil && selected.isEmpty)
             }
         }
+        .onAppear { if query.isEmpty { query = issue.query } }
+        .task(id: query) { [query] in
+            results = []
+            searching = !query.stripped.isEmpty && playback.searchRecordings != nil
+            guard searching else { return }
+            try? await Task.sleep(for: .milliseconds(300))
+            guard !Task.isCancelled else { return }
+            let songs = await playback.searchLyricTracks(query)
+            guard !Task.isCancelled else { return }
+            results = songs
+            searching = false
+        }
+    }
+
+    private func toggle(_ song: Song) {
+        if let index = selected.firstIndex(where: { $0.uri == song.uri }) { selected.remove(at: index) }
+        else { selected.append(song) }
     }
 }
 

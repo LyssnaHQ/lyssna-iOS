@@ -293,6 +293,19 @@ import OSLog
         return TTMLMetadataField.spotifyFields(for: song, track: fields)
     }
 
+    func lyricImportTrack(for code: String) async -> Song? {
+        let rows = await playback.searchLyricTracks("isrc:\(code)")
+        if let exact = rows.first(where: { $0.recordingCode == code }) { return exact }
+        for var song in rows.prefix(4) where song.recordingCode == nil {
+            guard !Task.isCancelled else { return nil }
+            if (try? await remote.recordingCodes(for: song))?.contains(code) == true {
+                song.isrc = code
+                return song
+            }
+        }
+        return nil
+    }
+
     func beatSaberLyrics(for recording: BeatSaberRecording) async throws -> Data {
         struct Catalogue: Decodable { let tracks: [LocalRecordingMatch.Candidate]? }
         guard var song = recording.song else {
