@@ -40,7 +40,8 @@ enum HostAction: String {
     @ObservationIgnored var loadPlaylist: ((String, @escaping ([PlaylistTrack]) -> Void) -> Bool)?
     @ObservationIgnored var loadPlaylistLibrary: ((String, @escaping ([PlaylistLibraryEntry]) -> Void) -> Bool)?
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int) -> Bool)?
-    private var hostPlaybackID: String?
+    @ObservationIgnored var playTrack: ((String) -> Bool)?
+    private(set) var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
     private var pendingSeek: TimeInterval?

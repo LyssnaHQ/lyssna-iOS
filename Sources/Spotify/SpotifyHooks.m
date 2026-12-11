@@ -11,6 +11,7 @@
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
++ (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -348,8 +349,8 @@ static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
     return YES;
 }
 
-static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows, NSInteger index) {
-    if (!validPlaylistURI(playlist) || rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
+static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
+    if (rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
     id player = activePlayer;
     id state = controlledState(player);
     if (!allowsAction(state, @"disallowInterruptingPlayback")) return NO;
@@ -381,9 +382,12 @@ static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows,
     id context = ((id (*)(id, SEL, id))contextWithTracks)(contextClass, create, tracks);
     if (!context) return NO;
     id options = [NSClassFromString(@"SPTPlayOptions") new];
-    id override = [NSClassFromString(@"SPTPlayerOptionOverrides") new];
-    if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @NO) ||
-        !writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
+    if (!options) return NO;
+    if (rows.count > 1) {
+        id override = [NSClassFromString(@"SPTPlayerOptionOverrides") new];
+        if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @NO) ||
+            !writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
+    }
     if (index != 0) {
         SEL initSkip = NSSelectorFromString(@"initWithTrackIndex:");
         id skip = [NSClassFromString(@"SPTSkipToTrack") alloc];
@@ -527,7 +531,10 @@ static void bindPlayback(void) {
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
             return fetchPlaylistContent(uri, completion);
         } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index) {
-            return playPlaylistOrder(uri, rows, index);
+            return validPlaylistURI(uri) && playOrderedTracks(rows, index);
+        }];
+        [LyssnaSpotifyBridge bindTrackPlayback:^BOOL(NSString *uri) {
+            return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0);
         }];
     });
 }

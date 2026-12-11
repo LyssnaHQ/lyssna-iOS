@@ -37,6 +37,11 @@ final class LyssnaSpotifyBridge: NSObject {
         PlaylistPickerShortcuts.install(in: controller.view, read: read)
     }
 
+    @objc(bindTrackPlayback:)
+    static func bindTrackPlayback(_ play: @escaping (String) -> Bool) {
+        session.playback.playTrack = play
+    }
+
     @objc(receiveTrack:position:rate:queue:context:)
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
                              context: [String: Any]) {

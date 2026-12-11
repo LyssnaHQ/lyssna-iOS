@@ -3,6 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct WrappedScreen: View {
+    let playback: Playback
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @State private var recap: WrappedRecap?
@@ -16,6 +17,9 @@ struct WrappedScreen: View {
     @State private var removing = false
     @State private var exporting = false
     @State private var exportedStory: LyssnaFile?
+    @State private var soundtrack: WrappedRecap.Track?
+    @State private var soundtrackStarted = false
+    @State private var soundtrackPlaybackID: String?
 
     private var story: WrappedRecap.Story? {
         guard let recap, recap.stories.indices.contains(index) else { return nil }
@@ -85,10 +89,19 @@ struct WrappedScreen: View {
             if let recap, index + 1 < recap.stories.count { move(1) }
             else { playingStories = false }
         }
+        .task(id: soundtrack) {
+            if let soundtrack { await playSoundtrack(soundtrack) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
+            if let item = notification.object as? AVPlayerItem, item === player?.currentItem {
+                playingPreview = false
+            }
+        }
         .onChange(of: phase) { _, phase in
             if phase != .active {
                 player?.pause()
                 playingPreview = false
+                stopSoundtrack()
             }
         }
         .onDisappear { resetPlayback() }
@@ -133,6 +146,7 @@ struct WrappedScreen: View {
     }
 
     private func resetPlayback() {
+        stopSoundtrack()
         player?.pause()
         player = nil
         playingPreview = false
@@ -215,6 +229,7 @@ struct WrappedScreen: View {
                 }
             }
             tracks(story.songs ?? story.scene?.tracks ?? [])
+            if story.quiz == nil, story.videoURL == nil, let track = story.soundtrack { soundtrackButton(track) }
             if let audio = story.preview {
                 Button(playingPreview ? "Pause preview" : "Play preview", systemImage: playingPreview ? "pause" : "play") {
                     togglePreview(audio)
@@ -316,7 +331,10 @@ struct WrappedScreen: View {
                 }
                 if let correct = quiz.answer { lines(answer == correct ? quiz.right : quiz.wrong) }
                 lines(quiz.reveal)
-                if let song = quiz.revealSong { tracks([song]) }
+                if let song = quiz.revealSong {
+                    tracks([song])
+                    soundtrackButton(song)
+                }
             }
         }
     }
@@ -326,6 +344,7 @@ struct WrappedScreen: View {
             player?.pause()
             playingPreview = false
         } else {
+            stopSoundtrack()
             if (player?.currentItem?.asset as? AVURLAsset)?.url != url {
                 player?.pause()
                 player = AVPlayer(url: url)
@@ -336,6 +355,79 @@ struct WrappedScreen: View {
             player?.play()
             playingPreview = true
         }
+    }
+
+    @ViewBuilder private func soundtrackButton(_ track: WrappedRecap.Track) -> some View {
+        if track.link != nil, playback.playTrack != nil {
+            let active = soundtrack?.uri == track.uri
+            Button(active ? "Stop soundtrack" : "Play \(track.title) in Spotify", systemImage: active ? "stop.fill" : "music.note") {
+                if active {
+                    stopSoundtrack()
+                } else {
+                    player?.pause()
+                    playingPreview = false
+                    soundtrack = track
+                }
+            }
+            .buttonStyle(.bordered)
+            .disabled(soundtrack != nil && (!active || !soundtrackStarted))
+        }
+    }
+
+    @MainActor private func playSoundtrack(_ track: WrappedRecap.Track) async {
+        let previousID = playback.hostPlaybackID
+        let wasPlayingTrack = playback.playing && playback.song?.uri == track.uri
+        guard playback.playTrack?(track.uri) == true else {
+            soundtrack = nil
+            notice = "Spotify couldn’t start the soundtrack."
+            return
+        }
+        let clock = ContinuousClock()
+        let deadline = clock.now + .seconds(5)
+        var confirmed = false
+        while !Task.isCancelled, clock.now < deadline {
+            if playback.song?.uri == track.uri, playback.playing,
+               !wasPlayingTrack || playback.hostPlaybackID == nil || playback.hostPlaybackID != previousID {
+                confirmed = true
+                break
+            }
+            try? await Task.sleep(for: .milliseconds(100))
+        }
+        guard !Task.isCancelled, soundtrack == track else { return }
+        guard confirmed else {
+            soundtrack = nil
+            notice = "Spotify didn’t start the soundtrack."
+            return
+        }
+        soundtrackStarted = true
+        soundtrackPlaybackID = playback.hostPlaybackID
+        let duration = playback.song?.duration ?? 0
+        let requested = max(0, (track.startMs ?? 0) / 1_000)
+        let start = duration > 0 ? min(requested, max(0, duration - 5)) : requested
+        let end = duration > 0 ? min(start + 30, max(start, duration - 0.6)) : start + 30
+        let reachedCue = start == 0 || playback.seek(start)
+        var loop = reachedCue && end - start > 1
+        while !Task.isCancelled {
+            try? await Task.sleep(for: .milliseconds(250))
+            guard !Task.isCancelled, soundtrack == track else { return }
+            guard ownsSpotifySoundtrack, playback.playing else {
+                stopSoundtrack()
+                return
+            }
+            if loop, playback.elapsed >= end { loop = playback.seek(start) }
+        }
+    }
+
+    private var ownsSpotifySoundtrack: Bool {
+        soundtrackStarted && playback.song?.uri == soundtrack?.uri &&
+            (soundtrackPlaybackID == nil || soundtrackPlaybackID == playback.hostPlaybackID)
+    }
+
+    private func stopSoundtrack() {
+        if ownsSpotifySoundtrack, playback.playing { playback.command(.toggle) }
+        soundtrack = nil
+        soundtrackStarted = false
+        soundtrackPlaybackID = nil
     }
 
     private func image(_ url: URL, alt: String?) -> some View {

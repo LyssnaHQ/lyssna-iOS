@@ -37,6 +37,10 @@ struct WrappedRecap: Decodable, Equatable {
             [audioUrl, audio?.preview, songs?.first(where: { $0.preview != nil })?.preview]
                 .compactMap(WrappedRecap.media).first
         }
+        var soundtrack: Track? {
+            if let audio, audio.link != nil { return audio }
+            return scene?.tracks?.first { $0.link != nil } ?? songs?.first { $0.link != nil }
+        }
         var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
         var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
         var artistCards: [Pack.Card] { cards ?? pack?.cards ?? [] }

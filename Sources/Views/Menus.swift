@@ -155,7 +155,7 @@ struct SettingsScreen: View {
         case .connect: ConnectSettingsScreen()
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
-        case .wrapped: WrappedScreen()
+        case .wrapped: WrappedScreen(playback: session.playback)
         case .playlists: PlaylistOrderScreen(playback: session.playback)
         case .advanced: advanced
         }
