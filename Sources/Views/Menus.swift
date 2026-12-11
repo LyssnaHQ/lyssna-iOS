@@ -234,6 +234,10 @@ struct SettingsScreen: View {
                             Toggle(effect.rawValue, systemImage: effect.icon,
                                    isOn: membership($preferences.values.pinnedEffects, effect))
                         }
+                        ForEach(LyricQuickPicker.allCases) { picker in
+                            Toggle(picker.title, systemImage: picker.icon,
+                                   isOn: membership($preferences.values.pinnedPickers, picker))
+                        }
                     }
                     .lyssnaPage("Pinned effects")
                     .environment(\.lyssnaPageBack, true)

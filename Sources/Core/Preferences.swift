@@ -79,6 +79,7 @@ struct LyssnaSettings: Codable, Equatable {
     var songOffsets = [String: TimeInterval]()
     var effects = Set<LyricEffect>()
     var pinnedEffects = Set<LyricEffect>()
+    var pinnedPickers = Set<LyricQuickPicker>()
     var romanizationBelow = true
     var translationBelow = true
     var sourceOrder = LyricSource.defaultOrder
@@ -190,6 +191,7 @@ struct LyssnaSettings: Codable, Equatable {
         songOffsets = value(.songOffsets, songOffsets)
         effects = value(.effects, effects)
         pinnedEffects = value(.pinnedEffects, pinnedEffects)
+        pinnedPickers = value(.pinnedPickers, pinnedPickers)
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
         translationBelow = value(.translationBelow, translationBelow)
         sourceOrder = value(.sourceOrder, sourceOrder)
@@ -404,7 +406,9 @@ enum DesktopPreferences {
             "experimental_word_sync": settings.estimateWords,
             "lyrics_source_order": settings.sourceOrder.map(\.rawValue),
             "lyrics_sources_disabled": settings.disabledSources.map(\.rawValue).sorted(),
-            "pinned_lyric_effects": settings.pinnedEffects.compactMap { effectKeys[$0] }.sorted()
+            "pinned_lyric_effects": (
+                settings.pinnedEffects.compactMap { effectKeys[$0] } + settings.pinnedPickers.map(\.rawValue)
+            ).sorted()
         ]
         if let color = settings.markerRGB { result["lyrics_highlighter_color"] = String(format: "#%06x", color) }
         result["lyrics_animator"] = [
@@ -562,6 +566,7 @@ enum DesktopPreferences {
         }
         if let pinned = strings(values["pinned_lyric_effects"]) {
             settings.pinnedEffects = Set(effectKeys.compactMap { pinned.contains($0.value) ? $0.key : nil })
+            settings.pinnedPickers = Set(pinned.compactMap(LyricQuickPicker.init(rawValue:)))
         }
         for (effect, key) in effectKeys {
             guard let enabled = values[key] as? Bool else { continue }

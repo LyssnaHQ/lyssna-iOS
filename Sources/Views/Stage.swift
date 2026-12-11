@@ -388,22 +388,34 @@ private struct StageView: View {
 
     private var wordingPickers: some View {
         Group {
+            ForEach(LyricQuickPicker.allCases) { quickPicker($0) }
+            languagePicker(.romanization)
+            languagePicker(.translations)
+        }
+    }
+
+    @ViewBuilder private func quickPicker(_ picker: LyricQuickPicker) -> some View {
+        switch picker {
+        case .wordFilter:
             Picker("Word filter", selection: $preferences.values.wordCase) {
                 ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
             }
-            Picker("Romanization", selection: $preferences.values.romanizationMode) {
-                ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-            }
-            Picker("Translations", selection: $preferences.values.translationMode) {
-                ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-            }
+        case .animator:
             Picker("Animator preset", selection: $preferences.values.animatorPreset) {
                 ForEach(LyricAnimatorPreset.allCases) { Text($0.title).tag($0) }
             }
+        case .font:
             Picker("Lyrics font", selection: $preferences.values.font) {
                 ForEach(StageFont.builtIn) { Text($0.title).tag($0) }
                 ForEach(preferences.fonts.fonts) { Text($0.title).tag($0.choice) }
             }
+        }
+    }
+
+    private func languagePicker(_ effect: LyricEffect) -> some View {
+        let selection = effect == .romanization ? $preferences.values.romanizationMode : $preferences.values.translationMode
+        return Picker(effect.rawValue, selection: selection) {
+            ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
         }
     }
 
@@ -577,13 +589,38 @@ private struct StageView: View {
     }
 
     private var effects: some View {
-        HStack(spacing: 0) {
-            ForEach(LyricEffect.allCases.filter { settings.pinnedEffects.contains($0) }.prefix(3)) { effect in
-                LyricControl(icon: effect.icon, label: effect.rawValue,
-                             selected: settings.effects.contains(effect)) { toggle(effect) }
+        let count = settings.pinnedEffects.count + settings.pinnedPickers.count
+        return HStack(spacing: 0) {
+            if count > 3 {
+                ScrollView(.horizontal) { pinnedControls }
+                    .scrollIndicators(.hidden)
+                    .frame(width: 132)
+            } else if count > 0 {
+                pinnedControls
             }
             LyricControl(icon: "sparkle", label: "Lyric effects") { quickMenu = .effects }
         }
+    }
+
+    private var pinnedControls: some View {
+        HStack(spacing: 0) {
+            ForEach(LyricEffect.allCases.filter { settings.pinnedEffects.contains($0) }) { effect in
+                if effect == .romanization || effect == .translations {
+                    Menu { languagePicker(effect) } label: {
+                        LyricControlGlyph(icon: effect.icon, selected: settings.effects.contains(effect))
+                    }
+                    .accessibilityLabel(effect.rawValue)
+                } else {
+                    LyricControl(icon: effect.icon, label: effect.rawValue,
+                                 selected: settings.effects.contains(effect)) { toggle(effect) }
+                }
+            }
+            ForEach(LyricQuickPicker.allCases.filter { settings.pinnedPickers.contains($0) }) { picker in
+                Menu { quickPicker(picker) } label: { LyricControlGlyph(icon: picker.icon) }
+                    .accessibilityLabel(picker.title)
+            }
+        }
+        .buttonStyle(.plain)
     }
 
     private func toggle(_ effect: LyricEffect) {

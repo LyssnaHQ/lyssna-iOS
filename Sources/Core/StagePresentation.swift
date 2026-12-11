@@ -60,3 +60,23 @@ enum LyricCacheAction: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
+
+enum LyricQuickPicker: String, Codable, CaseIterable, Identifiable {
+    case animator, wordFilter = "word-filter", font = "lyric-font"
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .animator: return "Animator presets"
+        case .wordFilter: return "Word filter"
+        case .font: return "Lyrics font"
+        }
+    }
+    var icon: String {
+        switch self {
+        case .animator: return "slider.horizontal.3"
+        case .wordFilter: return "textformat"
+        case .font: return "textformat.size"
+        }
+    }
+}
