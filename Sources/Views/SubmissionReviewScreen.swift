@@ -6,8 +6,12 @@ struct SubmissionReviewScreen: View {
     let staff: Bool
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
+    @Environment(\.scenePhase) private var scenePhase
     @State private var lane = SubmissionLane.mine
+    @State private var displayedLane: SubmissionLane?
     @State private var items = [ReviewSubmission]()
+    @State private var history = ReviewHistory()
+    @State private var historyOwner: UUID?
     @State private var offset = 0
     @State private var more = false
     @State private var busy = false
@@ -32,6 +36,11 @@ struct SubmissionReviewScreen: View {
             }
             return !isQueue || showIgnored || ignored[item.id] == nil
         }
+        let ordered = lane == .history ? visible.enumerated().sorted { left, right in
+            let lhs = history.date(for: left.element) ?? left.element.reviewDate ?? .distantPast
+            let rhs = history.date(for: right.element) ?? right.element.reviewDate ?? .distantPast
+            return lhs == rhs ? left.offset < right.offset : lhs > rhs
+        }.map(\.element) : visible
         LyssnaList {
             if staff {
                 Picker("Submissions", selection: $lane) {
@@ -54,7 +63,7 @@ struct SubmissionReviewScreen: View {
                 else if visible.isEmpty {
                     Text(items.isEmpty ? "No submissions" : "No submissions match these filters").foregroundStyle(.secondary)
                 }
-                ForEach(visible) { item in
+                ForEach(ordered) { item in
                     queueRow(item, reason: isQueue ? ignored[item.id] : nil)
                 }
                 if more {
@@ -63,7 +72,15 @@ struct SubmissionReviewScreen: View {
             }
         }
         .lyssnaPage("Sync feedback")
-        .task(id: lane) { await load(lane) }
+        .task(id: lane) {
+            let requested = lane
+            await load(requested)
+            while !Task.isCancelled, requested == .priority || requested == .backlog {
+                do { try await Task.sleep(for: .seconds(30)) }
+                catch { return }
+                if scenePhase == .active, !busy { await load(requested, quiet: true) }
+            }
+        }
         .refreshable { await load(lane) }
         .lyssnaNotice("Sync feedback", message: $notice)
     }
@@ -75,7 +92,29 @@ struct SubmissionReviewScreen: View {
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.songTitle).font(.subheadline.weight(.semibold))
-                Text(item.statusText).font(.caption).foregroundStyle(.secondary)
+                Text(rowStatus(item)).font(.caption).foregroundStyle(.secondary)
+                if let author = item.submitterName, !author.isEmpty {
+                    Text(author).font(.caption).foregroundStyle(.secondary)
+                }
+                if lane == .history {
+                    if let date = history.date(for: item) {
+                        HStack(spacing: 4) {
+                            Text("Active")
+                            Text(date, style: .relative)
+                        }
+                        .font(.caption).foregroundStyle(.secondary)
+                    } else if let date = item.reviewDate {
+                        Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                    }
+                } else if isQueue {
+                    if let lock = item.reviewLock, let expires = ReviewMessage.parse(lock.expiresAt), expires > Date() {
+                        Label("\(lock.reviewerName) is reviewing", systemImage: "lock")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    if let date = item.submissionDate {
+                        Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if let reason {
                     Label(reason.rawValue, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                 }
@@ -97,33 +136,81 @@ struct SubmissionReviewScreen: View {
         }
     }
 
+    private func rowStatus(_ item: ReviewSubmission) -> String {
+        let kind: String?
+        if item.instrumental == true { kind = "Instrumental" }
+        else if item.kind == "edit" { kind = "Edit" }
+        else if item.kind == "new" { kind = "New" }
+        else { kind = nil }
+        let priority = item.majorRewrite == true ? "Major rewrite" : item.lightReview == true ? "Light review" : nil
+        return [item.statusText, kind, priority].compactMap { $0 }.joined(separator: " · ")
+    }
+
     private func setIgnored(_ reason: ReviewIgnoreReason?, for id: UUID) {
         var updated = ignored
         updated[id] = reason
         if let data = try? JSONEncoder().encode(updated) { ignoredData = data }
     }
 
-    private func load(_ requested: SubmissionLane, append: Bool = false) async {
+    private func load(_ requested: SubmissionLane, append: Bool = false, quiet: Bool = false) async {
         guard requested == lane, !append || !busy else { return }
         let id = UUID()
         requestID = id
-        if !append {
+        if displayedLane != requested {
             items = []
+            history = ReviewHistory()
+            historyOwner = nil
             offset = 0
             more = false
+            displayedLane = requested
         }
-        busy = true
+        busy = !quiet
         defer { if requestID == id { busy = false } }
         do {
-            let page = try await service.submissions(in: requested, offset: offset)
+            var appendPage = append
+            let profile: LyssnaProfile?
+            let account: Int?
+            if requested == .history {
+                let identity = try await service.reviewIdentity()
+                profile = identity.0
+                account = identity.1
+                guard identity.0.canReview else { throw LyricsServiceError.signedOut }
+                guard !Task.isCancelled, requested == lane, requestID == id else { return }
+                if historyOwner != profile?.id {
+                    historyOwner = profile?.id
+                    history = historyOwner.map { ReviewHistory.load(for: $0) } ?? ReviewHistory()
+                    items = history.rows
+                    offset = 0
+                    more = false
+                    appendPage = false
+                }
+            } else {
+                profile = nil
+                account = nil
+            }
+            let page = try await service.submissions(in: requested, offset: appendPage ? offset : 0, account: account)
             guard !Task.isCancelled, requested == lane, requestID == id else { return }
+            if !appendPage {
+                items = []
+                offset = 0
+            }
             var known = Set(items.map(\.id))
-            let visible = requested == .history ? page.filter { !$0.awaitingReview } : page
+            let visible = requested == .history ? page.filter(\.hasDecision) : page
             items.append(contentsOf: visible.filter { known.insert($0.id).inserted })
             offset += page.count
             more = requested == .history && page.count == 50 && offset <= 100_000
+            if let owner = profile?.id {
+                if !appendPage, await service.activeDelegation() == nil,
+                   let notifications = try? await service.notifications(before: nil, for: account) {
+                    guard !Task.isCancelled, requested == lane, requestID == id else { return }
+                    history.record(notifications.entries)
+                }
+                guard !Task.isCancelled, requested == lane, requestID == id else { return }
+                history.rows = Array(items.prefix(200))
+                history.save(for: owner)
+            }
         } catch {
-            if !Task.isCancelled, requested == lane, requestID == id { notice = error.localizedDescription }
+            if !quiet, !Task.isCancelled, requested == lane, requestID == id { notice = error.localizedDescription }
         }
     }
 }
@@ -390,7 +477,7 @@ struct SubmissionDetailScreen: View {
                     }
                 }
                 .disabled(decisionDraft.decision == .requestChanges && decisionDraft.note.stripped.isEmpty)
-            } else if let lock, let holder = lock.lock?.user.username {
+            } else if let lock, let holder = lock.lock?.reviewerName {
                 LabeledContent("Reviewer", value: holder)
                 if lock.canTakeOver {
                     Button("Take over review") {

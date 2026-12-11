@@ -394,7 +394,14 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t mark Lyssna notifications as read.")
     }
 
-    func submissions(in lane: SubmissionLane, offset: Int = 0) async throws -> [ReviewSubmission] {
+    func reviewIdentity() async throws -> (LyssnaProfile, Int) {
+        let revision = accountRevision
+        guard let profile = try await profile(account: revision) else { throw LyricsServiceError.signedOut }
+        return (profile, revision)
+    }
+
+    func submissions(in lane: SubmissionLane, offset: Int = 0, account expectedAccount: Int? = nil) async throws -> [ReviewSubmission] {
+        if let expectedAccount, expectedAccount != accountRevision { throw LyricsServiceError.staleConfiguration }
         let limit = lane == .mine ? 200 : 50
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         let path: String

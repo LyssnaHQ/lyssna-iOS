@@ -21,7 +21,7 @@ struct SubmissionLink: Codable, Hashable, Sendable {
     enum CodingKeys: String, CodingKey { case platform, externalID = "external_id" }
 }
 
-struct ReviewSubmission: Decodable, Identifiable, Sendable {
+struct ReviewSubmission: Codable, Identifiable, Sendable {
     var id: UUID
     var songTitle: String
     var status: String
@@ -35,9 +35,15 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var songID: UUID?
     var decidedAt: String?
     var proposedLinks: [SubmissionLink]?
+    var submittedAt: String?
+    var lastActivityAt: String?
+    var kind: String?
+    var majorRewrite: Bool?
+    var lightReview: Bool?
+    var reviewLock: SubmissionLock.Holder?
 
     enum CodingKeys: String, CodingKey {
-        case id, status, instrumental
+        case id, status, instrumental, kind
         case songTitle = "song_title", headRevision = "head_revision_id"
         case baseRevision = "base_revision_id"
         case submitterName = "submitter_name", decisionNote = "decision_note"
@@ -46,12 +52,19 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case decidedAt = "decided_at"
         case decidedBy = "decided_by"
         case proposedLinks = "proposed_links"
+        case submittedAt = "submitted_at", lastActivityAt = "last_activity_at"
+        case majorRewrite = "major_rewrite", lightReview = "light_review", reviewLock = "review_lock"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }
     var statusText: String { status.replacingOccurrences(of: "_", with: " ").capitalized }
     var awaitingReview: Bool { status == "pending" || status == "changes_requested" }
     var canResubmit: Bool { awaitingReview && instrumental != true && headRevision != nil }
+    var hasDecision: Bool { ["approved", "rejected", "changes_requested", "reverted"].contains(status) }
+
+    var reviewDate: Date? { ReviewMessage.parse(decidedAt ?? submittedAt) }
+    var recentActivity: Date? { ReviewMessage.parse(lastActivityAt) }
+    var submissionDate: Date? { ReviewMessage.parse(submittedAt) }
     var selfApproved: Bool { status == "approved" && decidedBy != nil && decidedBy == submitterID }
 }
 
@@ -151,7 +164,7 @@ struct ReviewMessage: Identifiable {
         }.map(\.element)
     }
 
-    private static func parse(_ value: String?) -> Date? {
+    static func parse(_ value: String?) -> Date? {
         guard let value else { return nil }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ??
             (try? Date.ISO8601FormatStyle().parse(value))
@@ -159,9 +172,14 @@ struct ReviewMessage: Identifiable {
 }
 
 struct SubmissionLock: Decodable, Sendable {
-    struct Holder: Decodable, Sendable {
-        struct User: Decodable, Sendable { var username: String }
+    struct Holder: Codable, Sendable {
+        struct User: Codable, Sendable { var username: String? }
         var user: User
+        var expiresAt: String?
+
+        enum CodingKeys: String, CodingKey { case user, expiresAt = "expires_at" }
+
+        var reviewerName: String { user.username.flatMap { $0.isEmpty ? nil : $0 } ?? "A deleted account" }
     }
 
     var lock: Holder?
