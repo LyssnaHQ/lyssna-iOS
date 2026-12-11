@@ -36,6 +36,8 @@ struct CreatorScreen: View {
     @State private var shiftMilliseconds = 0
     @State private var selectedWord: Int?
     @State private var wordText = ""
+    @AppStorage("Lyssna.creator.romanizationMode") private var romanizationMode = LyricLanguageMode.off
+    @State private var visibleReadings = [UUID: CreatorRomanization]()
     @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
     @State private var suggestingSplits = false
     @State private var resetWordsLine: UUID?
@@ -92,6 +94,25 @@ struct CreatorScreen: View {
 
     private static let minimumSpan: TimeInterval = 0.001
     private static let historyLimit = 24
+
+    private var readingRequest: [CreatorRomanization.Row] {
+        romanizationMode == .off ? [] : document.lines.map(CreatorRomanization.Row.init)
+    }
+
+    private func updateReadings(_ rows: [CreatorRomanization.Row]) async {
+        guard !rows.isEmpty else { visibleReadings = [:]; return }
+        let worker = Task.detached(priority: .userInitiated) {
+            var cache = [String: String]()
+            var readings = [UUID: CreatorRomanization]()
+            for row in rows {
+                if Task.isCancelled { break }
+                readings[row.id] = CreatorRomanization.read(row, cached: &cache)
+            }
+            return readings
+        }
+        let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        if !Task.isCancelled { visibleReadings = readings }
+    }
 
     private struct GeniusSource {
         let song: Song
@@ -342,6 +363,7 @@ struct CreatorScreen: View {
             try? await Task.sleep(for: .milliseconds(900))
             if !Task.isCancelled { saveDraft() }
         }
+        .task(id: readingRequest) { [rows = readingRequest] in await updateReadings(rows) }
         .fileImporter(isPresented: $showImport, allowedContentTypes: importAudio ? [.audio] : lyricTypes) { result in
             Task { await readFile(result) }
         }
@@ -618,7 +640,12 @@ struct CreatorScreen: View {
                             if let section = line.section, !section.isEmpty {
                                 Text(section).font(.caption.weight(.semibold)).foregroundStyle(LyssnaColor.accent)
                             }
-                            Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
+                            let reading = visibleReadings[line.id]?.line
+                            Text((romanizationMode == .replace ? reading : nil) ?? (line.text.isEmpty ? "Untitled line" : line.text))
+                                .lineLimit(2).foregroundStyle(.primary)
+                            if romanizationMode == .inline, let reading {
+                                Text(reading).lineLimit(2).font(.caption).foregroundStyle(.secondary)
+                            }
                             if line.backing {
                                 Text("Backing vocal").font(.caption2).foregroundStyle(LyssnaSurface.muted)
                             }
@@ -892,7 +919,7 @@ struct CreatorScreen: View {
             Button(line.words.isEmpty ? "Split for timing" : "Apply word split", systemImage: "scissors") { prepareWords() }
                 .disabled(wordText.stripped.isEmpty)
             if !line.words.isEmpty {
-                wordStrip(line.words)
+                wordStrip(line)
                 if let selectedWord, line.words.indices.contains(selectedWord) {
                     wordEditor(line, word: selectedWord)
                 }
@@ -908,19 +935,24 @@ struct CreatorScreen: View {
         }
     }
 
-    private func wordStrip(_ words: [LyricWord]) -> some View {
-        ScrollViewReader { reader in
+    private func wordStrip(_ line: LyricLine) -> some View {
+        let readings = visibleReadings[line.id]?.pieces ?? []
+        return ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
-                    ForEach(Array(words.enumerated()), id: \.offset) { index, word in
+                    ForEach(Array(line.words.enumerated()), id: \.offset) { index, word in
                         let active = selectedWord == index
+                        let reading = readings.indices.contains(index) ? readings[index] : nil
+                        let title = (romanizationMode == .replace ? reading : nil) ?? word.text.stripped
                         Button {
                             focusedTime = nil
                             selectedWord = index
                         } label: {
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(word.text.stripped)
-                                    .font(.subheadline.weight(.semibold))
+                                Text(title).font(.subheadline.weight(.semibold))
+                                if romanizationMode == .inline, let reading {
+                                    Text(reading).font(.caption).foregroundStyle(.secondary)
+                                }
                                 Text(word.timingDescription)
                                     .font(.caption2.monospacedDigit())
                                     .foregroundStyle(.secondary)
@@ -931,7 +963,7 @@ struct CreatorScreen: View {
                         }
                         .buttonStyle(.plain)
                         .accessibilityElement(children: .ignore)
-                        .accessibilityLabel(word.text.stripped)
+                        .accessibilityLabel(romanizationMode == .inline && reading != nil ? [title, reading ?? ""].joined(separator: ", ") : title)
                         .accessibilityValue(word.timingDescription)
                         .accessibilityAddTraits(active ? [.isSelected] : [])
                         .id(index)
@@ -1461,6 +1493,15 @@ struct CreatorScreen: View {
             creatorAction("Undo edit", "arrow.uturn.backward") { undoEdit() }.disabled(undoEdits.isEmpty)
             creatorAction("Redo edit", "arrow.uturn.forward") { redoEdit() }.disabled(redoEdits.isEmpty)
             creatorAction("Creator tour", "questionmark.circle") { openTour() }
+            Menu {
+                Picker("Romanization", selection: $romanizationMode) {
+                    ForEach(LyricLanguageMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                }
+            } label: {
+                Label("Romanization · \(romanizationMode.rawValue)", systemImage: "character")
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(12)
+            }
             Divider().padding(.vertical, 4)
             creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)
             if review == nil {
