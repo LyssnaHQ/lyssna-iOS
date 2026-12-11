@@ -304,7 +304,11 @@ private struct StageView: View {
                             }
                         }
                     }
-                    Button("Reload lyrics", systemImage: "arrow.clockwise") { session.reload() }
+                    if settings.showLyricCacheButton {
+                        Button(settings.lyricCacheAction.title, systemImage: "arrow.clockwise") {
+                            session.performCacheAction(settings.lyricCacheAction)
+                        }
+                    }
                     if let alternate = session.alternateSync {
                         Button("Switch to \(alternate.title)", systemImage: "arrow.left.arrow.right",
                                action: session.switchSyncVersion)

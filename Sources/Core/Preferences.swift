@@ -62,6 +62,8 @@ struct LyssnaSettings: Codable, Equatable {
     var cinemaControls: CinemaControlVisibility = .none
     var volumePosition: StageVolumePosition = .off
     var animationFrameRate = 60
+    var showLyricCacheButton = true
+    var lyricCacheAction: LyricCacheAction = .song
     var simpleLyrics = false
     var minimalLyrics = false
     var keepOverlaps = true
@@ -169,6 +171,8 @@ struct LyssnaSettings: Codable, Equatable {
         cinemaControls = value(.cinemaControls, cinemaControls)
         volumePosition = value(.volumePosition, volumePosition)
         animationFrameRate = value(.animationFrameRate, animationFrameRate)
+        showLyricCacheButton = value(.showLyricCacheButton, showLyricCacheButton)
+        lyricCacheAction = value(.lyricCacheAction, lyricCacheAction)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
         minimalLyrics = value(.minimalLyrics, minimalLyrics)
         keepOverlaps = value(.keepOverlaps, keepOverlaps)
@@ -354,6 +358,8 @@ enum DesktopPreferences {
             "fullscreen_volume": settings.volumePosition.rawValue,
             "animation_fps_cap_enabled": settings.animationFrameRate < 60,
             "animation_fps_cap": settings.animationFrameRate,
+            "lyrics_cache_button": settings.showLyricCacheButton,
+            "lyrics_cache_action": settings.lyricCacheAction.rawValue,
             "gravity_link_width": settings.gravityLinkWidth,
             "lyric_size": settings.fontSize * 36,
             "lyric_font": settings.font == .inter ? "" : (desktopFonts[settings.font] ?? ""),
@@ -502,6 +508,10 @@ enum DesktopPreferences {
         }
         if values["animation_fps_cap_enabled"] as? Bool == false { settings.animationFrameRate = 60 }
         else if let value = values["animation_fps_cap"] as? Int { settings.animationFrameRate = value }
+        if let value = values["lyrics_cache_button"] as? Bool { settings.showLyricCacheButton = value }
+        if let raw = values["lyrics_cache_action"] as? String, let action = LyricCacheAction(rawValue: raw) {
+            settings.lyricCacheAction = action
+        }
         if let value = values["gravity_link_width"] as? Double { settings.gravityLinkWidth = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }
         if values["lyrics_font_enabled"] as? Bool == false { settings.font = .system }

@@ -316,6 +316,12 @@ struct SettingsScreen: View {
                 Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
             }
             LyssnaSection("Cache") {
+                Toggle("Show cache action in lyrics menu", isOn: $preferences.values.showLyricCacheButton)
+                if preferences.values.showLyricCacheButton {
+                    Picker("Lyrics menu action", selection: $preferences.values.lyricCacheAction) {
+                        ForEach(LyricCacheAction.allCases) { Text($0.title).tag($0) }
+                    }
+                }
                 Button("Reload current song", systemImage: "arrow.clockwise") { session.reload() }
                 Button("Clear source cache", systemImage: "tray") { session.reload(clearSavedLookups: true) }
             }

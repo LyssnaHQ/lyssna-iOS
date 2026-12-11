@@ -47,3 +47,16 @@ enum StageVolumePosition: String, Codable, CaseIterable, Identifiable {
     var id: Self { self }
     var title: String { rawValue.capitalized }
 }
+
+enum LyricCacheAction: String, Codable, CaseIterable, Identifiable {
+    case song, reload, all
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .song: return "Clear current song cache"
+        case .reload: return "Reload lyrics"
+        case .all: return "Clear all lyric caches"
+        }
+    }
+}

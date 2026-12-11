@@ -246,6 +246,18 @@ import OSLog
 
     func localLyricsChanged() { invalidateLoad() }
 
+    func performCacheAction(_ action: LyricCacheAction) {
+        switch action {
+        case .song:
+            reload()
+        case .reload:
+            if let song = playback.song { library.reload(song) }
+            invalidateLoad()
+        case .all:
+            reload(clearSavedLookups: true)
+        }
+    }
+
     func refreshCommunityLyrics(for song: Song) {
         cache = cache.filter { $0.key.uri != song.uri || $0.key.source != .lyssna }
         if playback.song?.uri == song.uri { invalidateLoad() }
