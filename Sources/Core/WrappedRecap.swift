@@ -44,7 +44,62 @@ struct WrappedRecap: Decodable, Equatable {
             if let milliseconds = scene?.video?.ms ?? video?.ms, (1_000...120_000).contains(milliseconds) {
                 return milliseconds / 1_000
             }
-            return 12
+            let words = ((lines ?? []) + (quiz?.reveal ?? [])).reduce(0) { count, line in
+                count + line.text.split(whereSeparator: \.isWhitespace).count
+            }
+            return min(13, max(5.2, 3.8 + Double(words) * 0.16))
+        }
+
+        mutating func normalize() {
+            if id.lowercased().hasPrefix("listening-age"), quiz == nil { restoreListeningAgeQuiz() }
+            if id.lowercased().hasPrefix("minutes-listened"), number != nil { restoreListeningTiers() }
+        }
+
+        private mutating func restoreListeningAgeQuiz() {
+            guard let lines, let first = lines.firstIndex(where: { $0.text.stripped.lowercased() == "younger" }),
+                  first >= 2, first + 2 < lines.count, lines[first + 1].text.stripped.lowercased() == "the same",
+                  lines[first + 2].text.stripped.lowercased() == "older" else { return }
+            let after = factAge(["listeningAge"]) ?? summary.flatMap { text in
+                text.firstMatch(of: #/^Your listening age is (\d+)\b/#).flatMap { Int($0.1) }
+            }
+            guard let after, after > 0 else { return }
+            let reveal = Array(lines.dropFirst(first + 3))
+            let verdict = reveal.first?.text.lowercased() ?? ""
+            let same = verdict.firstMatch(of: #/\b(stayed the same|unchanged|same age)\b/#) != nil
+            let before = factAge(["lastYearListeningAge", "previousListeningAge", "listeningAgeLastYear"]) ?? (same ? after : nil)
+            let answer: Int?
+            if let before { answer = after < before ? 0 : after > before ? 2 : 1 }
+            else if verdict.firstMatch(of: #/\byounger\b/#) != nil { answer = 0 }
+            else if verdict.firstMatch(of: #/\bolder\b/#) != nil { answer = 2 }
+            else { answer = nil }
+            let choices = lines[first...(first + 2)].map { Quiz.Choice(text: $0.text) }
+            quiz = Quiz(choices: choices, answer: answer, right: [lines[first - 2]], wrong: [lines[first - 1]],
+                        reveal: reveal, before: before, after: after)
+            self.lines = lines.prefix(first - 2).filter { before != nil || !$0.text.lowercased().contains("listening age last year") }
+        }
+
+        private func factAge(_ names: Set<String>) -> Int? {
+            guard let value = facts?.first(where: { names.contains($0.name) })?.value,
+                  (1...1_000).contains(value) else { return nil }
+            return Int(exactly: value)
+        }
+
+        private mutating func restoreListeningTiers() {
+            guard let lines else { return }
+            if let tiers, !tiers.isEmpty {
+                let names = Set(tiers.map(\.text))
+                self.lines = lines.filter { !names.contains($0.text) }
+                return
+            }
+            guard let header = lines.firstIndex(where: { $0.text.stripped.lowercased() == "minutes listened" }),
+                  let boxed = lines[header].boxed else { return }
+            let tags = lines.dropFirst(header + 1).prefix { line in
+                line.boxed == boxed && line.size == lines[header].size &&
+                    !line.text.contains(where: \.isNumber) && line.text.split(whereSeparator: \.isWhitespace).count <= 5
+            }
+            guard tags.count >= 2 else { return }
+            tiers = Array(tags)
+            self.lines = Array(lines.prefix(header + 1)) + lines.dropFirst(header + 1 + tags.count)
         }
     }
 
@@ -97,6 +152,7 @@ struct WrappedRecap: Decodable, Equatable {
         struct Choice: Decodable, Equatable {
             var text: String
             var detail: String?
+            var image: String?
         }
         var choices: [Choice]
         var answer: Int?
@@ -104,10 +160,14 @@ struct WrappedRecap: Decodable, Equatable {
         var wrong: [Line]?
         var reveal: [Line]?
         var revealSong: Track?
+        var revealAudioURL: String?
+        var before: Int?
+        var after: Int?
 
         enum CodingKeys: String, CodingKey {
-            case choices, answer, right, wrong, reveal
+            case choices, answer, right, wrong, reveal, before, after
             case revealSong = "reveal_song"
+            case revealAudioURL = "reveal_audio_url"
         }
     }
 
@@ -173,6 +233,7 @@ struct WrappedRecap: Decodable, Equatable {
         }
         recap.stories = Array(recap.stories.prefix(100).filter { !$0.id.stripped.isEmpty })
         guard !recap.stories.isEmpty else { throw LyricsServiceError.unavailable("This recap has no stories.") }
+        for index in recap.stories.indices { recap.stories[index].normalize() }
         return recap
     }
 

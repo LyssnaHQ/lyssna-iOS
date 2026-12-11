@@ -192,10 +192,10 @@ struct WrappedScreen: View {
             } else if let artwork = story.artwork {
                 image(artwork, alt: story.pictures?.first?.alt).frame(maxHeight: 320)
             }
-            if let summary = story.summary, !summary.stripped.isEmpty {
+            if let summary = story.summary, !summary.stripped.isEmpty, story.quiz == nil || answer != nil {
                 Text(summary).font(.title3.weight(.semibold))
             }
-            if let number = story.number {
+            if let number = story.number, story.quiz == nil || answer != nil {
                 Text(number.formatted())
                     .font(.system(.largeTitle, design: .rounded, weight: .heavy))
                     .foregroundStyle(color(story.accent) ?? .white)
@@ -209,8 +209,10 @@ struct WrappedScreen: View {
                 }
                 artistCards(story.artistCards)
             }
-            ForEach(Array((story.facts ?? []).prefix(40).enumerated()), id: \.offset) { _, fact in
-                LabeledContent(fact.name, value: fact.value.formatted())
+            if story.quiz == nil || answer != nil {
+                ForEach(Array((story.facts ?? []).prefix(40).enumerated()), id: \.offset) { _, fact in
+                    LabeledContent(fact.name, value: fact.value.formatted())
+                }
             }
             tracks(story.songs ?? story.scene?.tracks ?? [])
             if let audio = story.preview {
@@ -282,14 +284,26 @@ struct WrappedScreen: View {
 
     private func quizContent(_ quiz: WrappedRecap.Quiz) -> some View {
         VStack(alignment: .leading, spacing: 10) {
-            ForEach(Array(quiz.choices.prefix(20).enumerated()), id: \.offset) { index, choice in
+            if let before = quiz.before {
+                LabeledContent("Previous listening age", value: before.formatted())
+            }
+            ForEach(Array(quiz.choices.prefix(12).enumerated()).filter { !$0.element.text.stripped.isEmpty }, id: \.offset) { index, choice in
                 Button {
                     answer = index
-                    if let url = WrappedRecap.media(quiz.revealSong?.preview) { togglePreview(url) }
+                    if let url = WrappedRecap.media(quiz.revealSong?.preview ?? quiz.revealAudioURL) { togglePreview(url) }
                 } label: {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(choice.text)
-                        if let detail = choice.detail { Text(detail).font(.caption) }
+                    HStack(spacing: 8) {
+                        if let artwork = WrappedRecap.media(choice.image) {
+                            image(artwork, alt: nil).frame(width: 36, height: 36)
+                        }
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(choice.text)
+                            if let detail = choice.detail { Text(detail).font(.caption) }
+                        }
+                        if answer == index {
+                            Spacer()
+                            Image(systemName: "checkmark.circle.fill").accessibilityLabel("Selected")
+                        }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
                 }
@@ -297,6 +311,9 @@ struct WrappedScreen: View {
                 .disabled(answer != nil)
             }
             if let answer {
+                if let after = quiz.after {
+                    LabeledContent("Listening age", value: after.formatted())
+                }
                 if let correct = quiz.answer { lines(answer == correct ? quiz.right : quiz.wrong) }
                 lines(quiz.reveal)
                 if let song = quiz.revealSong { tracks([song]) }
