@@ -24,17 +24,18 @@ struct LyricRainbow: ViewModifier {
     }
 }
 
-struct GravityRainbow: ViewModifier {
+struct LyricRainbowTimeline<Content: View>: View {
     let enabled: Bool
     let framesPerSecond: Int
+    @ViewBuilder let content: (TimeInterval?) -> Content
 
-    func body(content: Content) -> some View {
+    var body: some View {
         if enabled {
             LyricPlaybackTimeline(playing: false, framesPerSecond: framesPerSecond, animatesWhilePaused: true) { frame in
-                content.modifier(LyricRainbow(frame: frame))
+                content(frame)
             }
         } else {
-            content
+            content(nil)
         }
     }
 }

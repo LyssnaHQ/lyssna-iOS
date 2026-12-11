@@ -19,10 +19,11 @@ struct LyricReader: View {
     @State private var timing = ReaderTiming()
     @State private var atEnd = false
     private let glowBleed: CGFloat = 40
+    private var rainbowFrame: TimeInterval? { !reviewing && settings.effects.contains(.rainbow) ? frame : nil }
 
     var body: some View {
         if document.instrumental {
-            LyssnaMessage("Instrumental", icon: "music.note", detail: "This track has no vocals.")
+            LyssnaMessage("Instrumental", icon: "music.note", detail: "This track has no vocals.", rainbowFrame: rainbowFrame)
         } else {
             let timed = document.timing != .text
             let reading = timing.prepare(document.lines, timed: timed)
@@ -129,10 +130,10 @@ struct LyricReader: View {
             switch settings.pinnedCreditMode {
             case .off:
                 LyricCredits(document: document, interfaceFont: settings.interfaceFont, alignment: alignment,
-                             playback: playback, discordUsernames: settings.discordCreditUsernames)
+                             playback: playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: rainbowFrame)
             case .contributors:
                 if !document.writers.isEmpty {
-                    LyricWriters(names: document.writers, interfaceFont: settings.interfaceFont, alignment: alignment)
+                    LyricWriters(names: document.writers, interfaceFont: settings.interfaceFont, alignment: alignment, rainbowFrame: rainbowFrame)
                 }
             case .full:
                 EmptyView()
@@ -181,7 +182,7 @@ struct LyricReader: View {
                            duet: reading.duet, settings: settings, reviewing: reviewing,
                            inCard: inCard, estimated: document.estimated)
             .equatable()
-            .modifier(LyricRainbow(frame: !reviewing && settings.effects.contains(.rainbow) ? frame : nil))
+            .modifier(LyricRainbow(frame: rainbowFrame))
         let distance = lead.map { abs(index - $0) } ?? 0
         let blur = !active && !past && !reviewing && !settings.compactLyrics && settings.follow && following
             ? min(4.465, Double(max(0, distance - 1))) * 0.625 * settings.activeMotion.blurStrength

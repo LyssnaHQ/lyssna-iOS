@@ -344,6 +344,7 @@ struct LyssnaMessage<Actions: View>: View {
     let title: String
     let icon: String
     var detail: String?
+    var rainbowFrame: TimeInterval?
     @ViewBuilder let actions: () -> Actions
     @Environment(\.lyssnaInterfaceFont) private var font
 
@@ -353,10 +354,12 @@ struct LyssnaMessage<Actions: View>: View {
                 .foregroundStyle(LyssnaSurface.muted).accessibilityHidden(true)
             Text(title).font(font.styled(.title2, size: 22, weight: .bold))
                 .accessibilityAddTraits(.isHeader)
+                .modifier(LyricRainbow(frame: rainbowFrame))
             if let detail {
                 Text(detail)
                     .font(font.styled(.subheadline, size: 15))
                     .foregroundStyle(LyssnaSurface.muted)
+                    .modifier(LyricRainbow(frame: rainbowFrame))
             }
             actions().buttonStyle(LyssnaButtonStyle())
         }
@@ -367,8 +370,8 @@ struct LyssnaMessage<Actions: View>: View {
 }
 
 extension LyssnaMessage where Actions == EmptyView {
-    init(_ title: String, icon: String, detail: String? = nil) {
-        self.init(title: title, icon: icon, detail: detail, actions: { EmptyView() })
+    init(_ title: String, icon: String, detail: String? = nil, rainbowFrame: TimeInterval? = nil) {
+        self.init(title: title, icon: icon, detail: detail, rainbowFrame: rainbowFrame, actions: { EmptyView() })
     }
 }
 

@@ -22,6 +22,7 @@ struct LyricCredits: View {
     var alignment: HorizontalAlignment = .leading
     var playback: Playback?
     var discordUsernames = false
+    var rainbowFrame: TimeInterval?
 
     @State private var creditedRevision: UUID?
     @State private var showContributors = false
@@ -64,9 +65,9 @@ struct LyricCredits: View {
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
             if showsWriters && !document.writers.isEmpty {
-                LyricWriters(names: document.writers, interfaceFont: interfaceFont, alignment: alignment)
+                LyricWriters(names: document.writers, interfaceFont: interfaceFont, alignment: alignment, rainbowFrame: rainbowFrame)
             }
-            providerLine
+            providerLine.modifier(LyricRainbow(frame: rainbowFrame))
             if !people.isEmpty || appleSync { communityLine }
             ForEach((document.creditLinks ?? []).sorted { $0.role == "Maker" && $1.role != "Maker" }) { credit in
                 externalCredit(credit)
@@ -121,14 +122,14 @@ struct LyricCredits: View {
         }.prefix(2).map(\.element.displayName)
         return ViewThatFits(in: .horizontal) {
             HStack(spacing: 5) {
-                Text("Contributors:")
+                Text("Contributors:").modifier(LyricRainbow(frame: rainbowFrame))
                 avatarStack
                 creditedNames(names)
                     .fixedSize(horizontal: true, vertical: false)
             }
             VStack(alignment: alignment, spacing: 3) {
                 HStack(spacing: 5) {
-                    Text("Contributors:")
+                    Text("Contributors:").modifier(LyricRainbow(frame: rainbowFrame))
                     avatarStack
                 }
                 creditedNames(names)
@@ -158,6 +159,7 @@ struct LyricCredits: View {
             Text((names + (appleSync ? ["Apple Music (sync)"] : [])).joined(separator: ", "))
                 .underline(pattern: .solid, color: .white.opacity(0.58))
                 .foregroundStyle(.white.opacity(0.88))
+                .modifier(LyricRainbow(frame: rainbowFrame))
         }
         .buttonStyle(.plain)
         .accessibilityHint("Show contributor credits")
@@ -167,7 +169,7 @@ struct LyricCredits: View {
         let label = (credit.role == "Maker" || credit.role == "Uploader")
             ? (credit.role == "Maker" ? "Made by" : "Uploaded by") : credit.role
         return HStack(spacing: 5) {
-            if let label { Text(label) }
+            if let label { Text(label).modifier(LyricRainbow(frame: rainbowFrame)) }
             if UnisonPublicProfile.identity(from: credit.url) != nil {
                 Button { unisonCredit = credit } label: { externalCreditLabel(credit) }.buttonStyle(.plain)
             } else {
@@ -188,6 +190,7 @@ struct LyricCredits: View {
             Text(name)
                 .underline(pattern: .solid, color: .white.opacity(0.58))
                 .foregroundStyle(.white.opacity(0.88))
+                .modifier(LyricRainbow(frame: rainbowFrame))
         }
     }
 }
@@ -196,6 +199,7 @@ struct LyricWriters: View {
     let names: [String]
     var interfaceFont: StageFont
     var alignment: HorizontalAlignment = .leading
+    var rainbowFrame: TimeInterval?
 
     var body: some View {
         let label = Text("Written by ").foregroundStyle(.white.opacity(0.59))
@@ -203,6 +207,7 @@ struct LyricWriters: View {
         Text("\(label)\(writers)")
             .font(interfaceFont.styled(.footnote, size: 13, weight: .medium))
             .multilineTextAlignment(alignment == .trailing ? .trailing : .leading)
+            .modifier(LyricRainbow(frame: rainbowFrame))
     }
 }
 

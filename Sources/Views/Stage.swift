@@ -225,7 +225,7 @@ private struct StageView: View {
     private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
     private var toolbarEdge: VerticalEdge { settings.toolbarAtBottom ? .bottom : .top }
     private var toolbarPadding: Edge.Set { settings.toolbarAtBottom ? .bottom : .top }
-    private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) }
+    private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) && !session.reviewingLyrics(settings) }
     private var motionCover: URL? { session.motionCover ?? song?.motionCover }
 
     private var artworkClip: URL? {
@@ -680,14 +680,16 @@ private struct StageView: View {
                                 seek(position - lead)
                             }
                         }
-                        SpaceGravityLyrics(document: document, settings: settings,
-                                           position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls,
-                                           spectrum: settings.effects.contains(.pulse) && settings.pulseOpacity > 0 && session.playback.playing
-                                               ? spectrumSurface : nil)
-                            .modifier(GravityRainbow(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate))
+                        LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+                            SpaceGravityLyrics(document: document, settings: settings,
+                                               position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls,
+                                               spectrum: settings.effects.contains(.pulse) && settings.pulseOpacity > 0 && session.playback.playing
+                                                   ? spectrumSurface : nil)
+                                .modifier(LyricRainbow(frame: frame))
+                        }
                     } else {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
-                                              animatesWhilePaused: rainbowLyrics && !reviewing) { frame in
+                                              animatesWhilePaused: rainbowLyrics) { frame in
                             LyricReader(document: document, time: session.playback.time(at: frame) - offset,
                                         settings: settings, frame: frame, reviewing: reviewing, showsEndCredits: true,
                                         playback: session.playback, seek: seek)
@@ -727,12 +729,14 @@ private struct StageView: View {
     @ViewBuilder private var credits: some View {
         if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
-            LyricCredits(document: document, interfaceFont: settings.interfaceFont,
-                         showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback,
-                         discordUsernames: settings.discordCreditUsernames)
-                .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
-                .padding(.horizontal, 4)
-                .padding(.bottom, 2)
+            LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont,
+                             showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback,
+                             discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
+                    .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
+                    .padding(.horizontal, 4)
+                    .padding(.bottom, 2)
+            }
         }
     }
 
@@ -792,8 +796,11 @@ private struct StageView: View {
     }
 
     private func songLabel(_ song: Song, expanded: Bool, trailing: Bool = false) -> some View {
-        StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing,
-                          yearPosition: settings.yearPosition) { show(.track) }
+        LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+            StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing,
+                              yearPosition: settings.yearPosition) { show(.track) }
+                .modifier(LyricRainbow(frame: frame))
+        }
     }
 
     private func floating(in size: CGSize) -> some View {
@@ -879,6 +886,7 @@ struct LyricPanel<Handle: View>: View {
     @ScaledMetric(relativeTo: .title3) private var captionSize = 20.0
 
     private var settings: LyssnaSettings { preferences.values }
+    private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 7) {
@@ -887,12 +895,15 @@ struct LyricPanel<Handle: View>: View {
                 if settings.showArtwork {
                     CoverArt(song: session.playback.song, radius: 7).frame(width: 33, height: 33)
                 }
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(session.playback.song?.title ?? "Lyrics")
-                        .font(settings.interfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
-                    if let song = session.playback.song, !song.byline.isEmpty {
-                        Text(song.byline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                LyricRainbowTimeline(enabled: rainbowLyrics && session.playback.song != nil, framesPerSecond: settings.animationFrameRate) { frame in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(session.playback.song?.title ?? "Lyrics")
+                            .font(settings.interfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
+                        if let song = session.playback.song, !song.byline.isEmpty {
+                            Text(song.byline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                        }
                     }
+                    .modifier(LyricRainbow(frame: frame))
                 }
                 Spacer()
                 Button(action: onOpen) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
@@ -902,8 +913,10 @@ struct LyricPanel<Handle: View>: View {
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false,
-                             playback: session.playback, discordUsernames: settings.discordCreditUsernames)
+                LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+                    LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false,
+                                 playback: session.playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
+                }
             }
         }
         .padding(.horizontal, 15)
@@ -931,15 +944,17 @@ struct LyricPanel<Handle: View>: View {
         case .ready:
             if let document = session.lyricsForDisplay(settings) {
                 if document.instrumental {
-                    Text("Instrumental").font(.callout)
+                    LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+                        Text("Instrumental").font(.callout).modifier(LyricRainbow(frame: frame))
+                    }
                 } else {
                     LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
-                                          animatesWhilePaused: settings.effects.contains(.rainbow)) { frame in
+                                          animatesWhilePaused: rainbowLyrics) { frame in
                         let time = session.playback.time(at: frame) - session.offset - document.offset
                         if let line = currentLine(in: document, time: time) {
                             captionLine(line, time: LyricAnimationTime(position: time, frame: frame),
                                         timed: document.timing != .text, estimated: document.estimated)
-                                .modifier(LyricRainbow(frame: settings.effects.contains(.rainbow) ? frame : nil))
+                                .modifier(LyricRainbow(frame: rainbowLyrics ? frame : nil))
                                 .id(line.id)
                         }
                     }
