@@ -153,6 +153,7 @@ struct CreatorLiveSpectrumView: View {
     let subdivision: Int
     let lanes: CreatorTimingLanes
     let selection: CreatorTimingLanes.Selection?
+    let group: Set<CreatorTimingLanes.Selection>?
     let lyricOffset: TimeInterval
     let selectSegment: (CreatorTimingLanes.Selection) -> Void
 
@@ -179,7 +180,7 @@ struct CreatorLiveSpectrumView: View {
                 .buttonStyle(.borderless)
             }
             if showLanes {
-                CreatorTimingLaneView(lanes: lanes, selection: selection, timeSpan: range, offset: lyricOffset,
+                CreatorTimingLaneView(lanes: lanes, selection: selection, group: group, timeSpan: range, offset: lyricOffset,
                                       showAll: showAllLines, canEdit: false, select: selectSegment,
                                       freeze: { _ in }, edit: { _, _, _ in })
             }

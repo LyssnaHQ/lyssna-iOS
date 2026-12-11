@@ -11,6 +11,7 @@ struct CreatorAudioTimeline: View {
     let seek: ((TimeInterval) -> Void)?
     let lanes: CreatorTimingLanes
     let selection: CreatorTimingLanes.Selection?
+    let group: Set<CreatorTimingLanes.Selection>?
     let lyricOffset: TimeInterval
     let selectSegment: (CreatorTimingLanes.Selection) -> Void
     let previewSegment: (CreatorTimingLanes.Selection) -> Void
@@ -114,7 +115,7 @@ struct CreatorAudioTimeline: View {
             if let analysis = visibleDetail?.audio ?? audio.waveform {
                 let range = visibleDetail?.request.range ?? (0...audio.duration)
                 if showLanes {
-                    CreatorTimingLaneView(lanes: lanes, selection: selection, timeSpan: shifted(view),
+                    CreatorTimingLaneView(lanes: lanes, selection: selection, group: group, timeSpan: shifted(view),
                                           offset: lyricOffset, showAll: showAllLines, canEdit: seek != nil,
                                           select: selectSegment, freeze: { frozenWindow = $0 ? view : nil }) { target, edge, delta in
                         editSegment(target, edge, delta, snapEdits, linkEdges)

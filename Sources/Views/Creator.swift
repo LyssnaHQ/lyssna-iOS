@@ -47,7 +47,9 @@ struct CreatorScreen: View {
     @State private var resetWordsLine: UUID?
     @State private var editingPiece: CreatorPieceEditor.Target?
     @State private var editingReading: CreatorPieceEditor.Target?
-    @State private var movingWord: CreatorPieceEditor.Target?
+    @State private var movingWord: CreatorWordMove.Selection?
+    @State private var selectingPieces = false
+    @State private var pickedPieces = Set<CreatorTimingLanes.Selection>()
     @State private var useLocalAudio = false
     @AppStorage("Lyssna.creator.savedAudioGain") private var savedAudioGain = 0.0
     @State private var audioSeekRevision = 0
@@ -606,8 +608,8 @@ struct CreatorScreen: View {
         }
         .sheet(item: $movingWord) { selection in
             if let line = document.lines.first(where: { $0.id == selection.line }),
-               line.words.indices.contains(selection.index) {
-                let range = wordRange(at: selection.index, in: line.words)
+               selection.range.upperBound <= line.words.count {
+                let range = selection.range
                 CreatorWordMoveScreen(lines: document.lines, source: line.id, range: range) { target, before in
                     moveTimedWord(from: line, range: range, to: target, before: before)
                 }
@@ -1141,11 +1143,14 @@ struct CreatorScreen: View {
             Button(line.words.isEmpty ? "Split for timing" : "Apply word split", systemImage: "scissors") { prepareWords() }
                 .disabled(wordText.stripped.isEmpty)
             if !line.words.isEmpty {
+                pieceSelectionControls
                 wordStrip(line)
-                if let selectedWord, line.words.indices.contains(selectedWord) {
-                    wordEditor(line, word: selectedWord)
+                if !selectingPieces {
+                    if let selectedWord, line.words.indices.contains(selectedWord) {
+                        wordEditor(line, word: selectedWord)
+                    }
+                    wordCapture(line)
                 }
-                wordCapture(line)
             }
         } header: {
             Text("Words and syllables")
@@ -1157,17 +1162,105 @@ struct CreatorScreen: View {
         }
     }
 
+    private var selectedPieceRange: CreatorWordMove.Selection? {
+        guard pickedPieces.count > 1, let line = pickedPieces.first?.line,
+              pickedPieces.allSatisfy({ $0.line == line }) else { return nil }
+        let words = pickedPieces.compactMap(\.word)
+        guard let first = words.min(), let last = words.max(), last - first + 1 == pickedPieces.count else { return nil }
+        return .init(line: line, range: first..<(last + 1))
+    }
+
+    private var selectedGaps: [UUID: [Int]] {
+        var gaps = [UUID: [Int]]()
+        for line in document.lines {
+            for index in line.words.indices.dropFirst()
+                where pickedPieces.contains(.init(line: line.id, word: index)) &&
+                    pickedPieces.contains(.init(line: line.id, word: index - 1)) {
+                if pieceSpacing(in: line.words, before: index) == true { gaps[line.id, default: []].append(index) }
+            }
+        }
+        return gaps
+    }
+
+    private var pieceSelectionControls: some View {
+        HStack {
+            if selectingPieces {
+                Text("\(pickedPieces.count) selected").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                let gaps = selectedGaps
+                Menu("Edit selected pieces", systemImage: "ellipsis.circle") {
+                    if !gaps.isEmpty {
+                        Button("Remove spaces", systemImage: "space") { removeSelectedSpaces(gaps) }
+                    }
+                    if let range = selectedPieceRange {
+                        Button("Merge pieces", systemImage: "arrow.triangle.merge") { mergePieces(range) }
+                        Button("Move pieces…", systemImage: "arrow.turn.down.right") { movingWord = range }
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .disabled(gaps.isEmpty && selectedPieceRange == nil)
+                Button("Done") { clearPieceSelection() }
+            } else {
+                Button("Select pieces", systemImage: "checkmark.circle") {
+                    selectingPieces = true
+                    if let selected, let selectedWord {
+                        pickedPieces.insert(.init(line: selected, word: selectedWord))
+                    }
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+    }
+
+    private func clearPieceSelection() {
+        if selectingPieces { selectingPieces = false }
+        if !pickedPieces.isEmpty { pickedPieces.removeAll() }
+    }
+
+    private func pickTimingSegment(_ target: CreatorTimingLanes.Selection) {
+        if selectingPieces, target.word != nil, !pickedPieces.insert(target).inserted {
+            pickedPieces.remove(target)
+        }
+        selectTimingSegment(target)
+    }
+
+    private func selectPieces(through target: CreatorTimingLanes.Selection) {
+        guard let last = target.word else { return }
+        let first = selectingPieces && selected == target.line ? (selectedWord ?? last) : last
+        selectingPieces = true
+        for index in min(first, last)...max(first, last) {
+            pickedPieces.insert(.init(line: target.line, word: index))
+        }
+        selectTimingSegment(target)
+    }
+
+    private func removeSelectedSpaces(_ gaps: [UUID: [Int]]) {
+        var lines = document.lines
+        for row in lines.indices {
+            guard let indices = gaps[lines[row].id] else { continue }
+            var words = lines[row].words
+            for index in indices where pieceSpacing(in: words, before: index) == true {
+                updatePieceSpacing(in: &words, before: index, spaced: false)
+            }
+            lines[row].words = words
+            lines[row].text = words.map(\.text).joined()
+            lines[row].displayTranslationWords = nil
+        }
+        applyLineEdits(lines)
+        if let selectedIndex { wordText = splitFieldText(document.lines[selectedIndex]) }
+    }
+
     private func wordStrip(_ line: LyricLine) -> some View {
         let readings = visibleReadings[line.id]?.pieces ?? []
         return ScrollViewReader { reader in
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
                     ForEach(Array(line.words.enumerated()), id: \.offset) { index, word in
-                        let active = selectedWord == index
                         let reading = readings.indices.contains(index) ? readings[index] : nil
                         let title = (romanizationMode == .replace ? reading : nil) ?? word.text.stripped
                         let target = CreatorTimingLanes.Selection(line: line.id, word: index)
-                        Button { selectTimingSegment(target) } label: {
+                        let active = selectingPieces ? pickedPieces.contains(target) : selectedWord == index
+                        Button { pickTimingSegment(target) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(title).font(.subheadline.weight(.semibold))
                                 if romanizationMode == .inline, let reading {
@@ -1184,16 +1277,27 @@ struct CreatorScreen: View {
                         .buttonStyle(.plain)
                         .highPriorityGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
                             switch tap {
-                            case .first: activatePiece(line, index: index)
-                            case .second: selectTimingSegment(target)
+                            case .first:
+                                if selectingPieces {
+                                    if pickedPieces.contains(target), let range = selectedPieceRange { mergePieces(range) }
+                                    else { pickTimingSegment(target) }
+                                } else { activatePiece(line, index: index) }
+                            case .second: pickTimingSegment(target)
                             }
                         })
+                        .contextMenu {
+                            Button(selectingPieces ? "Select through here" : "Select pieces", systemImage: "checkmark.circle") {
+                                selectPieces(through: target)
+                            }
+                        }
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(romanizationMode == .inline && reading != nil ? [title, reading ?? ""].joined(separator: ", ") : title)
                         .accessibilityValue(word.timingDescription)
                         .accessibilityAddTraits(active ? [.isSelected] : [])
                         .accessibilityActions {
-                            if live && replayOnDoubleTap {
+                            if selectingPieces {
+                                Button("Select through here") { selectPieces(through: target) }
+                            } else if live && replayOnDoubleTap {
                                 if canSeek, word.hasOnset {
                                     Button("Replay from one second before") { activatePiece(line, index: index) }
                                 }
@@ -1257,10 +1361,14 @@ struct CreatorScreen: View {
                     }
                 }
                 if index > 0 {
-                    Button("Merge with previous", systemImage: "arrow.left") { mergePieces(line.id, first: index - 1) }
+                    Button("Merge with previous", systemImage: "arrow.left") {
+                        mergePieces(.init(line: line.id, range: (index - 1)..<(index + 1)))
+                    }
                 }
                 if index + 1 < line.words.count {
-                    Button("Merge with next", systemImage: "arrow.right") { mergePieces(line.id, first: index) }
+                    Button("Merge with next", systemImage: "arrow.right") {
+                        mergePieces(.init(line: line.id, range: index..<(index + 2)))
+                    }
                 }
                 if line.words.count > 1 {
                     Button("Move this piece to a new line", systemImage: "text.append") {
@@ -1274,7 +1382,7 @@ struct CreatorScreen: View {
                 }
                 if document.lines.count > 1 || wordRange(at: index, in: line.words).count < line.words.count {
                     Button("Move word…", systemImage: "arrow.turn.down.right") {
-                        movingWord = .init(line: line.id, index: index, original: word.text)
+                        movingWord = .init(line: line.id, range: wordRange(at: index, in: line.words))
                     }
                 }
             }
@@ -1635,7 +1743,8 @@ struct CreatorScreen: View {
                     CreatorLiveSpectrumView(liveFrames: liveRecordingFrames, position: time, style: style, beat: editorBeat,
                                             subdivision: beatDivision, lanes: timingLanes,
                                             selection: selected.map { .init(line: $0, word: selectedWord) },
-                                            lyricOffset: document.offset, selectSegment: selectTimingSegment)
+                                            group: selectingPieces ? pickedPieces : nil,
+                                            lyricOffset: document.offset, selectSegment: pickTimingSegment)
                         .onAppear { session.autoCapture.setSpectrumVisible(true) }
                         .onDisappear { session.autoCapture.setSpectrumVisible(false) }
                 } else if useLocalAudio, audio.loaded {
@@ -1643,7 +1752,8 @@ struct CreatorScreen: View {
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
                                          seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
                                          selection: selected.map { .init(line: $0, word: selectedWord) },
-                                         lyricOffset: document.offset, selectSegment: selectTimingSegment,
+                                         group: selectingPieces ? pickedPieces : nil,
+                                         lyricOffset: document.offset, selectSegment: pickTimingSegment,
                                          previewSegment: playTimingSegment, editSegment: editTimingSegment)
                         .id(song?.uri)
                 }
@@ -2326,6 +2436,7 @@ struct CreatorScreen: View {
     }
 
     private func openEditor(for current: Song, document: LyricDocument) {
+        clearPieceSelection()
         song = current
         songwriterDefaults = []
         spotifyMetadata = review == nil && current.spotifyID != nil ? TTMLMetadataField.spotifyFields(for: current) : []
@@ -2928,6 +3039,14 @@ struct CreatorScreen: View {
         guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
         var words = document.lines[row].words
         guard let previous = pieceSpacing(in: words, before: index), previous != spaced else { return }
+        updatePieceSpacing(in: &words, before: index, spaced: spaced)
+        recordEdit()
+        document.lines[row].text = words.map(\.text).joined()
+        replaceWords(words, line: row)
+        wordText = splitFieldText(document.lines[row])
+    }
+
+    private func updatePieceSpacing(in words: inout [LyricWord], before index: Int, spaced: Bool) {
         if spaced {
             words[index].text.insert(" ", at: words[index].text.startIndex)
         } else {
@@ -2937,30 +3056,30 @@ struct CreatorScreen: View {
                 words[index].text = String(words[index].text.drop(while: \.isWhitespace))
             }
         }
-        recordEdit()
-        document.lines[row].text = words.map(\.text).joined()
-        replaceWords(words, line: row)
-        wordText = splitFieldText(document.lines[row])
     }
 
-    private func mergePieces(_ id: UUID, first index: Int) {
-        guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
+    private func mergePieces(_ selection: CreatorWordMove.Selection) {
+        guard let row = document.lines.firstIndex(where: { $0.id == selection.line }) else { return }
         let line = document.lines[row]
         var words = line.words
-        guard words.indices.contains(index), words.indices.contains(index + 1) else { return }
-        let first = words[index]
-        let second = words[index + 1]
-        guard (first.singer ?? line.singer) == (second.singer ?? line.singer) else {
+        let range = selection.range
+        guard range.count >= 2, range.lowerBound >= 0, range.upperBound <= words.count else { return }
+        let pieces = words[range]
+        let voice = pieces.first?.singer ?? line.singer
+        guard pieces.allSatisfy({ ($0.singer ?? line.singer) == voice }) else {
             notice = "Choose pieces sung by the same voice."
             return
         }
-        let end = first.hasOnset ? (second.hasTiming && second.end > first.start ? second.end : -1) : 0
-        let merged = LyricWord(text: first.text + second.text, start: first.hasOnset ? first.start : 0, end: end, singer: first.singer)
+        let start = pieces.first(where: \.hasOnset)?.start
+        let end = pieces.last(where: \.hasOnset).flatMap { $0.hasTiming ? $0.end : nil }
+        let merged = LyricWord(text: pieces.map(\.text).joined(), start: start ?? 0,
+                               end: start.map { onset in end.flatMap { $0 > onset ? $0 : nil } ?? -1 } ?? 0,
+                               singer: pieces.first?.singer)
         recordEdit()
-        words.replaceSubrange(index...index + 1, with: [merged])
+        words.replaceSubrange(range, with: [merged])
         replaceWords(words, line: row)
         select(document.lines[row])
-        selectedWord = index
+        selectedWord = range.lowerBound
     }
 
     private func nextCapture(in words: [LyricWord]) -> Int? {
@@ -3155,6 +3274,7 @@ struct CreatorScreen: View {
     private var editSnapshot: EditSnapshot { EditSnapshot(document: document, line: selected, word: selectedWord) }
 
     private func recordEdit(typingIn line: UUID? = nil, field: AnyKeyPath? = nil) {
+        clearPieceSelection()
         let time = ProcessInfo.processInfo.systemUptime
         let continued = line != nil && field != nil && typing.map {
             $0.line == line && $0.field == field && time - $0.time < 0.8
@@ -3181,6 +3301,7 @@ struct CreatorScreen: View {
     }
 
     private func restoreEdit(_ snapshot: EditSnapshot) {
+        clearPieceSelection()
         document = snapshot.document
         let line = document.lines.first { $0.id == snapshot.line }
         select(line)

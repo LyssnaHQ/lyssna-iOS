@@ -1,6 +1,12 @@
 import SwiftUI
 
 enum CreatorWordMove {
+    struct Selection: Identifiable {
+        let line: UUID
+        let range: Range<Int>
+        var id: UUID { line }
+    }
+
     static func pieces(in line: LyricLine) -> [LyricWord] {
         if !line.words.isEmpty { return line.words }
         return line.text.split(whereSeparator: \.isWhitespace).enumerated().map { index, text in
@@ -36,7 +42,7 @@ struct CreatorWordMoveScreen: View {
                 }
             }
             .searchable(text: $query, prompt: "Find destination")
-            .navigationTitle("Move Word")
+            .navigationTitle(range.count == 1 ? "Move Word" : "Move Pieces")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

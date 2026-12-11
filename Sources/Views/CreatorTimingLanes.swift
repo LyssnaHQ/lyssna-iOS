@@ -74,6 +74,7 @@ struct CreatorTimingLanes: Sendable {
 struct CreatorTimingLaneView: View {
     let lanes: CreatorTimingLanes
     let selection: CreatorTimingLanes.Selection?
+    let group: Set<CreatorTimingLanes.Selection>?
     let timeSpan: ClosedRange<TimeInterval>
     let offset: TimeInterval
     let showAll: Bool
@@ -104,7 +105,7 @@ struct CreatorTimingLaneView: View {
         if !segments.isEmpty {
             VStack(spacing: 0) {
                 strip(segments, selected: selected)
-                if let selected, canEdit {
+                if let selected, canEdit, group == nil {
                     HStack {
                         handle("Start", symbol: "arrow.left.to.line", edge: .start, segment: selected)
                         if selected.selection.word != nil {
@@ -128,7 +129,7 @@ struct CreatorTimingLaneView: View {
         return GeometryReader { bounds in
             Canvas { context, size in
                 for segment in segments {
-                    let active = segment.selection == selected?.selection
+                    let active = group?.contains(segment.selection) ?? (segment.selection == selected?.selection)
                     let shift = active ? drag?.shift ?? 0 : 0
                     let start = segment.start + (active && drag?.edge != .end ? shift : 0)
                     let end = segment.end + (active && drag?.edge != .start ? shift : 0)
