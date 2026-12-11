@@ -313,7 +313,16 @@ struct CreatorScreen: View {
         return song.map { session.autoCapture.liveFrames(for: $0.uri) } ?? []
     }
 
-    private func timingMarkPosition(at uptime: TimeInterval? = nil) -> TimeInterval {
+    private struct TimingInput {
+        let source: String
+        let uptime: TimeInterval
+        let handlerDelay: TimeInterval
+        let playhead: TimeInterval
+        let position: TimeInterval
+    }
+
+    private func timingInput(source: String, at uptime: TimeInterval? = nil) -> TimingInput {
+        let now = ProcessInfo.processInfo.systemUptime
         let sample: (time: TimeInterval, rate: Double)
         if let uptime, useLocalAudio {
             let local = audio.timingPosition(at: uptime)
@@ -324,11 +333,12 @@ struct CreatorScreen: View {
             sample = (elapsed, live ? (useLocalAudio ? Double(audio.rate) : session.playback.rate) : 0)
         }
         let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
-        return max(0, sample.time + correction * sample.rate)
+        return TimingInput(source: source, uptime: uptime ?? now, handlerDelay: uptime.map { max(0, now - $0) } ?? 0,
+                           playhead: sample.time, position: max(0, sample.time + correction * sample.rate))
     }
 
     private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true, position input: TimeInterval? = nil) -> TimeInterval {
-        let position = input ?? timingMarkPosition()
+        let position = input ?? timingInput(source: "touch").position
         guard assisted else { return max(0, position - document.offset) }
         switch timingMode {
         case .beat:
@@ -612,7 +622,7 @@ struct CreatorScreen: View {
             }
         }
         .sheet(isPresented: $calibratingTapOffset) {
-            CreatorTapCalibration(offset: $tapOffset) {
+            CreatorTapCalibration(offset: $tapOffset, trace: calibrationTrace) {
                 metronome.stop()
                 if useLocalAudio { audio.pause(); return true }
                 if matchesHost, session.playback.playing { return session.playback.command(.toggle) }
@@ -1927,7 +1937,11 @@ struct CreatorScreen: View {
     private func handleTimingShortcut(_ action: CreatorShortcut, press: KeyPress, uptime: TimeInterval?) {
         if press.phase == .up {
             let missed = heldTimingKeys.remove(action) == nil
-            guard missed, canMark, selectedIndex != nil, !warnedMissingTimingPress else { return }
+            guard missed, canMark, selectedIndex != nil else { return }
+            var details = ["action": action.rawValue]
+            if let uptime { details["releaseUptimeMs"] = CreatorTimingTrace.milliseconds(uptime) }
+            session.recordDiagnostic("Creator", "Missing timing keydown", details: details)
+            guard !warnedMissingTimingPress else { return }
             warnedMissingTimingPress = true
             notice = "Creator missed the timing key press. You can rebind it in Creator Shortcuts."
             return
@@ -1937,17 +1951,17 @@ struct CreatorScreen: View {
         guard canMark, let row = selectedIndex else { return }
         let boundary: Boundary = action == .start ? .start : .end
         let assisted = !press.modifiers.contains(.shift)
-        let position = timingMarkPosition(at: uptime)
+        let input = timingInput(source: uptime == nil ? "keyboard handler" : "keyboard event", at: uptime)
         let line = document.lines[row]
         guard let word = selectedWord, line.words.indices.contains(word) else {
-            editLineTime(line.id, boundary, value: markedLyricTime(boundary, assisted: assisted, position: position))
+            markLine(boundary, row: row, assisted: assisted, input: input)
             if action == .next, document.lines.indices.contains(row + 1) { select(document.lines[row + 1]) }
             return
         }
-        let raw = markedLyricTime(boundary, assisted: false, position: position)
+        let raw = markedLyricTime(boundary, assisted: false, position: input.position)
         let target = keyboardTimingPiece(row: row, word: word, at: raw)
         markSelectedPiece(row: target.row, word: target.word, boundary: boundary, advance: action == .next,
-                          assisted: assisted, position: position)
+                          assisted: assisted, input: input)
     }
 
     private func keyboardTimingPiece(row: Int, word: Int, at time: TimeInterval) -> (row: Int, word: Int) {
@@ -1981,18 +1995,17 @@ struct CreatorScreen: View {
     }
 
     private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool,
-                                   position: TimeInterval) {
+                                   input: TimingInput) {
         let line = document.lines[row]
         let manual = manualTimingPiece == .init(line: line.id, word: word)
         var words = line.words
         let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
-        let time = markedPieceTime(edge, row: row, word: word, assisted: assisted, position: position)
+        let time = markedPieceTime(edge, row: row, word: word, assisted: assisted, position: input.position)
         guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
-            logTimingMark(edge, row: row, word: word, at: time, input: "keyboard", applied: false)
+            logTimingMark(edge, row: row, word: word, requested: time, input: input, applied: false)
             notice = "Move the playhead between the neighboring piece times."
             return
         }
-        logTimingMark(edge, row: row, word: word, at: time, input: "keyboard", applied: true)
         let target = advance && edge == .end ? adjacentPiece(row: row, word: word, step: 1) : nil
         recordEdit()
         if let target, target.row == row, !words[target.word].hasOnset {
@@ -2000,6 +2013,7 @@ struct CreatorScreen: View {
         }
         replaceWords(words, line: row)
         guard let target else {
+            logTimingMark(edge, row: row, word: word, requested: time, input: input, applied: true)
             if selected != line.id { select(document.lines[row]) }
             selectedWord = word
             return
@@ -2010,6 +2024,7 @@ struct CreatorScreen: View {
                 replaceWords(next, line: target.row)
             }
         }
+        logTimingMark(edge, row: row, word: word, requested: time, input: input, applied: true, next: target)
         if selected != document.lines[target.row].id { select(document.lines[target.row]) }
         selectedWord = target.word
         if manual { manualTimingPiece = .init(line: document.lines[target.row].id, word: target.word) }
@@ -2533,11 +2548,18 @@ struct CreatorScreen: View {
     }
 
     private func markStart() {
-        if let selected { editLineTime(selected, .start, value: markedLyricTime(.start)) }
+        if let row = selectedIndex { markLine(.start, row: row, input: timingInput(source: "touch")) }
     }
 
     private func markEnd() {
-        if let selected { editLineTime(selected, .end, value: markedLyricTime(.end)) }
+        if let row = selectedIndex { markLine(.end, row: row, input: timingInput(source: "touch")) }
+    }
+
+    private func markLine(_ edge: Boundary, row: Int, assisted: Bool = true, input: TimingInput) {
+        let line = document.lines[row]
+        let time = markedLyricTime(edge, assisted: assisted, position: input.position)
+        editLineTime(line.id, edge, value: time)
+        logTimingMark(edge, row: row, word: nil, requested: time, input: input, applied: document.lines[row] != line)
     }
 
     private func lineTime(_ line: LyricLine, _ boundary: Boundary) -> Binding<Double> {
@@ -3227,13 +3249,13 @@ struct CreatorScreen: View {
         guard let index = nextCapture(in: words) else { return }
         let ending = words[index].awaitsEnd
         let edge: Boundary = ending ? .end : .start
-        let mark = markedPieceTime(edge, row: line, word: index)
+        let input = timingInput(source: "touch")
+        let mark = markedPieceTime(edge, row: line, word: index, position: input.position)
         guard setBoundary(edge, at: mark, index: index, words: &words, exact: true) else {
-            logTimingMark(edge, row: line, word: index, at: mark, input: "touch", applied: false)
+            logTimingMark(edge, row: line, word: index, requested: mark, input: input, applied: false)
             notice = "Move the playhead between the neighboring piece times."
             return
         }
-        logTimingMark(edge, row: line, word: index, at: mark, input: "touch", applied: true)
         recordEdit()
         let next = index + 1
         if ending, words.indices.contains(next), !words[next].hasOnset,
@@ -3243,15 +3265,42 @@ struct CreatorScreen: View {
             selectedWord = index
         }
         replaceWords(words, line: line)
+        logTimingMark(edge, row: line, word: index, requested: mark, input: input, applied: true,
+                      next: selectedWord == next ? (line, next) : nil)
     }
 
-    private func logTimingMark(_ edge: Boundary, row: Int, word: Int, at position: TimeInterval, input: String, applied: Bool) {
+    private var calibrationTrace: ((String, [String: String]) -> Void)? {
+        guard session.preferences.values.collectLyricDiagnostics else { return nil }
+        return { status, details in session.recordDiagnostic("Tap calibration", status, details: details) }
+    }
+
+    private func logTimingMark(_ edge: Boundary, row: Int, word: Int?, requested: TimeInterval, input: TimingInput,
+                               applied: Bool, next: (row: Int, word: Int)? = nil) {
         guard session.preferences.values.collectLyricDiagnostics else { return }
-        session.recordDiagnostic("Creator", applied ? "Timing mark applied" : "Timing mark rejected", details: [
-            "input": input, "boundary": edge == .start ? "start" : "end", "line": String(row + 1),
-            "piece": String(word + 1), "positionMs": position.isFinite ? String(format: "%.0f", position * 1_000) : "invalid",
-            "mode": timingMode.rawValue, "audio": useLocalAudio ? "local" : "spotify"
-        ])
+        let milliseconds = CreatorTimingTrace.milliseconds
+        let line = document.lines[row]
+        var details = [
+            "input": input.source, "boundary": edge == .start ? "start" : "end", "line": String(row + 1),
+            "inputUptimeMs": milliseconds(input.uptime), "handlerDelayMs": milliseconds(input.handlerDelay),
+            "playheadMs": milliseconds(input.playhead), "correctedPlayheadMs": milliseconds(input.position),
+            "positionMs": milliseconds(requested), "tapOffsetMs": String(tapOffset),
+            "lyricOffsetMs": milliseconds(document.offset), "mode": timingMode.rawValue,
+            "audio": useLocalAudio ? (audio.previewing ? "audition" : "local") : "spotify"
+        ]
+        if let word {
+            let piece = line.words[word]
+            details["piece"] = String(word + 1)
+            if piece.hasOnset { details["savedStartMs"] = milliseconds(piece.start) }
+            if piece.hasTiming { details["savedEndMs"] = milliseconds(piece.end) }
+        } else {
+            details["savedStartMs"] = milliseconds(line.start)
+            details["savedEndMs"] = milliseconds(line.end)
+        }
+        if let next {
+            let piece = document.lines[next.row].words[next.word]
+            if piece.hasOnset { details["nextStartMs"] = milliseconds(piece.start) }
+        }
+        session.recordDiagnostic("Creator", applied ? "Timing mark applied" : "Timing mark rejected", details: details)
     }
 
     private func wordTime(_ line: LyricLine, index: Int, boundary: Boundary) -> Binding<Double> {

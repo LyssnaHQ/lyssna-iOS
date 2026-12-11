@@ -1,8 +1,15 @@
 import AVFAudio
 import SwiftUI
 
+enum CreatorTimingTrace {
+    static func milliseconds(_ time: TimeInterval) -> String {
+        time.isFinite ? String(format: "%.0f", time * 1_000) : "invalid"
+    }
+}
+
 struct CreatorTapCalibration: View {
     @Binding var offset: Int
+    let trace: ((String, [String: String]) -> Void)?
     let pausePlayback: () -> Bool
 
     @Environment(\.dismiss) private var dismiss
@@ -55,7 +62,7 @@ struct CreatorTapCalibration: View {
 
     private func press() {
         if result != nil { dismiss() }
-        else if let startTime { tap(ProcessInfo.processInfo.systemUptime - startTime - Self.period) }
+        else if let startTime { tap(at: ProcessInfo.processInfo.systemUptime, start: startTime) }
         else { start() }
     }
 
@@ -75,6 +82,11 @@ struct CreatorTapCalibration: View {
             taps = [:]
             problem = nil
             startTime = time
+            trace?("Metronome started", [
+                "startUptimeMs": CreatorTimingTrace.milliseconds(time),
+                "firstClickUptimeMs": CreatorTimingTrace.milliseconds(time + Self.period),
+                "beatIntervalMs": CreatorTimingTrace.milliseconds(Self.period)
+            ])
         } catch {
             retry("Couldn’t start the metronome. Try again.")
         }
@@ -82,8 +94,24 @@ struct CreatorTapCalibration: View {
 
     private func monitor() async {
         guard let player, let startTime else { return }
+        var lastBeat = -1
         while !Task.isCancelled {
-            let elapsed = ProcessInfo.processInfo.systemUptime - startTime - Self.period
+            let now = ProcessInfo.processInfo.systemUptime
+            let elapsed = now - startTime - Self.period
+            if trace != nil {
+                let beat = Int(floor(min(elapsed, Self.duration - 0.001) / Self.period))
+                if beat > lastBeat {
+                    for index in (lastBeat + 1)...beat {
+                        let scheduled = startTime + Double(index + 1) * Self.period
+                        trace?("Metronome beat", [
+                            "beat": String(index + 1), "beatUptimeMs": CreatorTimingTrace.milliseconds(scheduled),
+                            "observedDelayMs": CreatorTimingTrace.milliseconds(now - scheduled),
+                            "audioPositionMs": CreatorTimingTrace.milliseconds(player.currentTime)
+                        ])
+                    }
+                    lastBeat = beat
+                }
+            }
             if elapsed >= Self.duration - 0.05 {
                 finish()
                 return
@@ -97,12 +125,19 @@ struct CreatorTapCalibration: View {
         }
     }
 
-    private func tap(_ elapsed: TimeInterval) {
+    private func tap(at uptime: TimeInterval, start: TimeInterval) {
+        let elapsed = uptime - start - Self.period
         let beat = Int(floor((elapsed + 0.15) / Self.period))
         let beatTime = Double(beat) * Self.period
         let delay = elapsed - beatTime
-        guard beat >= 2, beatTime < Self.duration, elapsed < Self.duration, delay <= 0.4 else { return }
-        if abs(delay) < abs(taps[beat] ?? .infinity) { taps[beat] = delay }
+        let eligible = beat >= 2 && beatTime < Self.duration && elapsed < Self.duration && delay <= 0.4
+        let accepted = eligible && abs(delay) < abs(taps[beat] ?? .infinity)
+        if accepted { taps[beat] = delay }
+        trace?(accepted ? "Tap counted" : "Tap skipped", [
+            "beat": String(beat + 1), "inputUptimeMs": CreatorTimingTrace.milliseconds(uptime),
+            "beatUptimeMs": CreatorTimingTrace.milliseconds(start + Self.period + beatTime),
+            "delayMs": CreatorTimingTrace.milliseconds(delay)
+        ])
     }
 
     private func finish() {
@@ -120,6 +155,10 @@ struct CreatorTapCalibration: View {
         let correction = Int((-median(consistent) * 1_000).rounded())
         offset = correction
         result = correction
+        trace?("Offset saved", [
+            "tapOffsetMs": String(correction), "countedTaps": String(delays.count),
+            "usedTaps": String(consistent.count)
+        ])
         stop()
     }
 
@@ -128,6 +167,7 @@ struct CreatorTapCalibration: View {
     }
 
     private func retry(_ message: String) {
+        trace?("Calibration could not finish", ["reason": message, "countedTaps": String(taps.count)])
         stop()
         problem = message
     }
