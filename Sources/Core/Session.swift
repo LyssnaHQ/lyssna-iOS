@@ -37,6 +37,7 @@ private extension LyricDocument {
             preparedLyrics = nil
             romanizationTask?.cancel()
             romanizationTask = nil
+            romanizationInput = nil
             romanized = nil
             onlineTranslationTask?.cancel()
             onlineTranslationTask = nil
@@ -71,7 +72,8 @@ private extension LyricDocument {
     @ObservationIgnored private var activeLoad: Load?
     @ObservationIgnored private var preparedLyrics: (Presentation, DisplayedLyrics)?
     @ObservationIgnored private var romanizationTask: Task<Void, Never>?
-    private var romanized: (asWritten: Bool, repairedApple: Bool, readings: [LyricRomanizer.Reading?]?)?
+    @ObservationIgnored private var romanizationInput: LyricRomanizer.Input?
+    private var romanized: (input: LyricRomanizer.Input, readings: [LyricRomanizer.Reading?]?)?
     @ObservationIgnored private var onlineTranslationTask: Task<Void, Never>?
     private var onlineReadings: (language: String, lines: [String: String])?
     @ObservationIgnored private var estimateTask: Task<Void, Never>?
@@ -286,7 +288,6 @@ private extension LyricDocument {
                 refineEstimatedTiming(document.lines, source: source, song: song, request: timingRequest)
             }
         }
-        let originalLines = source.lines
         let generatedWords = document.estimated && presentation.estimateWords
         if presentation.splitBrackets, document.timing == .word,
            generatedWords || repairApple || document.source == .lrcred {
@@ -296,16 +297,14 @@ private extension LyricDocument {
         if repairApple, AppleWordTiming.split(&document.lines) { document.splitProviderWords = true }
 
         var readingsByID = [UUID: LyricRomanizer.Reading?]()
-        let readingLines = repairApple ? document.lines : originalLines
         if settings.romanizationMode != .off, !document.instrumental {
-            if let cachedReadings, cachedReadings.asWritten == settings.romajiAsWritten,
-               cachedReadings.repairedApple == repairApple {
-                let displayTexts = Dictionary(document.lines.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
-                for (line, reading) in zip(readingLines, cachedReadings.readings ?? []) where displayTexts[line.id] == line.text {
+            let input = LyricRomanizer.Input(document.lines, asWritten: settings.romajiAsWritten)
+            if let cachedReadings, cachedReadings.input == input {
+                for (line, reading) in zip(document.lines, cachedReadings.readings ?? []) {
                     readingsByID.updateValue(reading, forKey: line.id)
                 }
-            } else if romanizationTask == nil {
-                generateDisplayReadings(readingLines, asWritten: settings.romajiAsWritten, repairedApple: repairApple)
+            } else if romanizationInput != input {
+                generateDisplayReadings(input)
             }
         }
         presentation.wording.apply(to: &document, engineReadings: readingsByID)
@@ -381,14 +380,16 @@ private extension LyricDocument {
         return [:]
     }
 
-    private func generateDisplayReadings(_ lines: [LyricLine], asWritten: Bool, repairedApple: Bool) {
+    private func generateDisplayReadings(_ input: LyricRomanizer.Input) {
+        romanizationTask?.cancel()
+        romanizationInput = input
         romanizationTask = Task {
-            let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(lines, asWritten: asWritten) }
+            let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(input) }
             let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
             romanizationTask = nil
             preparedLyrics = nil
-            romanized = (asWritten, repairedApple, readings)
+            romanized = (input, readings)
         }
     }
 

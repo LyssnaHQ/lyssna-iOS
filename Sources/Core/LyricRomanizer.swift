@@ -20,8 +20,8 @@ enum LyricRomanizer {
         }
     }
 
-    private struct Request: Encodable {
-        struct Word: Encodable {
+    struct Input: Encodable, Equatable, Sendable {
+        struct Word: Encodable, Equatable, Sendable {
             let text: String
             let start_ms: Double
             let end_ms: Double
@@ -33,25 +33,34 @@ enum LyricRomanizer {
             }
         }
 
-        struct Line: Encodable {
+        struct Line: Encodable, Equatable, Sendable {
             let text: String
             let romanization: String
             let words: [Word]
             let romanization_words: [Word]
         }
 
-        struct Options: Encodable { let romaji_as_written: Bool }
+        struct Options: Encodable, Equatable, Sendable { let romaji_as_written: Bool }
         let lines: [Line]
         let options: Options
+
+        init(_ lines: [LyricLine], asWritten: Bool) {
+            self.lines = lines.map {
+                Line(text: $0.text, romanization: $0.romanization, words: $0.words.map(Word.init),
+                     romanization_words: ($0.romanizedWords ?? []).map(Word.init))
+            }
+            options = Options(romaji_as_written: asWritten)
+        }
     }
 
     static func read(_ lines: [LyricLine], asWritten: Bool) -> [Reading?]? {
-        guard !lines.isEmpty, !Task.isCancelled else { return nil }
-        let request = Request(lines: lines.map {
-            Request.Line(text: $0.text, romanization: $0.romanization, words: $0.words.map(Request.Word.init),
-                         romanization_words: ($0.romanizedWords ?? []).map(Request.Word.init))
-        }, options: .init(romaji_as_written: asWritten))
-        guard let input = try? JSONEncoder().encode(request), !Task.isCancelled else { return nil }
+        guard !Task.isCancelled else { return nil }
+        return read(Input(lines, asWritten: asWritten))
+    }
+
+    static func read(_ request: Input) -> [Reading?]? {
+        guard !request.lines.isEmpty, !Task.isCancelled,
+              let input = try? JSONEncoder().encode(request), !Task.isCancelled else { return nil }
         let result: Data? = input.withUnsafeBytes { bytes in
             var length = 0
             guard let output = lyssna_romanize(bytes.bindMemory(to: UInt8.self).baseAddress, bytes.count, &length) else { return nil }
@@ -60,7 +69,8 @@ enum LyricRomanizer {
             return Data(bytes: output, count: length)
         }
         guard let result, !Task.isCancelled,
-              let readings = try? JSONDecoder().decode([Reading?].self, from: result), readings.count == lines.count else { return nil }
+              let readings = try? JSONDecoder().decode([Reading?].self, from: result),
+              readings.count == request.lines.count else { return nil }
         return readings
     }
 }
