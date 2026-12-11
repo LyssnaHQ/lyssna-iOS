@@ -12,6 +12,8 @@ struct SubmissionReviewScreen: View {
     @State private var items = [ReviewSubmission]()
     @State private var history = ReviewHistory()
     @State private var historyOwner: UUID?
+    @State private var liveLocks: [UUID: SubmissionLock.Holder]?
+    @State private var closedInQueue = Set<UUID>()
     @State private var offset = 0
     @State private var more = false
     @State private var busy = false
@@ -31,6 +33,7 @@ struct SubmissionReviewScreen: View {
         let ignored = ignored
         let ignoredCount = isQueue ? items.filter { ignored[$0.id] != nil }.count : 0
         let visible = items.filter { item in
+            if isQueue, closedInQueue.contains(item.id) { return false }
             if lane == .history {
                 return (!hideInstrumentals || item.instrumental != true) && (!hideSelfApproved || !item.selfApproved)
             }
@@ -81,6 +84,24 @@ struct SubmissionReviewScreen: View {
                 if scenePhase == .active, !busy { await load(requested, quiet: true) }
             }
         }
+        .task(id: isQueue && scenePhase == .active) {
+            liveLocks = nil
+            closedInQueue.removeAll()
+            guard isQueue, scenePhase == .active else { return }
+            await service.watchReviewLocks { event in
+                guard !Task.isCancelled, isQueue else { return }
+                switch event {
+                case .snapshot(let locks): liveLocks = locks
+                case .changed(let id, let lock, _):
+                    liveLocks?[id] = lock
+                    if lock != nil { closedInQueue.remove(id) }
+                case .closed(let id):
+                    liveLocks?.removeValue(forKey: id)
+                    closedInQueue.insert(id)
+                case .state: break
+                }
+            }
+        }
         .refreshable { await load(lane) }
         .lyssnaNotice("Sync feedback", message: $notice)
     }
@@ -107,7 +128,8 @@ struct SubmissionReviewScreen: View {
                         Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
                     }
                 } else if isQueue {
-                    if let lock = item.reviewLock, let expires = ReviewMessage.parse(lock.expiresAt), expires > Date() {
+                    if let lock = liveLocks.map({ $0[item.id] }) ?? item.reviewLock,
+                       lock.expiresAt == nil || (ReviewMessage.parse(lock.expiresAt) ?? .distantPast) > Date() {
                         Label("\(lock.reviewerName) is reviewing", systemImage: "lock")
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -155,6 +177,7 @@ struct SubmissionReviewScreen: View {
     private func load(_ requested: SubmissionLane, append: Bool = false, quiet: Bool = false) async {
         guard requested == lane, !append || !busy else { return }
         let id = UUID()
+        let previouslyClosed = closedInQueue
         requestID = id
         if displayedLane != requested {
             items = []
@@ -190,6 +213,7 @@ struct SubmissionReviewScreen: View {
             }
             let page = try await service.submissions(in: requested, offset: appendPage ? offset : 0, account: account)
             guard !Task.isCancelled, requested == lane, requestID == id else { return }
+            if isQueue { closedInQueue.subtract(previouslyClosed) }
             if !appendPage {
                 items = []
                 offset = 0
@@ -221,12 +245,15 @@ struct SubmissionDetailScreen: View {
     let reviewing: Bool
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
+    @Environment(\.scenePhase) private var scenePhase
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
     @State private var decisions = [ReviewTimeline.Event]()
     @State private var linkPolicy: ReviewLinkPolicy?
     @State private var account: Int?
     @State private var lock: SubmissionLock?
+    @State private var attemptedAutoLock = false
+    @State private var lockUpdate: String?
     @State private var busy = false
     @State private var draftAccount: UUID?
     @State private var reply = ""
@@ -248,6 +275,7 @@ struct SubmissionDetailScreen: View {
     private struct Edit: Identifiable {
         let id = UUID()
         let song: Song
+        let head: UUID
         let original: LyricDocument
         let document: LyricDocument
     }
@@ -316,6 +344,33 @@ struct SubmissionDetailScreen: View {
             await load()
         }
         .task { linkPolicy = await ReviewLinkPolicy.load() }
+        .task(id: reviewing && draftAccount != nil && submission.awaitingReview && scenePhase == .active) {
+            guard reviewing, let account, let reviewer = draftAccount, submission.awaitingReview, scenePhase == .active else { return }
+            await service.watchReviewLocks(for: item.id, account: account) { event in
+                guard !Task.isCancelled, visible, submission.awaitingReview else { return }
+                switch event {
+                case .state(let state):
+                    lock = state
+                    if !busy, !attemptedAutoLock, state.lock == nil, submission.status == "pending",
+                       let submitter = submission.submitterID, submitter != reviewer {
+                        attemptedAutoLock = true
+                        acquireLock()
+                    }
+                case .changed(let id, let holder, let reason) where id == item.id:
+                    let ours = holder?.user.id == reviewer
+                    if lock?.ours == true, !ours {
+                        if reason == "takeover", let holder { lockUpdate = "\(holder.reviewerName) took over this review." }
+                        else if reason == "expired" { lockUpdate = "Your review lock expired." }
+                    }
+                    lock = SubmissionLock(lock: holder, ours: ours,
+                                          canTakeOver: lock?.canTakeOver == true || (holder != nil && !ours))
+                case .closed(let id) where id == item.id:
+                    lock = nil
+                    if !busy { await load() }
+                default: break
+                }
+            }
+        }
         .onDisappear {
             visible = false
             seekRequest = nil
@@ -361,6 +416,10 @@ struct SubmissionDetailScreen: View {
         .sheet(item: $editing) { draft in
             if let session {
                 CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document) { document in
+                    guard submission.headRevision == draft.head else {
+                        show(LyricsServiceError.unavailable("The submitted revision changed while Creator was open."))
+                        return
+                    }
                     let baseline = draft.original.prepared(for: draft.song.duration)
                     let unchanged = document.lines == baseline.lines && document.offset == baseline.offset
                     saveCorrection(unchanged ? nil : document)
@@ -441,6 +500,7 @@ struct SubmissionDetailScreen: View {
 
     private var reviewControls: some View {
         LyssnaSection("Review") {
+            if let lockUpdate { Text(lockUpdate).font(.footnote).foregroundStyle(.secondary) }
             if lock?.ours == true {
                 if session != nil, submission.songID != nil, submission.headRevision != nil, submission.instrumental != true {
                     Button(correction == nil ? "Edit in TTML Creator" : "Edit correction", systemImage: "square.and.pencil",
@@ -546,7 +606,10 @@ struct SubmissionDetailScreen: View {
         run { revision in
             let item = submission
             let acquired = try await service.reviewLock(for: item, takeover: takeover, account: revision)
-            if visible { lock = acquired }
+            if visible {
+                lock = acquired
+                if acquired.ours { lockUpdate = nil }
+            }
             else if acquired.ours { await service.releaseReviewLock(for: item, account: revision) }
         }
     }
@@ -629,7 +692,7 @@ struct SubmissionDetailScreen: View {
             let uri = original.spotifyURI ?? "lyssna:submission:\(submission.id.uuidString)"
             let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
                 Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
-            editing = Edit(song: song, original: original, document: correction ?? original)
+            editing = Edit(song: song, head: head, original: original, document: correction ?? original)
         }
     }
 

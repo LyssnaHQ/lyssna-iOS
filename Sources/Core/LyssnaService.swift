@@ -468,6 +468,58 @@ actor LyssnaService {
         _ = try? await accountRequest(submission.path + "/review-lock", method: "DELETE")
     }
 
+    func watchReviewLocks(for submissionID: UUID? = nil, account expectedAccount: Int? = nil,
+                          receive: @escaping @MainActor @Sendable (ReviewLockEvent) async -> Void) async {
+        let account = expectedAccount ?? accountRevision
+        let project = projectRevision
+        let path = submissionID.map { "/v1/submissions/\($0.uuidString.lowercased())/review-lock/events" } ?? "/v1/queue/events"
+        let url = LyricsHTTP.url(host: Self.apiHost, path: path)
+        var delay: TimeInterval = 3
+        while !Task.isCancelled, account == accountRevision, project == projectRevision {
+            var wait = delay
+            delay = min(60, delay * 2)
+            do {
+                try requireProject()
+                var install = try await installationID()
+                var token = try await accessToken()
+                for attempt in 0...1 {
+                    try checkRevision(project: project, account: account)
+                    try Task.checkCancellation()
+                    let reply = try await http.events(url, headers: [
+                        "Lyssna-Key": config.projectKey, "Lyssna-Install": install, "Authorization": "Bearer \(token)"
+                    ]) { [weak self] name, data in
+                        guard let self else { throw CancellationError() }
+                        try await self.checkRevision(project: project, account: account)
+                        if let event = ReviewLockEvent.decode(name: name, payload: data) { await receive(event) }
+                    }
+                    try checkRevision(project: project, account: account)
+                    if reply.status == 401, attempt == 0 {
+                        switch Self.problem(reply)?.error {
+                        case "unauthorized":
+                            token = try await accessToken(rejected: token)
+                            continue
+                        case "install_required":
+                            if registeredInstallation == install { registeredInstallation = nil }
+                            install = try await installationID()
+                            continue
+                        default: break
+                        }
+                    }
+                    if reply.succeeded { wait = 3; delay = 3 }
+                    if [401, 403, 404].contains(reply.status) { wait = 60 }
+                    if [429, 503].contains(reply.status) {
+                        wait = max(wait, reply.retryDate().timeIntervalSinceNow)
+                    }
+                    break
+                }
+            } catch LyricsServiceError.staleConfiguration { return }
+            catch LyricsServiceError.signedOut { return }
+            catch { if Task.isCancelled { return } }
+            do { try await Task.sleep(for: .seconds(wait)) }
+            catch { return }
+        }
+    }
+
     func decide(_ decision: SubmissionDecision, for submission: ReviewSubmission, grade: Int,
                 reason: SubmissionRejection, note: String, account: Int) async throws -> ReviewSubmission {
         struct Decision: Encodable {

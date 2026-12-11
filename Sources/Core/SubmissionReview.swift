@@ -173,11 +173,12 @@ struct ReviewMessage: Identifiable {
 
 struct SubmissionLock: Decodable, Sendable {
     struct Holder: Codable, Sendable {
-        struct User: Codable, Sendable { var username: String? }
+        struct User: Codable, Sendable { var id: UUID?; var username: String? }
         var user: User
         var expiresAt: String?
+        var submissionID: UUID?
 
-        enum CodingKeys: String, CodingKey { case user, expiresAt = "expires_at" }
+        enum CodingKeys: String, CodingKey { case user, expiresAt = "expires_at", submissionID = "submission_id" }
 
         var reviewerName: String { user.username.flatMap { $0.isEmpty ? nil : $0 } ?? "A deleted account" }
     }
@@ -187,6 +188,39 @@ struct SubmissionLock: Decodable, Sendable {
     var canTakeOver: Bool
 
     enum CodingKeys: String, CodingKey { case lock, ours, canTakeOver = "can_take_over" }
+}
+
+enum ReviewLockEvent: Sendable {
+    case snapshot([UUID: SubmissionLock.Holder])
+    case state(SubmissionLock)
+    case changed(id: UUID, lock: SubmissionLock.Holder?, reason: String)
+    case closed(UUID)
+
+    private struct Snapshot: Decodable { let locks: [SubmissionLock.Holder] }
+    private struct Change: Decodable {
+        let submissionID: UUID
+        let lock: SubmissionLock.Holder?
+        let reason: String?
+
+        enum CodingKeys: String, CodingKey { case submissionID = "submission_id", lock, reason }
+    }
+
+    static func decode(name: String, payload: Data) -> Self? {
+        let decoder = JSONDecoder()
+        switch name {
+        case "locks":
+            guard let snapshot = try? decoder.decode(Snapshot.self, from: payload) else { return nil }
+            return .snapshot(snapshot.locks.reduce(into: [:]) { result, lock in
+                if let id = lock.submissionID { result[id] = lock }
+            })
+        case "state":
+            return (try? decoder.decode(SubmissionLock.self, from: payload)).map(Self.state)
+        default:
+            guard let change = try? decoder.decode(Change.self, from: payload) else { return nil }
+            return name == "closed" ? .closed(change.submissionID) :
+                .changed(id: change.submissionID, lock: change.lock, reason: change.reason ?? name)
+        }
+    }
 }
 
 enum SubmissionDecision: String, CaseIterable, Codable, Identifiable {

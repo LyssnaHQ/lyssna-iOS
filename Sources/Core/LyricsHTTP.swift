@@ -88,6 +88,7 @@ struct LyricsHTTP: Sendable {
     }
 
     private let session: URLSession
+    private let streamSession: URLSession
     private static let maxBytes = 4 * 1024 * 1024
 
     init() {
@@ -99,6 +100,9 @@ struct LyricsHTTP: Sendable {
         configuration.timeoutIntervalForRequest = 8
         configuration.timeoutIntervalForResource = 12
         session = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
+        configuration.timeoutIntervalForRequest = 60
+        configuration.timeoutIntervalForResource = 3_600
+        streamSession = URLSession(configuration: configuration, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
     static func url(host: String, path: String, query: [URLQueryItem] = []) -> URL {
@@ -140,5 +144,54 @@ struct LyricsHTTP: Sendable {
             data.append(byte)
         }
         return Reply(data: data, response: response)
+    }
+
+    func events(_ url: URL, headers: [String: String],
+                receive: @Sendable (String, Data) async throws -> Void) async throws -> Reply {
+        var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
+        request.setValue("Lyssna-iOS/0.1 (https://lyssna.org)", forHTTPHeaderField: "User-Agent")
+        request.setValue("text/event-stream", forHTTPHeaderField: "Accept")
+        for (field, value) in headers { request.setValue(value, forHTTPHeaderField: field) }
+        let (bytes, result) = try await streamSession.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let response = result as? HTTPURLResponse else { throw URLError(.badServerResponse) }
+        guard (200..<300).contains(response.statusCode) else {
+            var data = Data()
+            for try await byte in bytes {
+                if data.count >= 16_384 { break }
+                data.append(byte)
+            }
+            return Reply(data: data, response: response)
+        }
+        guard response.mimeType?.lowercased() == "text/event-stream" else { throw URLError(.cannotParseResponse) }
+
+        let maximumEventBytes = 1_048_576
+        var line = Data()
+        var payload = Data()
+        var event = ""
+        for try await byte in bytes {
+            try Task.checkCancellation()
+            if byte != 10 {
+                guard line.count < maximumEventBytes else { throw LyricsServiceError.responseTooLarge }
+                line.append(byte)
+                continue
+            }
+            if line.last == 13 { line.removeLast() }
+            if line.isEmpty {
+                if !event.isEmpty, !payload.isEmpty { try await receive(event, payload) }
+                event = ""
+                payload.removeAll(keepingCapacity: true)
+            } else if line.starts(with: "event:".utf8) {
+                event = String(decoding: line.dropFirst(6), as: UTF8.self).stripped
+            } else if line.starts(with: "data:".utf8) {
+                var value = line.dropFirst(5)
+                if value.first == 32 { value = value.dropFirst() }
+                guard payload.count + value.count + 1 <= maximumEventBytes else { throw LyricsServiceError.responseTooLarge }
+                if !payload.isEmpty { payload.append(10) }
+                payload.append(contentsOf: value)
+            }
+            line.removeAll(keepingCapacity: true)
+        }
+        return Reply(data: Data(), response: response)
     }
 }
