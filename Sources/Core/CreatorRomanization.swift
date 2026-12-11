@@ -20,6 +20,19 @@ struct CreatorRomanization: Equatable, Sendable {
     let line: String?
     let pieces: [String?]
 
+    static func writtenReading(in original: LyricLine, generate: Bool) -> LyricLine {
+        var line = original
+        if generate {
+            guard line.romanization.stripped.isEmpty,
+                  let reading = LyricWording.generatedReading(line.text) else { return original }
+            line.romanization = reading
+        }
+        guard !line.romanization.stripped.isEmpty else { return original }
+        let words = LyricWording.timedWords(for: line.romanization, from: line.words)
+        line.romanizedWords = words.isEmpty ? nil : words
+        return line
+    }
+
     static func read(_ row: Row, cached: inout [String: String]) -> Self {
         func generated(_ text: String) -> String? {
             let source = text.stripped

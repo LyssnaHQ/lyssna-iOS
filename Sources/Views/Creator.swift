@@ -39,6 +39,7 @@ struct CreatorScreen: View {
     @State private var wordText = ""
     @AppStorage("Lyssna.creator.romanizationMode") private var romanizationMode = LyricLanguageMode.off
     @State private var visibleReadings = [UUID: CreatorRomanization]()
+    @State private var writingReadings: Task<Void, Never>?
     @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
     @State private var suggestingSplits = false
     @State private var resetWordsLine: UUID?
@@ -358,6 +359,7 @@ struct CreatorScreen: View {
             saveDraft(checkpoint: true)
             replayTask?.cancel()
             geniusTask?.cancel()
+            writingReadings?.cancel()
             audio.close()
             session.autoCapture.setEditorActive(false)
             if capture.isActive { Task { await capture.cancel() } }
@@ -1113,20 +1115,43 @@ struct CreatorScreen: View {
 
     private func syncRomanization(_ id: UUID, generate: Bool) {
         guard let index = document.lines.firstIndex(where: { $0.id == id }) else { return }
-        var line = document.lines[index]
-        if generate {
-            guard let reading = LyricWording.generatedReading(line.text) else {
-                notice = "No romanization was found for this line."
-                return
-            }
-            line.romanization = reading
+        let original = document.lines[index]
+        let line = CreatorRomanization.writtenReading(in: original, generate: generate)
+        guard line != original else {
+            if generate { notice = "No romanization was found for this line." }
+            return
         }
-        let words = LyricWording.timedWords(for: line.romanization, from: line.words)
-        line.romanizedWords = words.isEmpty ? nil : words
-        guard line != document.lines[index] else { return }
         recordEdit()
         document.lines[index] = line
         changed()
+    }
+
+    private func writeDraftReadings(generate: Bool) {
+        guard writingReadings == nil else { return }
+        let original = document.lines
+        let track = song?.uri
+        writingReadings = Task {
+            defer { writingReadings = nil }
+            let worker = Task.detached(priority: .userInitiated) {
+                original.map { line in
+                    guard !Task.isCancelled, line.romanizedWords?.isEmpty != false else { return line }
+                    return CreatorRomanization.writtenReading(in: line, generate: generate)
+                }
+            }
+            let updated = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            guard song?.uri == track, document.lines == original else {
+                notice = "The draft changed while preparing romanization."
+                return
+            }
+            let count = zip(original, updated).filter { $0.0 != $0.1 }.count
+            guard count > 0 else {
+                notice = generate ? "No missing romanization was found." : "No additional readings could be timed."
+                return
+            }
+            applyLineEdits(updated)
+            notice = count == 1 ? "Updated the reading for 1 line." : "Updated readings for \(count) lines."
+        }
     }
 
     private func readingPiece(_ id: UUID, index: Int) -> Binding<String> {
@@ -1520,6 +1545,18 @@ struct CreatorScreen: View {
                 Picker("Romanization", selection: $romanizationMode) {
                     ForEach(LyricLanguageMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
                 }
+                Button("Generate missing romanization", systemImage: "character") {
+                    showActions = false
+                    writeDraftReadings(generate: true)
+                }
+                .disabled(writingReadings != nil || !document.lines.contains { $0.romanization.stripped.isEmpty && !$0.text.stripped.isEmpty })
+                Button("Time saved romanization", systemImage: "clock") {
+                    showActions = false
+                    writeDraftReadings(generate: false)
+                }
+                .disabled(writingReadings != nil || !document.lines.contains {
+                    !$0.romanization.stripped.isEmpty && $0.romanizedWords?.isEmpty != false && $0.words.contains(where: \.hasTiming)
+                })
             } label: {
                 Label("Romanization · \(romanizationMode.rawValue)", systemImage: "character")
                     .frame(maxWidth: .infinity, alignment: .leading)
