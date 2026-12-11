@@ -59,6 +59,7 @@ struct StageBackdrop: View {
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
     private var localArtwork: UIImage? { LocalArtwork.shared.image(for: song) }
     private var hasArtwork: Bool { song?.artwork != nil || localArtwork != nil }
 
@@ -77,7 +78,7 @@ struct StageBackdrop: View {
                                 .brightness(brightness - 1)
                         }
                     } else if background != .color {
-                        if background == .animated && !reduceMotion, hasArtwork {
+                        if background == .animated && !reduceMotion && !pauseCoverArt, hasArtwork {
                             TimelineView(.animation(minimumInterval: 1 / 15, paused: scenePhase != .active)) { frame in
                                 let phase = frame.date.timeIntervalSinceReferenceDate * 0.13
                                 image(blur: 53, size: proxy.size, drift: phase)
@@ -218,9 +219,27 @@ struct LyricPulse: View {
     }
 }
 
-struct ArtworkLoop: UIViewRepresentable {
+struct ArtworkLoop: View {
     let url: URL
     var playing = true
+    var followsArtworkPreference = true
+    @Environment(\.scenePhase) private var phase
+    @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
+    @State private var visible = true
+
+    var body: some View {
+        if followsArtworkPreference && pauseCoverArt {
+            Color.clear
+        } else {
+            ArtworkPlayerSurface(url: url, playing: playing && visible && phase == .active)
+                .modifier(OffscreenAnimationVisibility(visible: $visible))
+        }
+    }
+}
+
+private struct ArtworkPlayerSurface: UIViewRepresentable {
+    let url: URL
+    let playing: Bool
 
     func makeUIView(context: Context) -> ArtworkPlayerView {
         let view = ArtworkPlayerView()
@@ -245,6 +264,7 @@ final class ArtworkPlayerView: UIView {
     private var current: URL?
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
+    private var playbackRequested = false
 
     @objc(setArtworkURL:)
     func setURL(_ url: URL) {
@@ -270,13 +290,25 @@ final class ArtworkPlayerView: UIView {
 
     @objc
     func setPlaying(_ playing: Bool) {
+        playbackRequested = playing
+        updatePlayback()
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        updatePlayback()
+    }
+
+    private func updatePlayback() {
         guard let player = playerLayer.player else { return }
+        let playing = playbackRequested && window != nil
         if playing && player.timeControlStatus == .paused { player.play() }
         else if !playing && player.timeControlStatus != .paused { player.pause() }
     }
 
     @objc
     func stop() {
+        playbackRequested = false
         readiness = nil
         playerLayer.opacity = 0
         playerLayer.player?.pause()

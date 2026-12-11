@@ -878,7 +878,7 @@ private struct WrappedListeningPlace: View {
                 }
             }
             if let video, !reduceMotion || panorama == nil {
-                ArtworkLoop(url: video, playing: phase == .active && !reduceMotion)
+                ArtworkLoop(url: video, playing: phase == .active && !reduceMotion, followsArtworkPreference: false)
                     .allowsHitTesting(false)
             }
         }

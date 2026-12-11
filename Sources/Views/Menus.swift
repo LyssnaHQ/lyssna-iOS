@@ -505,6 +505,10 @@ struct SettingsScreen: View {
                 Toggle("Clean Spotify links", isOn: $preferences.values.cleanLinks)
                 Toggle("Show copy actions in Spotify share sheets", isOn: $preferences.values.spotifyShareActions)
             }
+            LyssnaSection("Performance") {
+                Toggle("Pause animated artwork", isOn: $preferences.values.performancePauseCoverArt)
+                Toggle("Pause offscreen animations", isOn: $preferences.values.performancePauseOffscreen)
+            }
         }
         .lyssnaPage("Declutter")
     }

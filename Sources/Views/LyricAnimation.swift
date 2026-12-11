@@ -1,19 +1,36 @@
 import SwiftUI
 
+struct OffscreenAnimationVisibility: ViewModifier {
+    @Binding var visible: Bool
+    @AppStorage(LyssnaPreferences.pauseOffscreenKey) private var enabled = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *), enabled {
+            content.onScrollVisibilityChange(threshold: 0.01) { visible = $0 }
+        } else {
+            content.onAppear { visible = true }
+        }
+    }
+}
+
 struct LyricPlaybackTimeline<Content: View>: View {
     var playing: Bool
     var framesPerSecond = 60
     var animatesWhilePaused = false
     @ViewBuilder let content: (TimeInterval) -> Content
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var phase
     @State private var settling = false
+    @State private var visible = true
 
     var body: some View {
         let fps = reduceMotion ? 15 : min(60, max(15, framesPerSecond))
+        let paused = phase != .active || !visible || (!playing && !settling && (!animatesWhilePaused || reduceMotion))
         TimelineView(.animation(minimumInterval: 1 / Double(fps),
-                                paused: !playing && !settling && (!animatesWhilePaused || reduceMotion))) { _ in
+                                paused: paused)) { _ in
             content(ProcessInfo.processInfo.systemUptime)
         }
+        .modifier(OffscreenAnimationVisibility(visible: $visible))
         .task(id: playing) {
             if playing {
                 settling = !reduceMotion

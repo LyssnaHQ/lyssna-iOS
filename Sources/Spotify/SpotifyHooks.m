@@ -1344,7 +1344,8 @@ static BOOL playerHasCanvas(UIView *content, CALayer *fallback) {
     NSURL *url = coverImageURL(currentTrack[@"artwork"]);
     BOOL nativeVideo = playerHasCanvas(content, self.layer);
     BOOL nativeCover = hasVisibleCover(content, self);
-    NSURL *canvasURL = self.canvasCell && !nativeVideo ? playingCanvasURL() : nil;
+    BOOL pauseArtwork = [NSUserDefaults.standardUserDefaults boolForKey:@"Lyssna.performance.pauseCoverArt"];
+    NSURL *canvasURL = self.canvasCell && !nativeVideo && !pauseArtwork ? playingCanvasURL() : nil;
     self.hidden = CGRectIsNull(area) || side < 120 || nativeVideo || (!canvasURL && (nativeCover || !url));
     if (self.hidden) {
         [self.canvas stop];

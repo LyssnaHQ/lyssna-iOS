@@ -100,6 +100,8 @@ struct LyssnaSettings: Codable, Equatable {
     var cleanLinks = true
     var spotifyShareActions = true
     var collectLyricDiagnostics = false
+    var performancePauseCoverArt = false
+    var performancePauseOffscreen = false
     var reportLyssnaActivity = false
     var rememberSettingsPage = true
     var allowHiddenSettings = false
@@ -226,6 +228,8 @@ struct LyssnaSettings: Codable, Equatable {
         cleanLinks = value(.cleanLinks, cleanLinks)
         spotifyShareActions = value(.spotifyShareActions, spotifyShareActions)
         collectLyricDiagnostics = value(.collectLyricDiagnostics, collectLyricDiagnostics)
+        performancePauseCoverArt = value(.performancePauseCoverArt, performancePauseCoverArt)
+        performancePauseOffscreen = value(.performancePauseOffscreen, performancePauseOffscreen)
         reportLyssnaActivity = value(.reportLyssnaActivity, reportLyssnaActivity)
         rememberSettingsPage = value(.rememberSettingsPage, rememberSettingsPage)
         allowHiddenSettings = value(.allowHiddenSettings, allowHiddenSettings)
@@ -288,6 +292,8 @@ final class LyssnaPreferences: ObservableObject {
     static let playbackLyricsButtonKey = "Lyssna.playbar.lyrics"
     static let playbackCinemaKey = "Lyssna.playbar.cinema"
     static let playbackCreatorKey = "Lyssna.playbar.creator"
+    static let pauseCoverArtKey = "Lyssna.performance.pauseCoverArt"
+    static let pauseOffscreenKey = "Lyssna.performance.pauseOffscreen"
     private let defaults: UserDefaults
     let fonts = FontLibrary.shared
 
@@ -328,6 +334,10 @@ final class LyssnaPreferences: ObservableObject {
     }
 
     private func mirror(_ settings: LyssnaSettings) {
+        for (key, enabled) in [(Self.pauseCoverArtKey, settings.performancePauseCoverArt),
+                               (Self.pauseOffscreenKey, settings.performancePauseOffscreen)] {
+            if defaults.bool(forKey: key) != enabled { defaults.set(enabled, forKey: key) }
+        }
         let hiddenItems = settings.declutter.map(\.rawValue).sorted()
         if defaults.stringArray(forKey: "Lyssna.declutter") != hiddenItems {
             defaults.set(hiddenItems, forKey: "Lyssna.declutter")
