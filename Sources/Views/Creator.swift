@@ -511,7 +511,7 @@ struct CreatorScreen: View {
             }
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
-        .modifier(CreatorRecordingExport(request: $recordingExport))
+        .modifier(CreatorRecordingExport(session: session, request: $recordingExport))
         .confirmationDialog("Genius", isPresented: $showingGenius, titleVisibility: .visible) {
             ForEach(CreatorGenius.allCases) { mode in
                 if mode == .lyrics || !document.lines.isEmpty {
@@ -1458,7 +1458,8 @@ struct CreatorScreen: View {
                         if recordingExport?.take.id == take.id {
                             ProgressView().accessibilityLabel("Exporting audio")
                         } else {
-                            CreatorRecordingExportMenu(take: take, song: song, request: $recordingExport)
+                            CreatorRecordingExportMenu(take: take, song: song, writers: documentWithSongwriters.writers,
+                                                       request: $recordingExport)
                                 .labelStyle(.iconOnly)
                                 .buttonStyle(.borderless)
                         }

@@ -15,6 +15,7 @@ struct CreatorRecordingExport: ViewModifier {
         let take: CreatorTake
         let song: Song?
         let format: Format
+        var writers = [String]()
     }
 
     private struct Ready: Identifiable {
@@ -22,6 +23,7 @@ struct CreatorRecordingExport: ViewModifier {
         var id: URL { url }
     }
 
+    let session: LyssnaSession
     @Binding var request: Request?
     @State private var ready: Ready?
     @State private var directory: URL?
@@ -34,8 +36,15 @@ struct CreatorRecordingExport: ViewModifier {
                 let folder = URL.temporaryDirectory.appending(path: UUID().uuidString, directoryHint: .isDirectory)
                 do {
                     let embedded = current.song.flatMap { LocalArtwork.shared.submissionPNG(for: $0) }
+                    let fields: [TTMLMetadataField]
+                    if let song = current.song {
+                        fields = (try? await session.creatorSpotifyFields(for: song)) ?? TTMLMetadataField.spotifyFields(for: song)
+                    } else {
+                        fields = []
+                    }
+                    try Task.checkCancellation()
                     let process = Task.detached(priority: .userInitiated) {
-                        try await CreatorRecordingEncoder.export(current, embeddedCover: embedded, to: folder)
+                        try await CreatorRecordingEncoder.export(current, catalogue: fields, embeddedCover: embedded, to: folder)
                     }
                     let url = try await withTaskCancellationHandler {
                         try await process.value
@@ -66,13 +75,14 @@ struct CreatorRecordingExport: ViewModifier {
 struct CreatorRecordingExportMenu: View {
     let take: CreatorTake
     let song: Song?
+    var writers = [String]()
     @Binding var request: CreatorRecordingExport.Request?
 
     var body: some View {
         Menu("Export audio", systemImage: "square.and.arrow.up") {
             ShareLink(item: take.url) { Label("Original M4A", systemImage: "waveform") }
             ForEach(CreatorRecordingExport.Format.allCases) { format in
-                Button(format.title) { request = .init(take: take, song: song, format: format) }
+                Button(format.title) { request = .init(take: take, song: song, format: format, writers: writers) }
             }
         }
         .disabled(request != nil)
@@ -119,15 +129,13 @@ private enum CreatorRecordingEncoder {
 
     private static let artworkHTTP = LyricsHTTP()
 
-    static func export(_ request: CreatorRecordingExport.Request, embeddedCover: Data?, to folder: URL) async throws -> URL {
+    static func export(_ request: CreatorRecordingExport.Request, catalogue: [TTMLMetadataField],
+                       embeddedCover: Data?, to folder: URL) async throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let title = request.song?.displayName.stripped ?? ""
-        let stem = [title.isEmpty ? "Spotify recording" : title, clockText(request.take.offset)].joined(separator: " - ")
-        let safeName = stem.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
-        let url = folder.appending(path: String(safeName.prefix(120)) + "." + request.format.rawValue)
+        let url = folder.appending(path: try filename(request))
         let cover = await artwork(embeddedCover, url: request.song?.artwork)
         try Task.checkCancellation()
-        let tags = metadata(request)
+        let tags = metadata(request, catalogue: catalogue)
         if request.format == .mp3 || request.format == .ogg {
             try encodeCompressed(request, tags: tags, cover: cover, to: url)
             return url
@@ -211,21 +219,63 @@ private enum CreatorRecordingEncoder {
         guard output.length > 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    private static func metadata(_ request: CreatorRecordingExport.Request) -> [Tag] {
+    private static func filename(_ request: CreatorRecordingExport.Request) throws -> String {
+        let audio = try AVAudioFile(forReading: request.take.url)
+        let rate = audio.processingFormat.sampleRate
+        guard rate.isFinite, rate > 0, audio.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
+        let start = request.take.offset
+        let end = start + Double(audio.length) / rate
+        let duration = request.song?.duration ?? 0
+        let full = duration > 0 && start <= 0.02 && end >= duration - 0.02
+        func stamp(_ seconds: TimeInterval) -> String {
+            let milliseconds = Int((min(360_000, max(0, seconds)) * 1_000).rounded())
+            return String(format: "%02d:%02d.%03d", milliseconds / 60_000, milliseconds / 1_000 % 60, milliseconds % 1_000)
+        }
+        let range = full ? "" : " [\(stamp(start))–\(stamp(end))]"
+        let title = request.song?.displayName.stripped ?? ""
+        let ext = "." + request.format.rawValue
+        var stem = String((title.isEmpty ? "Spotify recording" : title).prefix(120))
+        while stem.utf8.count + range.utf8.count + ext.utf8.count > 240 { stem.removeLast() }
+        let filename = (stem.isEmpty ? "Spotify recording" : stem) + range
+        return filename.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
+            + ext
+    }
+
+    private static func metadata(_ request: CreatorRecordingExport.Request, catalogue: [TTMLMetadataField]) -> [Tag] {
         let song = request.song
+        let fields = Dictionary(grouping: catalogue, by: \.key)
+        func field(_ key: String, joinedBy separator: String = ", ") -> String? {
+            fields[key]?.map(\.value).joined(separator: separator)
+        }
         func tag(_ name: String, _ value: String?, _ id3: String? = nil, _ riff: String? = nil) -> Tag? {
             guard let value = value?.replacingOccurrences(of: "\0", with: "").stripped, !value.isEmpty else { return nil }
             return Tag(name: name, value: String(value.prefix(1_024)), id3: id3, riff: riff)
         }
+        let artists = song?.artistCredits?.map(\.name).filter { !$0.isEmpty } ?? []
+        let albumType = field("albumType")
+        let albumLink = song?.albumLink ?? field("spotifyAlbumId").flatMap { "spotify:album:\($0)".spotifyCatalogLink(kind: "album") }
         return [
             tag("TITLE", song?.title, "TIT2", "INAM"),
-            tag("ARTIST", song?.artist, "TPE1", "IART"),
+            tag("ARTIST", artists.isEmpty ? song?.artist : artists.joined(separator: ", "), "TPE1", "IART"),
             tag("ALBUM", song?.album, "TALB", "IPRD"),
-            tag("DATE", song?.releaseYear.map(String.init), "TDRC", "ICRD"),
+            tag("ALBUMARTIST", field("albumArtists"), "TPE2"),
+            tag("DATE", field("releaseDate") ?? song?.releaseYear.map(String.init), "TDRC", "ICRD"),
+            tag("TRACKNUMBER", field("trackNumber"), "TRCK", "ITRK"),
+            tag("DISCNUMBER", field("discNumber"), "TPOS"),
+            tag("TRACKTOTAL", field("trackTotal")),
+            tag("GENRE", field("genres", joinedBy: "; "), "TCON", "IGNR"),
+            tag("SONGWRITER", request.writers.joined(separator: ", ")),
+            tag("LABEL", field("label"), "TPUB"),
+            tag("COPYRIGHT", field("copyright", joinedBy: "; "), "TCOP", "ICOP"),
+            tag("PHONOGRAPHIC_COPYRIGHT", field("phonographicCopyright", joinedBy: "; ")),
+            tag("ALBUMTYPE", albumType),
+            tag("COMPILATION", albumType == "compilation" ? "1" : nil, "TCMP"),
             tag("ISRC", song?.recordingCode, "TSRC"),
-            tag("UPC", song?.upc),
+            tag("UPC", field("upc") ?? song?.upc),
+            tag("EAN", field("ean")),
+            tag("EXPLICIT", field("explicit").flatMap(Bool.init).map { $0 ? "1" : "0" }),
             tag("SPOTIFY_TRACK_URL", song?.link?.absoluteString, "WOAS"),
-            tag("SPOTIFY_ALBUM_URL", song?.albumLink?.absoluteString),
+            tag("SPOTIFY_ALBUM_URL", albumLink?.absoluteString),
             tag("LYSSNA_START_SECONDS", String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), request.take.offset)),
         ].compactMap { $0 }
     }

@@ -109,7 +109,7 @@ struct StoredDataScreen: View {
             coverFile = nil
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
-        .modifier(CreatorRecordingExport(request: $audioExport))
+        .modifier(CreatorRecordingExport(session: session, request: $audioExport))
     }
 
     private func refresh() async {
