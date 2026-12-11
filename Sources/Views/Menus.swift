@@ -602,6 +602,9 @@ struct TrackScreen: View {
     let session: LyssnaSession
     var hostActions: [HostAction: () -> Void] = [:]
     @Environment(\.dismiss) private var dismiss
+    @State private var exportingBeatSaber = false
+    @State private var beatSaberFile: LyssnaFile?
+    @State private var exportError: String?
 
     var body: some View {
         NavigationStack {
@@ -641,6 +644,18 @@ struct TrackScreen: View {
                         DisclosureGroup {
                             TrackCopyActions(song: session.identifiedSong ?? song)
                         } label: { Label("Copy", systemImage: "doc.on.doc") }
+                        let identified = session.identifiedSong ?? song
+                        if let document = session.timedLyrics(for: song.uri),
+                           song.spotifyID != nil || identified.recordingCode != nil || document.isrc?.normalizedISRC != nil {
+                            Button("Export lyrics for Beat Saber", systemImage: "square.and.arrow.up") {
+                                guard let data = LyricFiles.beatSaber(document, song: identified, playbackOffset: session.offset) else {
+                                    exportError = "Couldn’t export timed lyrics for this track."
+                                    return
+                                }
+                                beatSaberFile = LyssnaFile(data)
+                                exportingBeatSaber = true
+                            }
+                        }
                     }
                 }
                 LyssnaSection("Audio routes") {
@@ -678,6 +693,11 @@ struct TrackScreen: View {
             }
             .lyssnaPage("Track", close: { dismiss() })
         }
+        .fileExporter(isPresented: $exportingBeatSaber, document: beatSaberFile, contentType: .json,
+                      defaultFilename: "Beat Saber Lyrics") { result in
+            if case .failure(let error) = result { exportError = error.localizedDescription }
+        }
+        .lyssnaNotice("Export lyrics", message: $exportError)
     }
 
 }
@@ -800,6 +820,22 @@ private struct LyricFilesView: View {
                             export = LyssnaFile(Data(LyricFiles.ttml(record.document, song: record.song).utf8))
                             exportType = UTType(filenameExtension: "ttml", conformingTo: .xml) ?? .xml
                             exporting = true
+                        }
+                        if record.document.timing != .text, !record.document.instrumental,
+                           record.song.spotifyID != nil || record.song.recordingCode != nil ||
+                           record.document.isrc?.normalizedISRC != nil {
+                            Button("Export lyrics for Beat Saber", systemImage: "square.and.arrow.up") {
+                                let settings = session.preferences.values
+                                let offset = settings.offset + (settings.songOffsets[record.song.uri] ?? 0)
+                                guard let data = LyricFiles.beatSaber(record.document, song: record.song, playbackOffset: offset) else {
+                                    notice = "Couldn’t export timed lyrics for this track."
+                                    return
+                                }
+                                exportName = "Beat Saber Lyrics"
+                                export = LyssnaFile(data)
+                                exportType = .json
+                                exporting = true
+                            }
                         }
                         if record.original != nil {
                             Button("Export original file", systemImage: "doc") {

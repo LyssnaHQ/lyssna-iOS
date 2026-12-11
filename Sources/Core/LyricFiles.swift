@@ -219,6 +219,46 @@ enum LyricFiles {
         return ttml(portable, song: song)
     }
 
+    static func beatSaber(_ document: LyricDocument, song: Song, playbackOffset: TimeInterval) -> Data? {
+        struct Packet: Encodable {
+            struct Line: Encodable {
+                let start: Double
+                let end: Double
+                let text: String
+                let background: Bool
+
+                enum CodingKeys: String, CodingKey {
+                    case text, background
+                    case start = "start_ms"
+                    case end = "end_ms"
+                }
+            }
+            let uri: String?
+            let isrc: String?
+            let offsetMs: Double
+            let lines: [Line]
+        }
+
+        guard document.timing != .text, !document.instrumental else { return nil }
+        let uri = song.spotifyID.map { "spotify:track:" + $0 }
+        let isrc = song.recordingCode ?? document.isrc?.normalizedISRC
+        guard uri != nil || isrc != nil else { return nil }
+        let offset = (playbackOffset + document.offset) * 1_000
+        guard offset.isFinite else { return nil }
+        let lines = document.lines.lazy.compactMap { line -> Packet.Line? in
+            guard !line.text.stripped.isEmpty, line.start >= 0, line.end >= line.start else { return nil }
+            let start = (line.start * 1_000).rounded()
+            let end = (line.end * 1_000).rounded()
+            guard start.isFinite, end.isFinite else { return nil }
+            return Packet.Line(start: start, end: end, text: String(line.text.prefix(512)), background: line.backing)
+        }.prefix(2_000)
+        guard !lines.isEmpty else { return nil }
+        let packet = Packet(uri: uri, isrc: isrc, offsetMs: offset.rounded(), lines: Array(lines))
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
+        return try? encoder.encode(packet)
+    }
+
     static func ttml(_ document: LyricDocument, song: Song? = nil) -> String {
         func meta(_ key: String, _ value: String?) -> String {
             guard let value, !value.stripped.isEmpty else { return "" }
