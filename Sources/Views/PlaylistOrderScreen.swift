@@ -162,7 +162,7 @@ struct PlaylistOrderScreen: View {
     private func play(from index: Int) {
         guard let source, ordered.indices.contains(index) else { return }
         localCopy = nil
-        if playback.playPlaylist?(source, ordered, index) != true {
+        if playback.playPlaylist?(source, ordered, index, false) != true {
             notice = "Spotify couldn’t start playback in this order."
         }
     }
@@ -189,7 +189,7 @@ struct PlaylistOrderScreen: View {
             }
             var order = request.order
             order[request.index] = copy
-            if playback.playPlaylist?(request.playlist, order, request.index) != true {
+            if playback.playPlaylist?(request.playlist, order, request.index, initialLocalTrack != nil) != true {
                 notice = "Spotify couldn’t start this order with the local copy."
             } else if initialLocalTrack != nil {
                 onClose?()

@@ -42,7 +42,7 @@ enum HostAction: String {
     @ObservationIgnored var loadPlaylistLibrary: ((String, @escaping ([PlaylistLibraryEntry]) -> Void) -> Bool)?
     @ObservationIgnored var searchRecordings: ((String, @escaping ([[String: String]]) -> Void) -> Bool)?
     @ObservationIgnored var wrappedPlaylistLibrary: ((String, Bool, @escaping (Int) -> Void) -> Bool)?
-    @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int) -> Bool)?
+    @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int, Bool) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
     @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
     @ObservationIgnored var startDJPlaylist: ((String) -> Bool)?

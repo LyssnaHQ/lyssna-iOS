@@ -233,7 +233,7 @@ struct LocalRecordingMatch: Sendable {
         }
         guard matching.count == 1 else { return nil }
         let verified = matching[0].0
-        return PlaylistTrack(["uri": verified.uri, "title": verified.title, "artist": verified.artist])
+        return PlaylistTrack(["uri": verified.uri, "title": verified.title, "artist": verified.artist, "uid": track.uid])
     }
 
     private actor MusicBrainz {

@@ -21,14 +21,16 @@ final class LyssnaSpotifyBridge: NSObject {
 
     @objc(bindPlaylistLoad:play:)
     static func bindPlaylist(load: @escaping (String, @escaping ([[String: String]]) -> Void) -> Bool,
-                             play: @escaping (String, [[String: String]], Int) -> Bool) {
+                             play: @escaping (String, [[String: String]], Int, Bool) -> Bool) {
         session.playback.loadPlaylist = { uri, completion in
             load(uri) { rows in completion(rows.compactMap(PlaylistTrack.init)) }
         }
         session.playback.loadPlaylistLibrary = { uri, completion in
             load(uri) { rows in completion(rows.compactMap(PlaylistLibraryEntry.init)) }
         }
-        session.playback.playPlaylist = { uri, rows, index in play(uri, rows.map(\.hostRow), index) }
+        session.playback.playPlaylist = { uri, rows, index, preserveOptions in
+            play(uri, rows.map(\.hostRow), index, preserveOptions)
+        }
     }
 
     @objc(bindRecordingSearch:)

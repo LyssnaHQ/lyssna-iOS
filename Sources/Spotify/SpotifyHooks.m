@@ -9,7 +9,7 @@
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
-                   play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
+                   play:(BOOL (^)(NSString *, NSArray *, NSInteger, BOOL))play;
 + (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
 + (void)bindWrappedPlaylistLibrary:(BOOL (^)(NSString *, BOOL, void (^)(NSInteger)))library;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
@@ -257,6 +257,8 @@ static __weak id recordingSearchService;
 static __weak id playlistLibraryService;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
+static NSString *orderedContextURI;
+static NSString *orderedPlaylistURI;
 static NSString *narrationURI;
 static BOOL currentTrackPlaying;
 static IMP originalStateChanged;
@@ -497,7 +499,7 @@ static BOOL playHostContext(id context, id options) {
     return play && ((id (*)(id, SEL, id, id))play)(player, start, context, options);
 }
 
-static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
+static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index, NSString *playlist, BOOL preserveOptions) {
     if (rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
     Class contextClass = NSClassFromString(@"SPTPlayerContext");
     SEL create = NSSelectorFromString(@"contextWithTracks:");
@@ -507,37 +509,60 @@ static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
     if (!contextWithTracks || !trackClass) return NO;
 
     NSMutableArray *tracks = [NSMutableArray arrayWithCapacity:rows.count];
+    NSString *selectedUID = nil;
     for (NSDictionary *row in rows) {
         NSString *uri = row[@"uri"];
         if (!validPlaylistTrackURI(uri)) return NO;
         id track = [trackClass alloc];
         IMP initialize = checkedImplementation(track, initTrack, "@@:@@@@");
         if (!initialize) return NO;
-        NSString *uid = row[@"uid"];
-        track = ((PlaylistTrackInitializer)initialize)(track, initTrack, uri, nil, nil,
-                                                       uid.length ? uid : NSUUID.UUID.UUIDString);
+        NSString *uid = [row[@"uid"] length] ? row[@"uid"] : NSUUID.UUID.UUIDString;
+        track = ((PlaylistTrackInitializer)initialize)(track, initTrack, uri, nil, nil, uid);
         if (!track) return NO;
+        if (tracks.count == (NSUInteger)index) selectedUID = uid;
         [tracks addObject:track];
     }
 
     id context = ((id (*)(id, SEL, id))contextWithTracks)(contextClass, create, tracks);
     if (!context) return NO;
+    NSString *orderedURI = nil;
+    if (usesStateRestrictions && playlist.length) {
+        NSString *playlistID = [playlist substringFromIndex:@"spotify:playlist:".length];
+        NSString *uri = [NSString stringWithFormat:@"spotify:trackset:Lyssna %@ %@", playlistID, NSUUID.UUID.UUIDString];
+        if (writeObject(context, NSSelectorFromString(@"setURI:"), uri)) orderedURI = uri;
+    }
     id options = [NSClassFromString(@"SPTPlayOptions") new];
     if (!options) return NO;
-    if (rows.count > 1) {
+    if (rows.count > 1 || preserveOptions) {
         id override = [NSClassFromString(@"SPTPlayerOptionOverrides") new];
-        if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @NO) ||
-            !writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
+        id previous = preserveOptions ? readObject(controlledState(activePlayer), NSSelectorFromString(@"options")) : nil;
+        BOOL shuffle = readFlag(previous, NSSelectorFromString(@"shufflingContext"), NO);
+        if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @(shuffle))) return NO;
+        if (previous) {
+            BOOL repeatTrack = readFlag(previous, NSSelectorFromString(@"repeatingTrack"), NO);
+            BOOL repeatContext = !repeatTrack && readFlag(previous, NSSelectorFromString(@"repeatingContext"), NO);
+            if (!writeObject(override, NSSelectorFromString(@"setRepeatingTrack:"), @(repeatTrack)) ||
+                !writeObject(override, NSSelectorFromString(@"setRepeatingContext:"), @(repeatContext))) return NO;
+        }
+        if (!writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
     }
-    if (index != 0) {
+    if (index != 0 || preserveOptions) {
         SEL initSkip = NSSelectorFromString(@"initWithTrackIndex:");
         id skip = [NSClassFromString(@"SPTSkipToTrack") alloc];
         IMP initialize = checkedImplementation(skip, initSkip, "@@:@");
         if (!initialize) return NO;
         skip = ((PlaylistSkipInitializer)initialize)(skip, initSkip, @(index));
+        if (preserveOptions &&
+            (!writeObject(skip, NSSelectorFromString(@"setTrackUid:"), selectedUID) ||
+             !writeObject(skip, NSSelectorFromString(@"setTrackUri:"), rows[(NSUInteger)index][@"uri"]))) return NO;
         if (!skip || !writeObject(options, NSSelectorFromString(@"setSkipTo:"), skip)) return NO;
     }
-    return playHostContext(context, options);
+    if (!playHostContext(context, options)) return NO;
+    if (orderedURI) {
+        orderedContextURI = orderedURI;
+        orderedPlaylistURI = playlist;
+    }
+    return YES;
 }
 
 static BOOL startDJPlaylist(NSString *uri) {
@@ -689,11 +714,11 @@ static void bindPlayback(void) {
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
             return fetchHostContent(uri, completion);
-        } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index) {
-            return validPlaylistURI(uri) && playOrderedTracks(rows, index);
+        } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index, BOOL preserveOptions) {
+            return validPlaylistURI(uri) && playOrderedTracks(rows, index, uri, preserveOptions);
         }];
         [LyssnaSpotifyBridge bindTrackPlayback:^BOOL(NSString *uri) {
-            return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0);
+            return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0, nil, NO);
         }];
         if (usesStateRestrictions) {
             [LyssnaSpotifyBridge bindRecordingSearch:^BOOL(NSString *query, void (^completion)(NSArray *)) {
@@ -779,6 +804,9 @@ static void publishPlayback(id state) {
     }
     setText(context, @"playback", stringValue(readObject(state, NSSelectorFromString(@"playbackId"))));
     NSString *playlist = stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
+    if (orderedContextURI && [[playlist stringByRemovingPercentEncoding] isEqualToString:orderedContextURI]) {
+        playlist = orderedPlaylistURI;
+    }
     if (validPlaylistURI(playlist)) context[@"playlist"] = playlist;
     [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue context:context];
 }
