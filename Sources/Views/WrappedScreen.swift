@@ -191,15 +191,27 @@ struct WrappedScreen: View {
     }
 
     private func move(_ step: Int) {
-        guard let recap, recap.stories.indices.contains(index + step) else { return }
-        resetPlayback()
-        index += step
+        let destination = index + step
+        guard let recap, recap.stories.indices.contains(destination) else { return }
+        let next = recap.stories[destination]
+        let following = recap.stories.dropFirst(destination + 1).first
+        let continuingGroup = playingStories && playStorySoundtracks && story?.audioGroup?.isEmpty == false &&
+            story?.audioGroup == next.audioGroup && next.quiz == nil && next.timeMachine == nil &&
+            !next.hasListeningPlaceScene && next.videoURL == nil && WrappedArtistPack(story: next, next: following) == nil
+        let nextClip = recap.campaignClip(at: destination)
+        let continueSoundtrack = continuingGroup && ownsSpotifySoundtrack && nextClip == nil &&
+            soundtrack == recap.soundtrack(at: destination)
+        let continuePreview = continuingGroup && playingPreview && nextClip != nil &&
+            (player?.currentItem?.asset as? AVURLAsset)?.url == nextClip
+        resetPlayback(keepAudio: continueSoundtrack || continuePreview)
+        index = destination
         if playingStories { startStoryAudio() }
     }
 
     private func toggleStories() {
         if playingStories {
             pauseStoryClock()
+            pauseStoryAudio()
         } else {
             if let story, storyElapsed >= story.duration { storyElapsed = 0 }
             playingStories = true
@@ -220,7 +232,11 @@ struct WrappedScreen: View {
             if let selected = selectedYear(in: timeline).song { playStoryTrack(selected) }
             return
         }
-        let track = story.quiz?.revealSong ?? story.soundtrack
+        if story.quiz == nil, let clip = recap?.campaignClip(at: index) {
+            togglePreview(clip)
+            return
+        }
+        let track = story.quiz?.revealSong ?? recap?.soundtrack(at: index)
         if let track, track.link != nil, playback.playTrack != nil {
             soundtrack = track
         } else {
@@ -235,9 +251,11 @@ struct WrappedScreen: View {
         playingPreview = false
     }
 
-    private func resetPlayback() {
-        pauseStoryAudio()
-        player = nil
+    private func resetPlayback(keepAudio: Bool = false) {
+        if !keepAudio {
+            pauseStoryAudio()
+            player = nil
+        }
         answer = nil
         yearIndex = 0
         storyElapsed = 0
@@ -345,9 +363,10 @@ struct WrappedScreen: View {
             }
             if !story.hasListeningPlaceScene, story.timeMachine == nil, artistPack == nil {
                 tracks(story.songs ?? story.scene?.tracks ?? [])
-                if story.quiz == nil, story.videoURL == nil, let track = story.soundtrack { soundtrackButton(track) }
+                if story.quiz == nil, story.videoURL == nil, recap?.campaignClip(at: index) == nil,
+                   let track = recap?.soundtrack(at: index) { soundtrackButton(track) }
             }
-            if story.timeMachine == nil, artistPack == nil, let audio = story.preview {
+            if story.timeMachine == nil, artistPack == nil, let audio = recap?.campaignClip(at: index) ?? story.preview {
                 Button(playingPreview ? "Pause preview" : "Play preview", systemImage: playingPreview ? "pause" : "play") {
                     togglePreview(audio)
                 }

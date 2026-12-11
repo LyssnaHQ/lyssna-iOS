@@ -5,6 +5,41 @@ struct WrappedRecap: Decodable, Equatable {
     var version: Int
     var stories: [Story]
 
+    private(set) var campaign2026 = false
+
+    enum CodingKeys: String, CodingKey { case format, version, stories }
+
+    func soundtrack(at index: Int) -> Track? {
+        guard stories.indices.contains(index) else { return nil }
+        let story = stories[index]
+        if let own = story.soundtrack { return own }
+        guard let group = story.audioGroup, !group.isEmpty else { return nil }
+        for previous in stories[..<index].reversed() {
+            guard previous.audioGroup == group else { break }
+            if let audio = previous.audio, audio.link != nil { return audio }
+        }
+        return nil
+    }
+
+    func campaignClip(at index: Int) -> URL? {
+        guard stories.indices.contains(index) else { return nil }
+        let story = stories[index]
+        guard story.audio == nil else { return nil }
+        if let explicit = Self.media(story.audioUrl) { return explicit }
+        guard campaign2026, let group = story.audioGroup, let clip = Self.campaignAudio2026[group] else { return nil }
+        return LyricsHTTP.url(host: "campaigns-service.spotifycdn.com", path: "/wrapped-2026/tracks/\(clip).mp3")
+    }
+
+    private static let campaignAudio2026 = [
+        "listening-age": "listening-age-intro-109bd5af6cc38980e675a9a48fe3e43f",
+        "relationship-status-intro": "relationship-status-intro-1419eef0051f5ccb5eea034ff2aadeae",
+        "relationship-status-reveal": "relationship-status-reveal-sound-d48c8c6142a2d83806af048c6987765d",
+        "wrapped-places": "listening-places-intro-track-393e279d34573d4648808c25b17522a4",
+        "artist-cards": "artist-cards-intro-1b02c21611170620f0e5a410b59cb02c",
+        "wrapped-twin-intro": "wrapped-twin-intro-4d117ca4020ee3368c53d37a28c1e50f",
+        "time-machine": "time-machine-intro-eaa82da783a1c9d82cba5ac4aa15f96a",
+    ]
+
     struct Story: Decodable, Equatable {
         var id: String
         var label: String?
@@ -22,6 +57,7 @@ struct WrappedRecap: Decodable, Equatable {
         var pack: Pack?
         var audio: Track?
         var audioUrl: String?
+        var audioGroup: String?
         var video: Video?
         var scene: Scene?
         var save: Playlist?
@@ -32,6 +68,7 @@ struct WrappedRecap: Decodable, Equatable {
             case id, label, summary, background, accent, number, texture, lines, facts, songs, pictures, tiers
             case quiz, pack, audio, video, scene, save, cards
             case audioUrl = "audio_url"
+            case audioGroup = "audio_group"
         }
 
         var preview: URL? {
@@ -40,7 +77,11 @@ struct WrappedRecap: Decodable, Equatable {
         }
         var soundtrack: Track? {
             if let audio, audio.link != nil { return audio }
-            return scene?.tracks?.first { $0.link != nil } ?? songs?.first { $0.link != nil }
+            let tracks = songs ?? []
+            return scene?.tracks?.first { $0.link != nil }
+                ?? tracks.first { $0.startMs != nil && $0.link != nil }
+                ?? tracks.first { $0.preview != nil && $0.link != nil }
+                ?? tracks.first { $0.link != nil }
         }
         var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
         var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
@@ -356,6 +397,10 @@ struct WrappedRecap: Decodable, Equatable {
         recap.stories = Array(recap.stories.prefix(100).filter { !$0.id.stripped.isEmpty })
         guard !recap.stories.isEmpty else { throw LyricsServiceError.unavailable("This recap has no stories.") }
         for index in recap.stories.indices { recap.stories[index].normalize() }
+        recap.campaign2026 = recap.stories.contains {
+            guard let texture = media($0.texture) else { return false }
+            return texture.host == "campaigns-service.spotifycdn.com" && texture.path.hasPrefix("/wrapped-2026/")
+        }
         return recap
     }
 
