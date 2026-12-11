@@ -54,6 +54,7 @@ private extension LyricDocument {
     }
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
+    private var canvasFrame: (track: String, url: URL, seconds: TimeInterval)?
     private var motionCoverRemote: URL?
     private(set) var winterSchedule: WinterSchedule?
     private(set) var syncVersions: LyricSyncVersions?
@@ -880,9 +881,20 @@ private extension LyricDocument {
         displayedSong = song?.uri
         document = nil
         motionCover = song?.motionCover
+        canvasFrame = nil
         motionCoverRemote = nil
         winterSchedule = nil
         state = song == nil ? .noSong : .loading
+    }
+
+    func heldCanvasFrame(for song: Song?) -> TimeInterval? {
+        guard let song, let canvasFrame, canvasFrame.track == song.uri, canvasFrame.url == song.canvas else { return nil }
+        return canvasFrame.seconds
+    }
+
+    func holdCanvasFrame(_ seconds: TimeInterval?, for song: Song) {
+        guard let url = song.canvas, playback.song?.uri == song.uri, playback.song?.canvas == url else { return }
+        canvasFrame = seconds.flatMap { $0.isFinite && $0 >= 0 ? (song.uri, url, $0) : nil }
     }
 
     private func isCurrent(_ request: Request) -> Bool {

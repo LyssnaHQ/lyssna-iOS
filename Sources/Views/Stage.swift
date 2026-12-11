@@ -306,7 +306,7 @@ private struct StageView: View {
                 StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
                               videoOverride: settings.showArtwork && mode != .floating ? artworkClip : nil,
                               brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
-                              videoInArtworkLane: splitVideo)
+                              videoInArtworkLane: splitVideo, canvasFrame: session.heldCanvasFrame(for: song))
                     .overlay(alignment: .bottom) {
                         if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let song {
                             LyricAudioVisualizer(session: session, song: song, opacity: settings.pulseOpacity,
@@ -677,7 +677,8 @@ private struct StageView: View {
         .background {
             if let clip {
                 StageVideoArtwork(url: clip, song: song, playing: session.playback.playing,
-                                  edge: settings.artworkOnRight ? .trailing : .leading)
+                                  edge: settings.artworkOnRight ? .trailing : .leading,
+                                  heldFrame: clip == song?.canvas ? session.heldCanvasFrame(for: song) : nil)
             }
         }
     }

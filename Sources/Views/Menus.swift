@@ -358,6 +358,15 @@ struct SettingsScreen: View {
                     settingToggle("lyrics_hide_npv_empty", "Hide Lyssna card without lyrics", isOn: $preferences.values.hideEmptyNowPlayingLyrics)
                 }
                 settingToggle("canvas_lyrics", "Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
+                if let song = session.playback.song, let canvas = song.canvas {
+                    setting("canvas-frame", "Canvas frame") {
+                        CanvasFramePicker(url: canvas, heldFrame: Binding(
+                            get: { session.heldCanvasFrame(for: song) },
+                            set: { session.holdCanvasFrame($0, for: song) }
+                        ))
+                        .id(canvas)
+                    }
+                }
                 setting("apple_animated_artwork", "Apple Music animated artwork") {
                     Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
                         ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }

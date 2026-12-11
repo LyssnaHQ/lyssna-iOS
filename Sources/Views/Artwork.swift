@@ -75,6 +75,7 @@ struct StageBackdrop: View {
     var extraBlur = 0.0
     var videoInArtworkLane = false
     var playingVideo = true
+    var canvasFrame: TimeInterval?
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
@@ -92,7 +93,7 @@ struct StageBackdrop: View {
                         let clip = videoOverride ?? (background == .canvas ? song?.canvas : motionCover ?? song?.motionCover)
                         image(blur: 32, size: proxy.size)
                         if let clip, !reduceMotion, scenePhase == .active {
-                            ArtworkLoop(url: clip, playing: playingVideo)
+                            ArtworkLoop(url: clip, playing: playingVideo, heldFrame: clip == song?.canvas ? canvasFrame : nil)
                                 .blur(radius: extraBlur * 45)
                                 .brightness(brightness - 1)
                         }
@@ -177,6 +178,7 @@ struct StageVideoArtwork: View {
     let song: Song?
     let playing: Bool
     let edge: Edge.Set
+    var heldFrame: TimeInterval?
 
     var body: some View {
         GeometryReader { geometry in
@@ -185,7 +187,7 @@ struct StageVideoArtwork: View {
             ZStack {
                 CoverArt(song: song, radius: 0)
                     .frame(width: max(geometry.size.width, geometry.size.height))
-                ArtworkLoop(url: url, playing: playing)
+                ArtworkLoop(url: url, playing: playing, heldFrame: heldFrame)
                     .frame(width: geometry.size.width, height: geometry.size.height)
                 LinearGradient(stops: [
                     .init(color: .clear, location: 0.40),
@@ -242,6 +244,8 @@ struct ArtworkLoop: View {
     let url: URL
     var playing = true
     var followsArtworkPreference = true
+    var heldFrame: TimeInterval?
+    var onTime: ((TimeInterval) -> Void)?
     @Environment(\.scenePhase) private var phase
     @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
     @State private var visible = true
@@ -250,8 +254,56 @@ struct ArtworkLoop: View {
         if followsArtworkPreference && pauseCoverArt {
             Color.clear
         } else {
-            ArtworkPlayerSurface(url: url, playing: playing && visible && phase == .active)
+            ArtworkPlayerSurface(url: url, playing: playing && visible && phase == .active,
+                                 heldFrame: heldFrame, onTime: onTime)
                 .modifier(OffscreenAnimationVisibility(visible: $visible))
+        }
+    }
+}
+
+struct CanvasFramePicker: View {
+    let url: URL
+    @Binding var heldFrame: TimeInterval?
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
+    @State private var frameLimit: TimeInterval?
+    @State private var playhead: TimeInterval = 0
+
+    var body: some View {
+        DisclosureGroup("Canvas frame") {
+            VStack(alignment: .leading, spacing: 8) {
+                ArtworkLoop(url: url, playing: !reduceMotion, followsArtworkPreference: false,
+                            heldFrame: heldFrame, onTime: { playhead = $0 })
+                    .frame(height: 152)
+                    .frame(maxWidth: .infinity)
+                    .background(LyssnaColor.ink)
+                    .clipShape(.rect(cornerRadius: LyssnaSurface.corner))
+                    .accessibilityHidden(true)
+                if let frameLimit {
+                    if frameLimit > 0 {
+                        LyssnaRange(title: "Canvas frame", value: Binding(
+                            get: { min(frameLimit, heldFrame ?? playhead) },
+                            set: { heldFrame = $0 }
+                        ), range: 0...frameLimit, step: 0.01) {
+                            "\($0.formatted(.number.precision(.fractionLength(2)))) s"
+                        }
+                        if heldFrame != nil {
+                            Button("Resume Canvas", systemImage: "play") { heldFrame = nil }
+                                .buttonStyle(.borderless)
+                        }
+                    } else {
+                        Text("Canvas frame unavailable").foregroundStyle(.secondary)
+                    }
+                } else {
+                    ProgressView("Loading Canvas")
+                }
+            }
+            .padding(.top, 8)
+            .task(id: url) {
+                guard frameLimit == nil else { return }
+                let duration = try? await AVURLAsset(url: url).load(.duration).seconds
+                guard !Task.isCancelled else { return }
+                frameLimit = duration.flatMap { $0.isFinite && $0 > 0 ? max(0, ceil($0 * 100) - 1) / 100 : nil } ?? 0
+            }
         }
     }
 }
@@ -259,16 +311,19 @@ struct ArtworkLoop: View {
 private struct ArtworkPlayerSurface: UIViewRepresentable {
     let url: URL
     let playing: Bool
+    let heldFrame: TimeInterval?
+    let onTime: ((TimeInterval) -> Void)?
 
     func makeUIView(context: Context) -> ArtworkPlayerView {
         let view = ArtworkPlayerView()
-        view.setURL(url)
-        view.setPlaying(playing)
+        updateUIView(view, context: context)
         return view
     }
 
     func updateUIView(_ uiView: ArtworkPlayerView, context: Context) {
         uiView.setURL(url)
+        uiView.setHeldFrame(heldFrame)
+        uiView.observeTime(onTime)
         uiView.setPlaying(playing)
     }
 
@@ -284,6 +339,11 @@ final class ArtworkPlayerView: UIView {
     private var looper: AVPlayerLooper?
     private var readiness: NSKeyValueObservation?
     private var playbackRequested = false
+    private var heldFrame: TimeInterval?
+    private var currentItemObservation: NSKeyValueObservation?
+    private var frameReadiness: NSKeyValueObservation?
+    private var timeObservation: Any?
+    private var timeChanged: ((TimeInterval) -> Void)?
 
     @objc(setArtworkURL:)
     func setURL(_ url: URL) {
@@ -313,6 +373,59 @@ final class ArtworkPlayerView: UIView {
         updatePlayback()
     }
 
+    func setHeldFrame(_ seconds: TimeInterval?) {
+        guard heldFrame != seconds else { return }
+        heldFrame = seconds
+        updatePlayback()
+        guard let player = playerLayer.player, seconds != nil else {
+            currentItemObservation = nil
+            frameReadiness = nil
+            playerLayer.player?.currentItem?.cancelPendingSeeks()
+            return
+        }
+        if currentItemObservation == nil {
+            currentItemObservation = player.observe(\.currentItem, options: [.new]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.watchHeldItem() }
+            }
+        }
+        watchHeldItem()
+    }
+
+    private func watchHeldItem() {
+        frameReadiness = nil
+        guard heldFrame != nil, let item = playerLayer.player?.currentItem else { return }
+        if item.status == .readyToPlay {
+            seekToHeldFrame()
+        } else {
+            frameReadiness = item.observe(\.status, options: [.new, .initial]) { [weak self] _, _ in
+                DispatchQueue.main.async { self?.seekToHeldFrame() }
+            }
+        }
+    }
+
+    private func seekToHeldFrame() {
+        guard let heldFrame, let player = playerLayer.player,
+              let item = player.currentItem, item.status == .readyToPlay else { return }
+        let duration = item.duration.seconds
+        let target = duration.isFinite ? min(heldFrame, max(0, duration - 0.01)) : heldFrame
+        item.cancelPendingSeeks()
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    func observeTime(_ change: ((TimeInterval) -> Void)?) {
+        timeChanged = change
+        guard let player = playerLayer.player else { return }
+        if change == nil, let timeObservation {
+            player.removeTimeObserver(timeObservation)
+            self.timeObservation = nil
+        } else if change != nil, timeObservation == nil {
+            timeObservation = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.1, preferredTimescale: 600),
+                                                              queue: .main) { [weak self] time in
+                if time.seconds.isFinite { self?.timeChanged?(time.seconds) }
+            }
+        }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         updatePlayback()
@@ -320,13 +433,17 @@ final class ArtworkPlayerView: UIView {
 
     private func updatePlayback() {
         guard let player = playerLayer.player else { return }
-        let playing = playbackRequested && window != nil
+        let playing = playbackRequested && window != nil && heldFrame == nil
         if playing && player.timeControlStatus == .paused { player.play() }
         else if !playing && player.timeControlStatus != .paused { player.pause() }
     }
 
     @objc
     func stop() {
+        observeTime(nil)
+        heldFrame = nil
+        currentItemObservation = nil
+        frameReadiness = nil
         playbackRequested = false
         readiness = nil
         playerLayer.opacity = 0

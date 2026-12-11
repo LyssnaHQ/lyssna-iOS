@@ -291,7 +291,8 @@ struct SpotifyLyricsSurface: View {
                                       background: useMotion && session.playback.playing ? .animated : .staticArt,
                                       videoOverride: clip, brightness: settings.backgroundBrightness,
                                       extraBlur: clip == nil ? settings.backgroundBlur : max(0.6, settings.backgroundBlur),
-                                      playingVideo: session.playback.playing)
+                                      playingVideo: session.playback.playing,
+                                      canvasFrame: session.heldCanvasFrame(for: request.song))
                     }
                 }
                 .clipShape(RoundedRectangle(cornerRadius: 18))
