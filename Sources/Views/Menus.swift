@@ -311,6 +311,10 @@ struct SettingsScreen: View {
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
                 Toggle("Crossfade artwork", isOn: $preferences.values.coverCrossfade)
                 Toggle("Artwork backdrop in Now Playing", isOn: $preferences.values.nowPlayingAmbience)
+                Toggle("Hide Lyssna lyrics in Now Playing", isOn: $preferences.values.hideNowPlayingLyrics)
+                if !preferences.values.hideNowPlayingLyrics {
+                    Toggle("Hide Lyssna card without lyrics", isOn: $preferences.values.hideEmptyNowPlayingLyrics)
+                }
                 Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
                 Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
                     ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }

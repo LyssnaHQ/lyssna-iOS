@@ -5,10 +5,15 @@ import UIKit
 final class SpotifyLyricsMount: UIView {
     private let hosting: UIHostingController<SpotifyLyricsSurface>
     private let compact: Bool
+    private var replacing: Bool
     private weak var nativeView: UIView?
     private let nativeLifetime = NativeLifetime()
     private var obscured = [ObjectIdentifier: OriginalSubview]()
     private var backgrounds = [ObjectIdentifier: OriginalBackground]()
+
+    private final class Visibility {
+        weak var mount: SpotifyLyricsMount?
+    }
 
     private final class NativeLifetime: UIView {
         weak var mount: SpotifyLyricsMount?
@@ -57,10 +62,15 @@ final class SpotifyLyricsMount: UIView {
 
     init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void) {
         self.compact = compact
-        hosting = UIHostingController(rootView: SpotifyLyricsSurface(session: session, compact: compact, open: open))
+        replacing = compact || SpotifyLyricsSurface.replacesCard(session, settings: session.preferences.values)
+        let visibility = Visibility()
+        hosting = UIHostingController(rootView: SpotifyLyricsSurface(session: session, compact: compact, open: open) { visible in
+            visibility.mount?.setReplacing(visible)
+        })
         super.init(frame: .zero)
+        visibility.mount = self
         backgroundColor = .clear
-        isUserInteractionEnabled = !compact
+        isUserInteractionEnabled = !compact && replacing
         autoresizingMask = compact ? [] : [.flexibleWidth, .flexibleHeight]
         nativeLifetime.isUserInteractionEnabled = false
         hosting.overrideUserInterfaceStyle = .dark
@@ -101,7 +111,20 @@ final class SpotifyLyricsMount: UIView {
         if hosting.view.frame != bounds { hosting.view.frame = bounds }
         if container.subviews.last !== self { container.bringSubviewToFront(self) }
 
-        if let cardCell, cardCell.contentView === container {
+        if replacing { obscureNative() }
+    }
+
+    private func setReplacing(_ visible: Bool) {
+        guard replacing != visible else { return }
+        replacing = visible
+        isUserInteractionEnabled = !compact && visible
+        if visible { obscureNative() }
+        else { restoreAppearance() }
+    }
+
+    private func obscureNative() {
+        guard let native = nativeView, let container = superview else { return }
+        if !compact, let cardCell = enclosingCell(for: native), cardCell.contentView === container {
             for view in container.subviews where view !== self { obscure(view) }
             clearBackground(of: container)
             clearBackground(of: cardCell)
@@ -150,11 +173,15 @@ final class SpotifyLyricsMount: UIView {
     }
 
     private func restore() {
+        restoreAppearance()
+        removeHostingParent()
+    }
+
+    private func restoreAppearance() {
         for entry in obscured.values { entry.restore() }
         for entry in backgrounds.values { entry.restore() }
         obscured.removeAll()
         backgrounds.removeAll()
-        removeHostingParent()
     }
 
     private func removeHostingParent() {
@@ -169,33 +196,44 @@ struct SpotifyLyricsSurface: View {
     let session: LyssnaSession
     let compact: Bool
     let open: () -> Void
+    let onVisibilityChange: (Bool) -> Void
     @ObservedObject private var preferences: LyssnaPreferences
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
 
-    init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void) {
+    init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void, onVisibilityChange: @escaping (Bool) -> Void) {
         self.session = session
         self.compact = compact
         self.open = open
+        self.onVisibilityChange = onVisibilityChange
         _preferences = ObservedObject(wrappedValue: session.preferences)
+    }
+
+    static func replacesCard(_ session: LyssnaSession, settings: LyssnaSettings) -> Bool {
+        guard !settings.hideNowPlayingLyrics, session.playback.song != nil, session.document?.instrumental != true else { return false }
+        return !settings.hideEmptyNowPlayingLyrics || session.state == .loading || session.document?.lines.isEmpty == false
     }
 
     var body: some View {
         let settings = preferences.values
         let request = session.request
-        let lyrics = session.lyricsForDisplay(settings)
+        let replacing = compact || Self.replacesCard(session, settings: settings)
+        let loading = compact || !settings.hideNowPlayingLyrics ? request : nil
+        let lyrics = replacing ? session.lyricsForDisplay(settings) : nil
         let offset = session.offset + (lyrics?.offset ?? 0)
         let reviewing = session.reviewingLyrics(settings)
         let rainbow = settings.effects.contains(.rainbow) && !reviewing
-        let useArtwork = !compact && settings.nowPlayingAmbience && !reduceTransparency && request.song != nil
+        let useArtwork = replacing && !compact && settings.nowPlayingAmbience && !reduceTransparency && request.song != nil
         let useMotion = useArtwork && !settings.reduceLyricMotion && !reduceMotion && !pauseCoverArt
         let canvas = useMotion && settings.showCanvas ? request.song?.canvas : nil
         let useAppleArtwork = useMotion && settings.appleArtworkPlacement != .off && canvas == nil
         let motionRequest = useAppleArtwork && scenePhase == .active ? request.song : nil
         Group {
-            if session.playback.narrating {
+            if !replacing {
+                Color.clear.accessibilityHidden(true)
+            } else if session.playback.narrating {
                 DJInterlude(playing: session.playback.playing, compact: compact)
             } else if compact {
                 if let lyrics, lyrics.timing != .text, !lyrics.instrumental {
@@ -259,9 +297,12 @@ struct SpotifyLyricsSurface: View {
             }
         }
         .id(request.song?.uri)
+        .onChange(of: replacing, initial: true) { _, visible in onVisibilityChange(visible) }
         .environment(\.lyssnaMotionDisabled, settings.reduceLyricMotion)
-        .modifier(LyssnaVisiblePlay(session: session, enabled: settings.reportLyssnaActivity))
-        .task(id: request) { await session.load(request) }
+        .modifier(LyssnaVisiblePlay(session: session, enabled: replacing && settings.reportLyssnaActivity))
+        .task(id: loading) {
+            if let loading { await session.load(loading) }
+        }
         .task(id: motionRequest) {
             if let motionRequest { await session.loadMotionCover(for: motionRequest) }
         }
