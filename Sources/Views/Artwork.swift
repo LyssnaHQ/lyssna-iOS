@@ -50,6 +50,7 @@ struct StageBackdrop: View {
     var song: Song?
     var background: StageBackground
     var motionCover: URL?
+    var videoOverride: URL?
     var brightness = 1.0
     var extraBlur = 0.0
     var videoInArtworkLane = false
@@ -63,8 +64,8 @@ struct StageBackdrop: View {
                 LyssnaColor.ink
                 if background != .none && !reduceTransparency {
                     wash.brightness(brightness - 1)
-                    if !videoInArtworkLane && (background == .canvas || background == .motionCover) {
-                        let clip = background == .canvas ? song?.canvas : motionCover ?? song?.motionCover
+                    if !videoInArtworkLane && (videoOverride != nil || background == .canvas || background == .motionCover) {
+                        let clip = videoOverride ?? (background == .canvas ? song?.canvas : motionCover ?? song?.motionCover)
                         image(blur: 32, size: proxy.size)
                         if let clip, !reduceMotion, scenePhase == .active {
                             ArtworkLoop(url: clip)
@@ -78,7 +79,7 @@ struct StageBackdrop: View {
                                 image(blur: 53, size: proxy.size, drift: phase)
                             }
                         } else {
-                            image(blur: background == .cover ? 0 : 52, size: proxy.size)
+                            image(blur: background == .cover || background == .artist ? 0 : 52, size: proxy.size)
                         }
                     }
 
@@ -112,7 +113,7 @@ struct StageBackdrop: View {
     }
 
     @ViewBuilder private func image(blur: CGFloat, size: CGSize, drift: Double? = nil) -> some View {
-        if let art = song?.artwork {
+        if let art = (background == .artist ? song?.artistArtwork : nil) ?? song?.artwork {
             AsyncImage(url: art) { phase in
                 if let image = phase.image {
                     image.resizable().scaledToFill()

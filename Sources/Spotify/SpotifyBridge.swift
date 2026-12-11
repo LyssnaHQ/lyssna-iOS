@@ -147,18 +147,19 @@ final class LyssnaSpotifyBridge: NSObject {
                 return SongArtist(name: name, uri: entry["uri"])
             }
         }
-        if let artwork = track["artwork"] as? String {
-            if artwork.hasPrefix("spotify:image:") {
-                let id = artwork.dropFirst("spotify:image:".count)
-                if id.utf8.count == 40, id.utf8.allSatisfy({ (48...57).contains($0) || (65...70).contains($0) || (97...102).contains($0) }) {
-                    song.artwork = URL(string: "https://i.scdn.co/image/\(id)")
-                }
-            } else {
-                song.artwork = webURL(artwork)
-            }
-        }
+        song.artwork = artworkURL(track["artwork"])
         song.canvas = webURL(track["canvas"])
+        song.artistArtwork = artworkURL(track["artistArtwork"])
         return song
+    }
+
+    private static func artworkURL(_ value: Any?) -> URL? {
+        guard let text = value as? String else { return nil }
+        let prefix = "spotify:image:"
+        guard text.hasPrefix(prefix) else { return webURL(text) }
+        let id = text.dropFirst(prefix.count)
+        guard id.wholeMatch(of: #/[a-fA-F0-9]{40}/#) != nil else { return nil }
+        return LyricsHTTP.url(host: "i.scdn.co", path: "/image/\(id)")
     }
 
     private static func webURL(_ value: Any?) -> URL? {

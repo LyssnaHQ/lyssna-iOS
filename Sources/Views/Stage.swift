@@ -83,7 +83,8 @@ struct LyssnaRoot: View {
         let settings = preferences.values
         if initialScreen != .lyrics || !settings.showArtwork || motionDisabled { return false }
         if settings.background == .motionCover { return true }
-        return settings.background == .animated && settings.showMotionCovers
+        if settings.appleArtworkPlacement == .cover { return true }
+        return settings.background == .animated && settings.appleArtworkPlacement == .canvas
             && (!settings.showCanvas || session.playback.song?.canvas == nil)
     }
 
@@ -151,7 +152,7 @@ private struct StageView: View {
         case .motionCover: return motionCover
         case .animated:
             if settings.showCanvas, let canvas = song?.canvas { return canvas }
-            return settings.showMotionCovers ? motionCover : nil
+            return settings.appleArtworkPlacement == .canvas ? motionCover : nil
         default: return nil
         }
     }
@@ -207,6 +208,7 @@ private struct StageView: View {
             .simultaneousGesture(TapGesture().onEnded { revealControls() }, including: mode == .cinema ? .all : .none)
             .background {
                 StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
+                              videoOverride: settings.showArtwork && mode != .floating ? artworkClip : nil,
                               brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
                               videoInArtworkLane: splitVideo)
                     .overlay(alignment: .bottom) {
@@ -264,7 +266,7 @@ private struct StageView: View {
             if !wide, let song {
                 HStack(spacing: 10) {
                     if settings.showArtwork {
-                        CoverArt(song: song, radius: 5)
+                        CoverArt(song: song, radius: 5, motion: albumMotionCover, playing: session.playback.playing)
                             .frame(width: 39, height: 39)
                     }
                     songLabel(song, expanded: false)
@@ -462,7 +464,7 @@ private struct StageView: View {
         return VStack(alignment: mirror ? .trailing : .leading, spacing: height < 500 ? 7 : 13) {
             Spacer(minLength: 0)
             if clip == nil {
-                CoverArt(song: song, radius: 9)
+                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing)
                     .frame(width: min(width - gutter * 2, height * (height < 500 ? 0.39 : 0.58), 466))
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, height < 500 ? 0 : 6)
@@ -480,6 +482,10 @@ private struct StageView: View {
                                   edge: settings.artworkOnRight ? .trailing : .leading)
             }
         }
+    }
+
+    private var albumMotionCover: URL? {
+        settings.appleArtworkPlacement == .cover && !reduceMotion ? motionCover : nil
     }
 
     private var lyricColumn: some View {
@@ -654,7 +660,7 @@ private struct StageView: View {
         let maxY = max(0, (size.height - 240) / 2 - 18)
         return ZStack {
             if let song, settings.showArtwork {
-                CoverArt(song: song, radius: 9)
+                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing)
                     .frame(width: min(size.width * 0.70, size.height * 0.53))
                     .opacity(0.55)
             }

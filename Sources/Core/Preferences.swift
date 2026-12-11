@@ -48,6 +48,7 @@ struct LyssnaSettings: Codable, Equatable {
     var showArtwork = true
     var showCanvas = true
     var showMotionCovers = true
+    var motionCoversReplaceAlbum = false
     var showUpcoming = true
     var snowfall = true
     var compactLyrics = false
@@ -103,6 +104,13 @@ struct LyssnaSettings: Codable, Equatable {
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
     var markerRGB: Int? { useSingerColors ? nil : highlighterRGB }
     var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
+    var appleArtworkPlacement: AppleArtworkPlacement {
+        get { showMotionCovers ? (motionCoversReplaceAlbum ? .cover : .canvas) : .off }
+        set {
+            showMotionCovers = newValue != .off
+            motionCoversReplaceAlbum = newValue == .cover
+        }
+    }
     var sectionDisplay: LyricSectionDisplay {
         get { showSectionHeaders ? .on : showSingerColors ? .colors : .off }
         set {
@@ -160,6 +168,7 @@ struct LyssnaSettings: Codable, Equatable {
         showArtwork = value(.showArtwork, showArtwork)
         showCanvas = value(.showCanvas, showCanvas)
         showMotionCovers = value(.showMotionCovers, showMotionCovers)
+        motionCoversReplaceAlbum = value(.motionCoversReplaceAlbum, motionCoversReplaceAlbum)
         showUpcoming = value(.showUpcoming, showUpcoming)
         snowfall = value(.snowfall, snowfall)
         compactLyrics = value(.compactLyrics, compactLyrics)
@@ -312,7 +321,7 @@ final class LyssnaPreferences: ObservableObject {
 enum DesktopPreferences {
     private static let maximumBlur = 48.0
     private static let backgrounds: [String: StageBackground] = [
-        "animated": .animated, "static": .staticArt, "cover": .cover, "artist": .cover, "color": .color, "none": .none
+        "animated": .animated, "static": .staticArt, "cover": .cover, "artist": .artist, "color": .color, "none": .none
     ]
     private static let pluginBackgrounds = [
         "off": "animated", "artistHeader": "artist", "coverArt": "cover",
@@ -337,6 +346,7 @@ enum DesktopPreferences {
         case .animated, .canvas, .motionCover: background = "animated"
         case .staticArt: background = "static"
         case .cover: background = "cover"
+        case .artist: background = "artist"
         case .color: background = "color"
         case .none: background = "none"
         }
@@ -399,6 +409,7 @@ enum DesktopPreferences {
             "lyrics_hide_artwork": !settings.showArtwork,
             "canvas_lyrics": settings.showCanvas || settings.background == .canvas,
             "animated_covers": settings.showMotionCovers || settings.background == .motionCover,
+            "apple_animated_artwork": settings.appleArtworkPlacement.rawValue,
             "lyrics_snowfall": settings.snowfall,
             "gravity_links": settings.gravityLinks,
             "gravity_word_density": settings.gravityDensity,
@@ -488,6 +499,9 @@ enum DesktopPreferences {
         if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
         if let canvas = values["canvas_lyrics"] as? Bool { settings.showCanvas = canvas }
         if let motion = values["animated_covers"] as? Bool { settings.showMotionCovers = motion }
+        if let raw = values["apple_animated_artwork"] as? String, let placement = AppleArtworkPlacement(rawValue: raw) {
+            settings.appleArtworkPlacement = placement
+        }
         if let snowfall = values["lyrics_snowfall"] as? Bool { settings.snowfall = snowfall }
         if let links = values["gravity_links"] as? Bool { settings.gravityLinks = links }
         if let density = values["gravity_word_density"] as? Double { settings.gravityDensity = density }

@@ -142,7 +142,9 @@ struct SettingsScreen: View {
                 }
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
                 Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
-                Toggle("Show animated covers", isOn: $preferences.values.showMotionCovers)
+                Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
+                    ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }
+                }
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
                 Toggle("Put lyrics toolbar at bottom", isOn: $preferences.values.toolbarAtBottom)

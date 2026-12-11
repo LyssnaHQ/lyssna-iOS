@@ -9,6 +9,7 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
     var isrc: String?
     var upc: String?
     var artwork: URL?
+    var artistArtwork: URL?
     var canvas: URL?
     var motionCover: URL?
     var releaseYear: Int?
@@ -318,6 +319,7 @@ enum StageBackground: String, CaseIterable, Codable, Identifiable {
     case animated = "Animated artwork"
     case staticArt = "Soft artwork"
     case cover = "Cover artwork"
+    case artist = "Artist artwork"
     case color = "Color wash"
     case canvas = "Spotify Canvas"
     case motionCover = "Motion cover"

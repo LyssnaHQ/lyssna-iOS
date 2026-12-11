@@ -219,6 +219,7 @@ static NSDictionary *trackPayload(id track, double duration) {
         artwork = stringValue(readObject(track, NSSelectorFromString(@"imageURL"))) ?: firstMetadata(metadata, @[@"image_url"]);
     }
     setText(payload, @"artwork", artwork);
+    setText(payload, @"artistArtwork", firstMetadata(metadata, @[@"artist_image_large_url", @"artist_image_url", @"artist_portrait_url"]));
     setText(payload, @"isrc", firstMetadata(metadata, @[@"isrc", @"track_isrc", @"external_id_isrc"]));
     setText(payload, @"upc", firstMetadata(metadata, @[@"upc", @"album_upc", @"ean", @"gtin"]));
     setText(payload, @"canvas", trackMetadata(track, metadata, @"canvas.url"));

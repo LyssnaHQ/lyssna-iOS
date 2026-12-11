@@ -48,6 +48,19 @@ enum StageVolumePosition: String, Codable, CaseIterable, Identifiable {
     var title: String { rawValue.capitalized }
 }
 
+enum AppleArtworkPlacement: String, Codable, CaseIterable, Identifiable {
+    case off, canvas, cover
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .canvas: return "Canvas lane"
+        case .cover: return "Replace album cover"
+        }
+    }
+}
+
 enum LyricCacheAction: String, Codable, CaseIterable, Identifiable {
     case song, reload, all
 
