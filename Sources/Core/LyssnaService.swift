@@ -199,6 +199,32 @@ actor LyssnaService {
         )
     }
 
+    func notifications(before: UUID?, for expectedAccount: Int?) async throws -> LyssnaNotificationPage {
+        let revision = accountRevision
+        if let expectedAccount, expectedAccount != revision { throw LyricsServiceError.staleConfiguration }
+        let limit = before == nil ? 200 : 50
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        if let before {
+            query.append(.init(name: "before", value: before.uuidString.lowercased()))
+            query.append(.init(name: "unread", value: "true"))
+        }
+        let reply = try await accountRequest("/v1/me/notifications", query: query)
+        try requireSuccess(reply, fallback: "Couldn’t load Lyssna notifications.")
+        let entries = try reply.decode([LyssnaNotification].self)
+        let unread = reply.response.value(forHTTPHeaderField: "Lyssna-Unread").flatMap(Int.init)
+            .flatMap { $0 >= 0 ? $0 : nil }
+        let cursor = entries.count == limit && entries.last?.id != before ? entries.last?.id : nil
+        return LyssnaNotificationPage(entries: entries, unread: unread, nextUnreadPage: cursor, accountRevision: revision)
+    }
+
+    func markNotificationsRead(_ ids: [UUID], for expectedAccount: Int) async throws {
+        guard !ids.isEmpty else { return }
+        guard expectedAccount == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let body = try json(["ids": ids.map { $0.uuidString.lowercased() }])
+        let reply = try await accountRequest("/v1/me/notifications/read", method: "POST", body: body)
+        try requireSuccess(reply, fallback: "Couldn’t mark Lyssna notifications as read.")
+    }
+
     func signOut() async throws {
         var previous = try loadCredentials()
         let tokens = previous.tokens
@@ -324,16 +350,18 @@ actor LyssnaService {
         }
     }
 
-    private func accountRequest(_ path: String, method: String = "GET", body: Data? = nil) async throws -> LyricsHTTP.Reply {
+    private func accountRequest(
+        _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil
+    ) async throws -> LyricsHTTP.Reply {
         let revision = accountRevision
         var token = try await accessToken()
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-        var reply = try await api(path, method: method, body: body, accessToken: token, account: revision)
+        var reply = try await api(path, query: query, method: method, body: body, accessToken: token, account: revision)
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         if reply.status == 401 && Self.problem(reply)?.error == "unauthorized" {
             token = try await accessToken(rejected: token)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-            reply = try await api(path, method: method, body: body, accessToken: token, account: revision)
+            reply = try await api(path, query: query, method: method, body: body, accessToken: token, account: revision)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         }
         return reply

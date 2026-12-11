@@ -458,6 +458,13 @@ struct TrackScreen: View {
                             Button("Song and artist") { UIPasteboard.general.string = song.displayName }
                             if let id = song.spotifyID { Button("Track ID") { UIPasteboard.general.string = id } }
                             if let url = song.link { Button("Clean link") { UIPasteboard.general.url = url } }
+                            if let id = song.spotifyID {
+                                Button("Embed code") {
+                                    UIPasteboard.general.string = """
+                                    <iframe src="https://open.spotify.com/embed/track/\(id)" width="100%" height="152" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
+                                    """
+                                }
+                            }
                             if let isrc = song.recordingCode { Button("ISRC") { UIPasteboard.general.string = isrc } }
                         } label: { Label("Copy", systemImage: "doc.on.doc") }
                     }
@@ -513,6 +520,10 @@ private struct LyricFilesView: View {
     @State private var scope: ImportScope = .persistent
     @State private var picking = false
     @State private var bulk = false
+    @State private var importSong: Song?
+    @State private var submissionSong: Song?
+    @State private var submission: FileSubmission?
+    @State private var submitting = false
     @State private var notice: String?
     @State private var filter = ""
     @State private var exporting = false
@@ -522,6 +533,12 @@ private struct LyricFilesView: View {
     @State private var removal: SavedLyrics?
     @State private var unassigned = [BulkImportIssue]()
     @State private var assignment: BulkImportIssue?
+
+    private struct FileSubmission {
+        let song: Song
+        let document: LyricDocument
+        let filename: String
+    }
 
     init(session: LyssnaSession, onClose: (() -> Void)? = nil) {
         self.session = session
@@ -535,9 +552,27 @@ private struct LyricFilesView: View {
                 Picker("Keep lyrics", selection: $scope) {
                     ForEach(ImportScope.allCases) { Text($0.title).tag($0) }
                 }
-                Button("Load for current song", systemImage: "doc.badge.plus") { bulk = false; picking = true }
+                Button("Load for current song", systemImage: "doc.badge.plus") {
+                    submissionSong = nil
+                    importSong = session.playback.song
+                    bulk = false
+                    picking = true
+                }
                     .disabled(session.playback.song == nil)
-                Button("Bulk load files", systemImage: "tray.and.arrow.down") { bulk = true; picking = true }
+                Button("Bulk load files", systemImage: "tray.and.arrow.down") {
+                    submissionSong = nil
+                    bulk = true
+                    picking = true
+                }
+                if !session.preview {
+                    Button("Submit TTML to Lyssna", systemImage: "arrow.up.doc") {
+                        submissionSong = session.playback.song
+                        bulk = false
+                        picking = true
+                    }
+                    .disabled(session.playback.song == nil || submitting)
+                }
+                if submitting { ProgressView("Submitting lyrics") }
             } header: {
                 Text("TTML, XML and LRC")
             } footer: {
@@ -586,14 +621,20 @@ private struct LyricFilesView: View {
             }
         }
         .lyssnaPage("Lyrics library", close: onClose)
-        .fileImporter(isPresented: $picking, allowedContentTypes: lyricTypes, allowsMultipleSelection: bulk) { result in
-            handleImport(result)
+        .fileImporter(isPresented: $picking, allowedContentTypes: importTypes, allowsMultipleSelection: bulk) { result in
+            if let submissionSong {
+                prepareSubmission(result, for: submissionSong)
+                self.submissionSong = nil
+            } else {
+                handleImport(result)
+            }
         }
         .fileExporter(isPresented: $exporting, document: export, contentType: exportType, defaultFilename: exportName) { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
         .lyssnaPrompt(prompt) {
             if removal != nil { removal = nil }
+            else if submission != nil { submission = nil }
             else { notice = nil }
         }
         .sheet(item: $assignment) { issue in
@@ -607,6 +648,11 @@ private struct LyricFilesView: View {
     }
 
     private var prompt: LyssnaPrompt? {
+        if let submission {
+            return LyssnaPrompt(title: "Submit lyrics to Lyssna?",
+                                message: "\(submission.filename) · \(submission.song.displayName)",
+                                button: "Submit", cancel: "Cancel") { submit(submission) }
+        }
         if let record = removal {
             let name = record.song.title.stripped.isEmpty ? record.name : record.song.title
             return LyssnaPrompt(title: "Remove saved lyrics?", message: name, button: "Remove",
@@ -628,6 +674,7 @@ private struct LyricFilesView: View {
     }
 
     private func handleImport(_ result: Result<[URL], Error>) {
+        defer { importSong = nil }
         do {
             let files = try result.get()
             if bulk {
@@ -637,12 +684,51 @@ private struct LyricFilesView: View {
                     unassigned.append(issue)
                 }
                 notice = importReport(report)
-            } else if let song = session.playback.song, let file = files.first {
+            } else if let song = importSong, let file = files.first {
+                if scope == .temporary, session.playback.song?.uri != song.uri {
+                    notice = "Return to \(song.title) to load temporary lyrics."
+                    return
+                }
                 try library.loadFile(file, for: song, scope: scope)
                 notice = "Loaded lyrics for \(song.title)."
             }
             session.localLyricsChanged()
         } catch { notice = error.localizedDescription }
+    }
+
+    private var importTypes: [UTType] {
+        submissionSong == nil ? lyricTypes : [.xml, UTType(filenameExtension: "ttml") ?? .xml]
+    }
+
+    private func prepareSubmission(_ result: Result<[URL], Error>, for song: Song) {
+        do {
+            guard let url = try result.get().first else { return }
+            let data = try externalData(url, maxBytes: LyricFiles.byteLimit)
+            let document = try LyricFiles.parse(data, duration: song.duration)
+            guard document.timing != .text, !document.instrumental else {
+                notice = "Choose a TTML file with line or word timing."
+                return
+            }
+            submission = FileSubmission(song: song, document: document, filename: url.lastPathComponent)
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func submit(_ upload: FileSubmission) {
+        guard !submitting else { return }
+        submission = nil
+        submitting = true
+        Task {
+            defer { submitting = false }
+            do {
+                let result = try await session.service.submit(upload.document, for: upload.song)
+                if result.approved { session.refreshCommunityLyrics(for: upload.song) }
+                notice = result.message
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
     }
 
     private var candidateSongs: [Song] { [session.playback.song].compactMap { $0 } + session.playback.queue }

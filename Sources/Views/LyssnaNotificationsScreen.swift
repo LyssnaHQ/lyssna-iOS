@@ -1,0 +1,120 @@
+import SwiftUI
+
+struct LyssnaNotificationsScreen: View {
+    let service: LyssnaService
+    @State private var entries = [LyssnaNotification]()
+    @State private var unread = 0
+    @State private var cursor: UUID?
+    @State private var accountRevision: Int?
+    @State private var busy = false
+    @State private var notice: String?
+
+    var body: some View {
+        LyssnaList {
+            LyssnaSection(unread > 0 ? "Notifications · \(unread) unread" : "Notifications") {
+                if busy, entries.isEmpty {
+                    ProgressView("Loading notifications")
+                } else if entries.isEmpty {
+                    Text("No notifications").foregroundStyle(.secondary)
+                } else {
+                    ForEach(entries) { entry in
+                        HStack(alignment: .center) {
+                            if let url = entry.siteURL {
+                                Link(destination: url) { label(entry) }
+                            } else {
+                                label(entry)
+                            }
+                            if !entry.read {
+                                Button("Mark as read", systemImage: "checkmark") {
+                                    markRead([entry.id])
+                                }
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                                .disabled(busy)
+                                .accessibilityLabel("Mark \(entry.title) as read")
+                            }
+                        }
+                    }
+                    if let cursor {
+                        Button("Load older unread notifications") {
+                            Task { await load(before: cursor) }
+                        }
+                        .disabled(busy)
+                    }
+                }
+            }
+        }
+        .lyssnaPage("What’s new") {
+            Button("Refresh", systemImage: "arrow.clockwise") {
+                Task { await load() }
+            }
+            .labelStyle(.iconOnly)
+            .buttonStyle(.plain)
+            .disabled(busy)
+        }
+        .refreshable { await load() }
+        .task { await load() }
+        .lyssnaNotice("Notifications", message: $notice)
+    }
+
+    private func label(_ entry: LyssnaNotification) -> some View {
+        HStack(spacing: 10) {
+            Circle()
+                .fill(entry.read ? Color.clear : LyssnaColor.accent)
+                .frame(width: 7, height: 7)
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(entry.title).font(.subheadline.weight(entry.read ? .medium : .semibold))
+                if let subtitle = entry.subtitle { Text(subtitle).font(.caption).foregroundStyle(.secondary) }
+                if let date = entry.date {
+                    Text(date, format: .dateTime.month().day().year())
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+            }
+            Spacer(minLength: 0)
+        }
+        .accessibilityElement(children: .combine)
+    }
+
+    @MainActor private func load(before: UUID? = nil) async {
+        guard !busy else { return }
+        busy = true
+        defer { busy = false }
+        do {
+            let page = try await service.notifications(before: before, for: before == nil ? nil : accountRevision)
+            try Task.checkCancellation()
+            if before == nil {
+                entries = page.entries
+            } else {
+                var known = Set(entries.map(\.id))
+                entries.append(contentsOf: page.entries.filter { known.insert($0.id).inserted })
+            }
+            unread = page.unread ?? entries.filter { !$0.read }.count
+            cursor = unread > entries.filter({ !$0.read }).count ? page.nextUnreadPage : nil
+            accountRevision = page.accountRevision
+        } catch is CancellationError {
+            return
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func markRead(_ ids: [UUID]) {
+        guard !busy, let accountRevision else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do {
+                try await service.markNotificationsRead(ids, for: accountRevision)
+                let selected = Set(ids)
+                for index in entries.indices where !entries[index].read && selected.contains(entries[index].id) {
+                    entries[index].read = true
+                    unread = max(0, unread - 1)
+                }
+                if unread <= entries.filter({ !$0.read }).count { cursor = nil }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+}

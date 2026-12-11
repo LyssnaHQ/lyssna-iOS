@@ -241,6 +241,11 @@ import OSLog
 
     func localLyricsChanged() { invalidateLoad() }
 
+    func refreshCommunityLyrics(for song: Song) {
+        cache = cache.filter { $0.key.uri != song.uri || $0.key.source != .lyssna }
+        if playback.song?.uri == song.uri { invalidateLoad() }
+    }
+
     func acceptPreviewLyrics(_ document: LyricDocument, for song: Song) {
         fixtures[song.uri] = document
     }

@@ -21,6 +21,10 @@ struct LyssnaAccountScreen: View {
                     if !account.emailVerified {
                         Link("Verify your email on Lyssna", destination: URL(string: "https://lyssna.org/account")!)
                     }
+                    NavigationLink("What’s new") {
+                        LyssnaNotificationsScreen(service: session.service)
+                            .environment(\.lyssnaPageBack, true)
+                    }
                     Button("Sign out", role: .destructive) {
                         perform {
                             try await session.service.signOut()
