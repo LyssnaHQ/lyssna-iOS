@@ -1,4 +1,5 @@
 import AVFoundation
+import AudioToolbox
 import Observation
 import SwiftUI
 
@@ -18,8 +19,10 @@ import SwiftUI
         let engine: AVAudioEngine
         let node: AVAudioPlayerNode
         let pitch: AVAudioUnitTimePitch
+        let limiter: AVAudioUnitEffect
         let file: AVAudioFile
         let range: ClosedRange<TimeInterval>
+        let audition: Bool
     }
 
     var duration: TimeInterval { player?.duration ?? 0 }
@@ -32,7 +35,7 @@ import SwiftUI
         return player?.currentTime ?? 0
     }
     var loaded: Bool { player != nil }
-    var previewing: Bool { preview != nil }
+    var previewing: Bool { preview?.audition == true }
     var sourceURL: URL? { copy }
     var repeats = false {
         didSet { player?.numberOfLoops = repeats ? -1 : 0 }
@@ -43,8 +46,16 @@ import SwiftUI
             preview?.pitch.rate = rate
         }
     }
+    private(set) var recorded = false
+    var savedGain: Double = 0 {
+        didSet {
+            if recorded { updateGain() }
+        }
+    }
 
-    func load(_ source: URL, name displayName: String? = nil) async throws {
+    private var playbackGain: Double { recorded ? min(24, max(0, savedGain.isFinite ? savedGain : 0)) : 2 }
+
+    func load(_ source: URL, name displayName: String? = nil, recorded: Bool = false) async throws {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -56,6 +67,7 @@ import SwiftUI
             close()
             copy = url
             player = next
+            self.recorded = recorded
             name = displayName ?? source.deletingPathExtension().lastPathComponent
             next.enableRate = true
             next.numberOfLoops = repeats ? -1 : 0
@@ -76,7 +88,7 @@ import SwiftUI
         if preview != nil { stopPreview(); return }
         guard let player else { return }
         if player.isPlaying { player.pause(); playing = false }
-        else { playing = player.play() }
+        else { resumePlayback() }
     }
 
     func pause() {
@@ -86,14 +98,17 @@ import SwiftUI
     }
 
     func seek(_ seconds: TimeInterval) {
+        let resume = preview != nil && !previewing
         stopPreview()
         player?.currentTime = min(max(seconds, 0), duration)
+        if resume { resumePlayback() }
     }
 
     func close() {
         stopPreview()
         player?.stop()
         player = nil
+        recorded = false
         playing = false
         analysis?.cancel()
         analysis = nil
@@ -106,35 +121,74 @@ import SwiftUI
     }
 
     func playPreview(_ range: ClosedRange<TimeInterval>) throws {
-        guard let copy, let player else { return }
+        try playSegment(range, audition: true)
+    }
+
+    private func resumePlayback() {
+        guard let player else { return }
+        let start = player.currentTime >= duration ? 0 : player.currentTime
+        player.currentTime = start
+        if playbackGain > 0, (try? playSegment(start...duration, audition: false)) == true { return }
+        playing = player.play()
+    }
+
+    private func updateGain() {
+        if let preview {
+            setGain(on: preview.limiter)
+        } else if player?.isPlaying == true, playbackGain > 0 {
+            resumePlayback()
+        }
+    }
+
+    private func setGain(on limiter: AVAudioUnitEffect) {
+        AudioUnitSetParameter(limiter.audioUnit, AudioUnitParameterID(kLimiterParam_PreGain),
+                              kAudioUnitScope_Global, 0, Float(playbackGain), 0)
+    }
+
+    @discardableResult
+    private func playSegment(_ range: ClosedRange<TimeInterval>, audition: Bool) throws -> Bool {
+        guard let copy, let player else { return false }
         pause()
         let file = try AVAudioFile(forReading: copy)
         let rate = file.processingFormat.sampleRate
-        guard rate.isFinite, rate > 0, file.length > 0 else { return }
+        guard rate.isFinite, rate > 0, file.length > 0 else { return false }
         let start = min(file.length, AVAudioFramePosition(max(0, range.lowerBound) * rate))
         let end = min(file.length, AVAudioFramePosition(min(duration, range.upperBound) * rate))
-        guard start < end, let count = AVAudioFrameCount(exactly: end - start) else { return }
+        guard start < end, let count = AVAudioFrameCount(exactly: end - start) else { return false }
         let engine = AVAudioEngine()
         let node = AVAudioPlayerNode()
         let pitch = AVAudioUnitTimePitch()
+        let limiter = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(
+            componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
+            componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
+        ))
         pitch.rate = self.rate
         engine.attach(node)
         engine.attach(pitch)
+        engine.attach(limiter)
         engine.connect(node, to: pitch, format: file.processingFormat)
-        engine.connect(pitch, to: engine.mainMixerNode, format: file.processingFormat)
+        engine.connect(pitch, to: limiter, format: file.processingFormat)
+        engine.connect(limiter, to: engine.mainMixerNode, format: file.processingFormat)
+        setGain(on: limiter)
         try engine.start()
         let id = UUID()
         let clip = Double(start) / rate...Double(end) / rate
-        preview = Preview(id: id, engine: engine, node: node, pitch: pitch, file: file, range: clip)
+        preview = Preview(id: id, engine: engine, node: node, pitch: pitch, limiter: limiter, file: file,
+                          range: clip, audition: audition)
         player.currentTime = clip.lowerBound
         node.scheduleSegment(file, startingFrame: start, frameCount: count, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
-                guard self?.preview?.id == id else { return }
-                self?.stopPreview(position: clip.upperBound)
+                guard let self, self.preview?.id == id else { return }
+                self.stopPreview(position: clip.upperBound)
+                if !audition, self.repeats {
+                    self.player?.currentTime = 0
+                    self.resumePlayback()
+                }
             }
         }
         node.play()
         playing = true
+        return true
     }
 
     private func stopPreview(position: TimeInterval? = nil) {

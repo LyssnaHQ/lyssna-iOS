@@ -48,6 +48,7 @@ struct CreatorScreen: View {
     @State private var editingPiece: CreatorPieceEditor.Target?
     @State private var editingReading: CreatorPieceEditor.Target?
     @State private var useLocalAudio = false
+    @AppStorage("Lyssna.creator.savedAudioGain") private var savedAudioGain = 0.0
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
     @State private var showSpectrumSettings = false
@@ -422,6 +423,7 @@ struct CreatorScreen: View {
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
         }
+        .onChange(of: savedAudioGain, initial: true) { _, gain in audio.savedGain = gain }
         .task(id: tempoRequest) { [request = tempoRequest] in
             if let request { await detectTempo(request) }
         }
@@ -1444,6 +1446,11 @@ struct CreatorScreen: View {
                 Picker("Playback speed", selection: $audio.rate) {
                     ForEach(Set([Float(0.5), 0.65, 0.8, 1, 1.2, audio.rate]).sorted(), id: \.self) { rate in
                         Text("\(rate, specifier: "%.2f")×").tag(rate)
+                    }
+                }
+                if audio.recorded {
+                    LyssnaRange(title: "Saved audio gain", value: $savedAudioGain, range: 0...24, step: 0.5) {
+                        "\($0.formatted(.number.precision(.fractionLength(0...1)))) dB"
                     }
                 }
                 Toggle("Spectrogram", isOn: $spectrogram)
@@ -2787,7 +2794,7 @@ struct CreatorScreen: View {
             do {
                 try await CreatorRecordingCoverage.stitch(plan, to: combined)
                 try Task.checkCancellation()
-                try await audio.load(combined, name: "Recorded section")
+                try await audio.load(combined, name: "Recorded section", recorded: true)
                 if Task.isCancelled { audio.close(); return }
                 if matchesHost, session.playback.playing { _ = session.playback.command(.toggle) }
                 activeTake = CreatorTake(url: combined, offset: start)
@@ -2808,7 +2815,7 @@ struct CreatorScreen: View {
         Task {
             defer { loadingAudio = false }
             do {
-                try await audio.load(take.url)
+                try await audio.load(take.url, recorded: true)
                 activeTake = take
                 useLocalAudio = true
                 spectrogram = true
