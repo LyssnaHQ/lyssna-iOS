@@ -247,9 +247,10 @@ struct SettingsScreen: View {
             LyssnaSection("Sync") {
                 Toggle("Follow current line", isOn: $preferences.values.follow)
                 Toggle("Show resume follow button", isOn: $preferences.values.showFollowButton)
-                Picker("Animation frame rate limit", selection: $preferences.values.animationFrameRate) {
-                    ForEach([15, 20, 24, 30, 40, 45, 50, 60], id: \.self) { Text("\($0) fps").tag($0) }
-                }
+                LyssnaRange(title: "Animation frame rate limit", value: Binding(
+                    get: { Double(preferences.values.animationFrameRate) },
+                    set: { preferences.values.animationFrameRate = Int($0.rounded()) }
+                ), range: 15...60, step: 1) { "\(Int($0)) fps" }
                 Toggle("Spring scrolling", isOn: $preferences.values.smoothScroll)
                 LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
                     "\(Int(($0 * 1_000).rounded())) ms"
@@ -297,6 +298,9 @@ struct SettingsScreen: View {
                 Text("Sources run in order. Edit to rearrange them.")
             }
             LyssnaSection("Provider options") {
+                Picker("Lyssna and Apple Music", selection: $preferences.values.syncPreference) {
+                    ForEach(LyricSyncPreference.allCases) { Text($0.title).tag($0) }
+                }
                 Toggle("Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
                 Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
             }

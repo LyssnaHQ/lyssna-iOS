@@ -138,31 +138,29 @@ enum LyricGibberish {
         let pattern = #/\S+\s*/#
         let words = text.matches(of: pattern).map { String($0.output) }
         guard !words.isEmpty else { return text }
-        var output = [String]()
+        var output = [(text: String, respelled: Bool)]()
         var previousLatin: String?
         for word in words {
             guard var spelling = respell(word) else {
-                output.append(word)
+                output.append((word, false))
                 previousLatin = nil
                 continue
             }
             if let previousLatin, let index = output.indices.last {
                 if plain(word).firstMatch(of: #/^y[aeiou]/#) != nil {
                     switch previousLatin.last {
-                    case "t": output[index] += "ch"
-                    case "d": output[index] += "j"
+                    case "t": output[index].text += "ch"
+                    case "d": output[index].text += "j"
                     default: break
                     }
                 }
-                if let previous = output[index].last, spelling.first == previous,
+                if let previous = output[index].text.last, spelling.first == previous,
                    "bcdfghjklmnpqrstvwxyz".contains(previous) { spelling.removeFirst() }
             }
-            output.append(spelling)
+            output.append((spelling, true))
             previousLatin = plain(word).replacing(#/[^a-z]+$/#, with: "")
         }
-        return zip(words, output).map { word, spelling in
-            plain(word).firstMatch(of: #/[a-z]/#) == nil ? spelling : deduplicate(spelling)
-        }.joined()
+        return output.map { $0.respelled ? deduplicate($0.text) : $0.text }.joined()
     }
 
     static func syllables(_ pieces: [String]) -> [String] {

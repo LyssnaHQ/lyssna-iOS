@@ -81,6 +81,7 @@ struct LyssnaSettings: Codable, Equatable {
     var preferredSources = [String: LyricSource]()
     var displayUncuratedLyrics = false
     var allowLrcRedModelTiming = false
+    var syncPreference: LyricSyncPreference = .off
     var estimatePlainLines = false
     var estimateWords = false
     var animatorPreset: LyricAnimatorPreset = .lyssna
@@ -184,6 +185,7 @@ struct LyssnaSettings: Codable, Equatable {
         preferredSources = value(.preferredSources, preferredSources)
         displayUncuratedLyrics = value(.displayUncuratedLyrics, displayUncuratedLyrics)
         allowLrcRedModelTiming = value(.allowLrcRedModelTiming, allowLrcRedModelTiming)
+        syncPreference = value(.syncPreference, syncPreference)
         estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
         estimateWords = value(.estimateWords, estimateWords)
         motion = value(.motion, motion)
@@ -357,6 +359,7 @@ enum DesktopPreferences {
             "lyrics_word_filter": wordCase,
             "lyrics_display_uncurated": settings.displayUncuratedLyrics,
             "lrcred_allow_ai_syncs": settings.allowLrcRedModelTiming,
+            "lyrics_apple_sync_preference": settings.syncPreference.rawValue,
             "romanization_below": settings.romanizationBelow,
             "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
@@ -431,6 +434,9 @@ enum DesktopPreferences {
         if let filter = values["lyrics_word_filter"] as? String { settings.wordCase = wordCases[filter] ?? .original }
         if let uncurated = values["lyrics_display_uncurated"] as? Bool { settings.displayUncuratedLyrics = uncurated }
         if let modelTiming = values["lrcred_allow_ai_syncs"] as? Bool { settings.allowLrcRedModelTiming = modelTiming }
+        if let raw = values["lyrics_apple_sync_preference"] as? String, let preference = LyricSyncPreference(rawValue: raw) {
+            settings.syncPreference = preference
+        }
         if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
         if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {

@@ -21,6 +21,7 @@ import OSLog
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
     private(set) var winterSchedule: WinterSchedule?
+    private(set) var syncVersions: LyricSyncVersions?
     private(set) var revision = 0
 
     @ObservationIgnored private var native = [String: LyricDocument]()
@@ -81,6 +82,7 @@ import OSLog
         var preferred: LyricSource?
         var uncurated: Bool
         var modelTiming: Bool
+        var syncPreference: LyricSyncPreference
         var revision: Int
 
         var sources: [LyricSource] {
@@ -113,6 +115,7 @@ import OSLog
         return Request(song: song, order: settings.sourceOrder, disabled: settings.disabledSources,
                        preferred: song.flatMap { settings.preferredSources[$0.uri] },
                        uncurated: settings.displayUncuratedLyrics, modelTiming: settings.allowLrcRedModelTiming,
+                       syncPreference: settings.syncPreference,
                        revision: revision)
     }
 
@@ -166,6 +169,7 @@ import OSLog
 
     private func resolve(_ request: Request) async {
         guard isCurrent(request) else { return }
+        syncVersions = nil
         guard let song = request.song else {
             document = nil
             motionCover = nil
@@ -207,6 +211,7 @@ import OSLog
                     let resolved = await preferWordSync(over: result, song: song, request: request, sources: sources)
                     guard isCurrent(request) else { return }
                     install(resolved, song: song)
+                    await compareSyncVersions(for: resolved, song: song, request: request)
                     return
                 }
             } catch {
@@ -244,6 +249,17 @@ import OSLog
     func refreshCommunityLyrics(for song: Song) {
         cache = cache.filter { $0.key.uri != song.uri || $0.key.source != .lyssna }
         if playback.song?.uri == song.uri { invalidateLoad() }
+    }
+
+    var alternateSync: LyricSource? {
+        guard let syncVersions, syncVersions.songURI == playback.song?.uri, let document else { return nil }
+        return syncVersions.alternate(to: document.source)?.source
+    }
+
+    func switchSyncVersion() {
+        guard let song = playback.song, let syncVersions, syncVersions.songURI == song.uri,
+              let document, let alternate = syncVersions.alternate(to: document.source) else { return }
+        install(alternate, song: song)
     }
 
     func acceptPreviewLyrics(_ document: LyricDocument, for song: Song) {
@@ -358,6 +374,36 @@ import OSLog
     private func install(_ result: LyricDocument, song: Song) {
         document = withTranslations(result.prepared(for: song.duration), for: song.uri)
         state = .ready
+    }
+
+    private func compareSyncVersions(for result: LyricDocument, song: Song, request: Request) async {
+        guard request.syncPreference != .off, !result.instrumental,
+              request.sources.contains(.lyssna), request.sources.contains(.apple) else { return }
+        let community: LyricDocument
+        let apple: LyricDocument
+        switch result.source {
+        case .lyssna:
+            guard result.attribution?.revisionID != nil,
+                  let alternate = try? await lyrics(from: .apple, for: song, request: request) else { return }
+            community = result
+            apple = alternate
+        case .apple:
+            guard result.timing == .word,
+                  let alternate = try? await lyrics(from: .lyssna, for: song, request: request) else { return }
+            community = alternate
+            apple = result
+        default:
+            return
+        }
+        guard isCurrent(request), document?.source == result.source,
+              community.attribution?.revisionID != nil, !community.instrumental,
+              apple.timing == .word, apple.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) else { return }
+        let preferred = request.syncPreference == .apple ? apple : community
+        if request.preferred == nil, preferred.source != result.source,
+           preferred.timing != .text { install(preferred, song: song) }
+        if community.timing != .text {
+            syncVersions = LyricSyncVersions(songURI: song.uri, community: community, apple: apple)
+        }
     }
 
     private func preferWordSync(over result: LyricDocument, song: Song, request: Request, sources: [LyricSource]) async -> LyricDocument {

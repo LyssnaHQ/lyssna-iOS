@@ -302,6 +302,10 @@ private struct StageView: View {
                         }
                     }
                     Button("Reload lyrics", systemImage: "arrow.clockwise") { session.reload() }
+                    if let alternate = session.alternateSync {
+                        Button("Switch to \(alternate.title)", systemImage: "arrow.left.arrow.right",
+                               action: session.switchSyncVersion)
+                    }
                 }
                 if includingEffects {
                     Menu("Lyric effects", systemImage: "sparkle") {
@@ -460,6 +464,12 @@ private struct StageView: View {
     private var lyricColumn: some View {
         VStack(alignment: .leading, spacing: 5) {
             reader
+            if let alternate = session.alternateSync {
+                Button("Switch to \(alternate.title)", systemImage: "arrow.left.arrow.right",
+                       action: session.switchSyncVersion)
+                    .font(settings.interfaceFont.styled(.caption, size: 12, weight: .medium))
+                    .buttonStyle(.plain)
+            }
             credits
             upcoming
         }
