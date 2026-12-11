@@ -36,6 +36,7 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
     struct Proposal: Sendable {
         var lines: [LyricLine]
         var missing = [MissingLine]()
+        var backingLines = [Int: [LyricLine]]()
     }
 
     struct MissingLine: Identifiable, Sendable {
@@ -58,12 +59,17 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
         let line: Int
     }
 
+    private static func tokens(_ text: String, limit: Int = 4_001) -> [String] {
+        text.matches(of: #/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’]*/#).prefix(limit).map { token in
+            String(token.output).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
+                .replacingOccurrences(of: "’", with: "'")
+        }
+    }
+
     private static func words(_ lines: [LyricLine], includeBacking: Bool) -> [Word] {
         var result = [Word]()
         for (index, line) in lines.enumerated() where includeBacking || !line.backing {
-            for token in line.text.matches(of: #/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’]*/#) {
-                let name = String(token.output).folding(options: [.caseInsensitive, .diacriticInsensitive], locale: Locale(identifier: "en_US_POSIX"))
-                    .replacingOccurrences(of: "’", with: "'")
+            for name in tokens(line.text, limit: 4_001 - result.count) {
                 result.append(Word(name: name, line: index))
                 if result.count > 4_000 { return result }
             }
@@ -139,14 +145,79 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
                 updated[row].backing = true
                 updated[row].backingFor = updated[draftParent].id
             }
+            let referenceBacking = Dictionary(grouping: reference.filter { $0.backing && $0.backingFor != nil }, by: \.backingFor)
+            let backingAlreadyPresent = Dictionary(grouping: draft.filter(\.backing), by: \.backingFor)
+            var backingLines = [Int: [LyricLine]]()
+            for (row, matches) in pairs where !updated[row].backing {
+                let sources = Set(matches.map { theirs[$0.1].line }.filter { !reference[$0].backing })
+                guard sources.count == 1, let source = sources.first,
+                      let candidates = referenceBacking[reference[source].id],
+                      let split = splitBacking(updated[row], lead: reference[source], candidates: candidates,
+                                               existing: backingAlreadyPresent[updated[row].id] ?? []) else { continue }
+                updated[row] = split.lead
+                backingLines[row] = split.backing
+            }
             let matches = Dictionary(grouping: matched, by: { theirs[$0.1].line })
                 .mapValues { $0.map { ours[$0.0].line } }
             let parents = Dictionary(uniqueKeysWithValues: draftRows.map { (reference[$0.key].id, draft[$0.value].id) })
             let missing = mapped.isEmpty ? [] : missingLines(reference, ours: ours, theirs: theirs,
                                                              matches: matches, parents: parents)
-            return Proposal(lines: updated, missing: missing)
+            return Proposal(lines: updated, missing: missing, backingLines: backingLines)
         }
         return Proposal(lines: updated)
+    }
+
+    private static func splitBacking(_ line: LyricLine, lead: LyricLine, candidates: [LyricLine],
+                                     existing: [LyricLine]) -> (lead: LyricLine, backing: [LyricLine])? {
+        guard line.words.count > 1, line.words.allSatisfy(\.hasTiming),
+              line.romanizedWords?.isEmpty != false, line.displayTranslationWords?.isEmpty != false else { return nil }
+        // A timed syllable belongs to the whole word that begins at the preceding space.
+        var groups = [[LyricWord]]()
+        for word in line.words {
+            if groups.isEmpty || word.text.first?.isWhitespace == true || groups.last?.last?.text.last?.isWhitespace == true {
+                groups.append([word])
+            } else {
+                groups[groups.count - 1].append(word)
+            }
+        }
+        let groupTokens = groups.map { tokens($0.map(\.text).joined()) }
+        let leadTokens = tokens(lead.text)
+        guard !leadTokens.isEmpty, groupTokens.flatMap({ $0 }) == tokens(line.text) else { return nil }
+        var consumed = Set<Int>()
+        var backing = [LyricLine]()
+        for candidate in candidates {
+            let expected = tokens(candidate.text)
+            guard !expected.isEmpty, !existing.contains(where: { tokens($0.text) == expected }) else { continue }
+            let ranges = groupTokens.indices.compactMap { start -> Range<Int>? in
+                guard groupTokens[start].first == expected.first else { return nil }
+                var offset = 0
+                for end in start..<groups.count where offset < expected.count {
+                    let group = groupTokens[end]
+                    guard !consumed.contains(end), !group.isEmpty,
+                          group.elementsEqual(expected.dropFirst(offset).prefix(group.count)) else { return nil }
+                    offset += group.count
+                    if offset == expected.count { return start..<(end + 1) }
+                }
+                return nil
+            }
+            guard ranges.count == 1, let range = ranges.first else { continue }
+            var words = groups[range].flatMap { $0 }
+            guard let first = words.first, let last = words.last else { continue }
+            words[0].text = String(first.text.stripped.drop(while: { "(（".contains($0) }))
+            words[words.count - 1].text = words[words.count - 1].text.replacing(
+                #/[)）](?=[,，、.!?。！？…]*\s*$)/#, with: "")
+            guard words.allSatisfy({ !$0.text.stripped.isEmpty }) else { continue }
+            consumed.formUnion(range)
+            backing.append(LyricLine(text: words.map(\.text).joined(), start: first.start, end: last.end,
+                                     words: words, singer: line.singer, backing: true, backingFor: line.id))
+        }
+        let leadGroups = groups.indices.filter { !consumed.contains($0) }
+        guard !backing.isEmpty, leadGroups.flatMap({ groupTokens[$0] }) == leadTokens else { return nil }
+        var revised = line
+        revised.words = leadGroups.flatMap { groups[$0] }
+        revised.words[0].text = revised.words[0].text.stripped
+        revised.text = revised.words.map(\.text).joined().stripped
+        return (revised, backing.sorted { $0.start < $1.start })
     }
 
     private static func missingLines(_ reference: [LyricLine], ours: [Word], theirs: [Word],

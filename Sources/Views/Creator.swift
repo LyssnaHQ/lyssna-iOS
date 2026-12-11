@@ -142,6 +142,7 @@ struct CreatorScreen: View {
         let original: [LyricLine]
         let updated: [LyricLine]
         let missing: [CreatorGenius.MissingLine]
+        let backingLines: [Int: [LyricLine]]
     }
 
     private struct EditSnapshot {
@@ -1826,7 +1827,7 @@ struct CreatorScreen: View {
                     selectedGeniusRows = Set(updated.indices.filter { updated[$0] != original[$0] })
                     selectedGeniusAdditions.removeAll()
                     geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original,
-                                                    updated: updated, missing: result.missing)
+                                                    updated: updated, missing: result.missing, backingLines: result.backingLines)
                 } else {
                     notice = "Genius has no matching changes for these lyrics."
                 }
@@ -1855,6 +1856,11 @@ struct CreatorScreen: View {
                             }
                             if before.backing != after.backing {
                                 Text(after.backing ? "Backing vocal" : "Lead vocal").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if let backing = proposal.backingLines[index] {
+                                ForEach(backing) { line in
+                                    Text("Backing vocal: \(line.text)").font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                             if before.singer != after.singer {
                                 Text(after.singer.title).font(.caption).foregroundStyle(.secondary)
@@ -1901,15 +1907,21 @@ struct CreatorScreen: View {
         var lines = proposal.original
         for index in selectedGeniusRows { lines[index] = proposal.updated[index] }
         let additions = proposal.missing.filter { selectedGeniusAdditions.contains($0.id) }
-        guard additions.isEmpty || lines.count + additions.count <= 2_000 else {
+        let splits = proposal.backingLines.filter { selectedGeniusRows.contains($0.key) }
+        let addedCount = additions.count + splits.values.reduce(0) { $0 + $1.count }
+        guard addedCount == 0 || lines.count + addedCount <= 2_000 else {
             notice = "Creator can hold up to 2,000 lines."
             return
         }
         let leadIDs = Set((lines + additions.map(\.line)).lazy.filter { !$0.backing }.map(\.id))
-        for addition in additions.reversed() {
-            var line = addition.line
-            line.backingFor = line.backingFor.flatMap { leadIDs.contains($0) ? $0 : nil }
-            lines.insert(line, at: addition.index)
+        let insertions = Dictionary(grouping: additions, by: \.index)
+        for index in (0...lines.count).reversed() {
+            let missing = (insertions[index] ?? []).map { addition in
+                var line = addition.line
+                line.backingFor = line.backingFor.flatMap { leadIDs.contains($0) ? $0 : nil }
+                return line
+            }
+            lines.insert(contentsOf: (splits[index - 1] ?? []) + missing, at: index)
         }
         applyLineEdits(lines)
     }
