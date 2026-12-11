@@ -547,6 +547,9 @@ private struct OffsetControl: View {
 private struct MotionSettings: View {
     @ObservedObject var preferences: LyssnaPreferences
     @State private var name = ""
+    @State private var shareCode = ""
+    @State private var notice: String?
+    @AppStorage("Lyssna.animator.showSprings") private var showSprings = true
 
     var body: some View {
         LyssnaList {
@@ -564,19 +567,40 @@ private struct MotionSettings: View {
             if preferences.values.animatorPreset == .custom {
                 LyssnaSection("Motion") {
                     ForEach(MotionParameter.allCases.prefix(5)) { slider($0) }
+                    Toggle("Show spring controls", isOn: $showSprings)
                 }
-                LyssnaSection("Springs") {
-                    ForEach(MotionParameter.allCases.dropFirst(5)) { slider($0) }
+                if showSprings {
+                    LyssnaSection("Springs") {
+                        ForEach(MotionParameter.allCases.dropFirst(5)) { slider($0) }
+                    }
                 }
                 Button("Reset custom motion") { preferences.values.motion = MotionPreset() }
+                Button("Randomize visible controls", systemImage: "shuffle", action: randomize)
             }
             LyssnaSection("Save as preset") {
                 TextField("Preset name", text: $name)
                 Button("Save preset") {
-                    preferences.values.motionPresets[String(name.stripped.prefix(60))] = preferences.values.activeMotion
+                    let label = String(name.stripped.prefix(80))
+                    let existing = preferences.values.motionPresets.keys.first { $0.localizedCaseInsensitiveCompare(label) == .orderedSame }
+                    if let existing, existing != label { preferences.values.motionPresets.removeValue(forKey: existing) }
+                    preferences.values.motionPresets[label] = preferences.values.activeMotion
                     name = ""
                 }
                 .disabled(name.stripped.isEmpty)
+            }
+            LyssnaSection("Share presets") {
+                Button("Copy current preset code", systemImage: "doc.on.doc") {
+                    let label = name.stripped.isEmpty ? preferences.values.animatorPreset.title : name.stripped
+                    copy(name: label, values: preferences.values.activeMotion)
+                }
+                TextField("Animator preset code", text: $shareCode, axis: .vertical)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                Button("Import preset", systemImage: "square.and.arrow.down") { importPreset(shareCode) }
+                    .disabled(shareCode.stripped.isEmpty)
+                PasteButton(payloadType: String.self) { values in
+                    if let first = values.first { importPreset(first) }
+                }
             }
             LyssnaSection("Saved presets") {
                 ForEach(preferences.values.motionPresets.keys.sorted(), id: \.self) { key in
@@ -586,6 +610,11 @@ private struct MotionSettings: View {
                             preferences.values.animatorPreset = .custom
                         }
                     }
+                    .contextMenu {
+                        Button("Copy preset code", systemImage: "doc.on.doc") {
+                            if let preset = preferences.values.motionPresets[key] { copy(name: key, values: preset) }
+                        }
+                    }
                     .swipeActions {
                         Button("Delete", role: .destructive) { preferences.values.motionPresets.removeValue(forKey: key) }
                     }
@@ -593,6 +622,38 @@ private struct MotionSettings: View {
             }
         }
         .lyssnaPage("Animator presets")
+        .lyssnaNotice("Animator presets", message: $notice)
+    }
+
+    private func copy(name: String, values: MotionPreset) {
+        UIPasteboard.general.string = AnimatorShareCode(name: name, preset: values).encoded
+        notice = "Preset code copied."
+    }
+
+    private func importPreset(_ code: String) {
+        do {
+            let imported = try AnimatorShareCode.decode(code)
+            let label = imported.uniqueName(in: preferences.values.motionPresets)
+            var updated = preferences.values
+            updated.motionPresets[label] = imported.preset
+            updated.motion = imported.preset
+            updated.animatorPreset = .custom
+            preferences.values = updated
+            shareCode = ""
+            notice = "Imported \(label)."
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
+    private func randomize() {
+        var motion = preferences.values.motion
+        let parameters = showSprings ? MotionParameter.allCases : Array(MotionParameter.allCases.prefix(5))
+        for parameter in parameters {
+            let range = parameter == .verticalStrength ? 0...3 : parameter.range
+            motion[keyPath: parameter.key] = (Double.random(in: range) * 100).rounded() / 100
+        }
+        preferences.values.motion = motion
     }
 
     private func slider(_ parameter: MotionParameter) -> some View {
