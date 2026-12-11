@@ -19,6 +19,15 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.commandAction = { command($0.rawValue) }
     }
 
+    @objc(bindPlaylistLoad:play:)
+    static func bindPlaylist(load: @escaping (String, @escaping ([[String: String]]) -> Void) -> Bool,
+                             play: @escaping (String, [[String: String]]) -> Bool) {
+        session.playback.loadPlaylist = { uri, completion in
+            load(uri) { rows in completion(rows.compactMap(PlaylistTrack.init)) }
+        }
+        session.playback.playPlaylist = { uri, rows in play(uri, rows.map(\.hostRow)) }
+    }
+
     @objc(receiveTrack:position:rate:queue:context:)
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
                              context: [String: Any]) {
@@ -35,7 +44,8 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.receive(narrating ? nil : track.flatMap(song), time: position, rate: rate,
                                  queue: queue.compactMap(song), narrating: narrating,
                                  djActive: context["dj"] as? Bool ?? false, canJumpDJ: context["jump"] as? Bool ?? false,
-                                 playbackID: context["playback"] as? String, hostOptions: options)
+                                 playbackID: context["playback"] as? String, hostOptions: options,
+                                 playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI))
     }
 
     @objc(openSettings:from:)

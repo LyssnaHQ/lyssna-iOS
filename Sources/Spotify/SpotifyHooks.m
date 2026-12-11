@@ -8,6 +8,8 @@
 
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
++ (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
+                   play:(BOOL (^)(NSString *, NSArray *))play;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -162,6 +164,13 @@ static BOOL setFlag(id object, SEL selector, BOOL value) {
     return YES;
 }
 
+static BOOL writeObject(id object, SEL selector, id value) {
+    IMP implementation = checkedImplementation(object, selector, "v@:@");
+    if (!implementation) return NO;
+    ((void (*)(id, SEL, id))implementation)(object, selector, value);
+    return YES;
+}
+
 static NSString *stringValue(id value) {
     if ([value isKindOfClass:NSString.class]) return value;
     if ([value isKindOfClass:NSURL.class]) return [(NSURL *)value absoluteString];
@@ -234,6 +243,7 @@ static NSDictionary *trackPayload(id track, double duration) {
 #pragma mark - Playback
 
 static __weak id activePlayer;
+static __weak id playlistContentService;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
 static NSString *narrationURI;
@@ -271,6 +281,94 @@ static id controlledState(id player) {
 static BOOL allowsAction(id state, NSString *restriction) {
     id restrictions = readObject(state, NSSelectorFromString(@"restrictions"));
     return !readFlag(restrictions, NSSelectorFromString(restriction), YES);
+}
+
+static BOOL validPlaylistURI(NSString *uri) {
+    return uri.length == 39 && [uri rangeOfString:@"^spotify:playlist:[a-zA-Z0-9]{22}$"
+                                         options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
+static BOOL validPlaylistTrackURI(NSString *uri) {
+    return [uri isKindOfClass:NSString.class] && uri.length <= 512 &&
+        ([uri hasPrefix:@"spotify:local:"] ||
+         [uri rangeOfString:@"^spotify:track:[a-zA-Z0-9]{22}$" options:NSRegularExpressionSearch].location != NSNotFound);
+}
+
+typedef id (*PlaylistOptionsInitializer)(__attribute__((ns_consumed)) id, SEL, NSUInteger, id) __attribute__((ns_returns_retained));
+typedef id (*PlaylistTrackInitializer)(__attribute__((ns_consumed)) id, SEL, id, id, id, id) __attribute__((ns_returns_retained));
+
+static BOOL fetchPlaylist(NSString *uri, void (^completion)(NSArray *)) {
+    if (!validPlaylistURI(uri) || !completion) return NO;
+    id controller = readObject(playlistContentService, NSSelectorFromString(@"provideContentController"));
+    SEL resolve = NSSelectorFromString(@"resolveChildContentOfParentWithURI:options:requestOrigin:withCompletionHandler:");
+    IMP resolveMethod = checkedImplementation(controller, resolve, "v@:@@@@");
+    SEL initialize = NSSelectorFromString(@"initWithLimit:debugLogTags:");
+    id options = [NSClassFromString(@"SPTExternalIntegrationContentRequestOptionsModel") alloc];
+    IMP initMethod = checkedImplementation(options, initialize, "@@:Q@");
+    if (!resolveMethod || !initMethod) return NO;
+    options = ((PlaylistOptionsInitializer)initMethod)(options, initialize, 2000, @[]);
+    NSURL *playlist = [NSURL URLWithString:uri];
+    if (!options || !playlist) return NO;
+    void (^receive)(id, id) = ^(id response, __unused id error) {
+        id items = [response isKindOfClass:NSArray.class] ? response : readObject(response, NSSelectorFromString(@"items"));
+        NSMutableArray *tracks = [NSMutableArray array];
+        if ([items isKindOfClass:NSArray.class]) {
+            NSUInteger count = MIN([items count], 2000);
+            for (NSUInteger i = 0; i < count; i++) {
+                id item = items[i];
+                NSString *track = stringValue(readObject(item, NSSelectorFromString(@"URI")));
+                if (!validPlaylistTrackURI(track) || readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
+                    readFlag(item, NSSelectorFromString(@"is19PlusContent"), NO)) continue;
+                NSMutableDictionary *row = [@{@"uri": track} mutableCopy];
+                setText(row, @"title", stringValue(readObject(item, NSSelectorFromString(@"title"))));
+                setText(row, @"artist", stringValue(readObject(item, NSSelectorFromString(@"subtitle"))));
+                setText(row, @"uid", stringValue(readObject(item, NSSelectorFromString(@"UID"))));
+                [tracks addObject:row];
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(tracks); });
+    };
+    ((void (*)(id, SEL, id, id, id, id))resolveMethod)(controller, resolve, playlist, options, nil, receive);
+    return YES;
+}
+
+static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows) {
+    if (!validPlaylistURI(playlist) || !rows.count || rows.count > 2000) return NO;
+    id player = activePlayer;
+    id state = controlledState(player);
+    if (!allowsAction(state, @"disallowInterruptingPlayback")) return NO;
+    SEL start = NSSelectorFromString(@"playContext:options:");
+    IMP play = checkedImplementation(player, start, "@@:@@");
+    if (!play) return NO;
+
+    Class contextClass = NSClassFromString(@"SPTPlayerContext");
+    SEL create = NSSelectorFromString(@"contextWithTracks:");
+    IMP contextWithTracks = checkedImplementation(contextClass, create, "@@:@");
+    Class trackClass = NSClassFromString(@"SPTPlayerTrack");
+    SEL initTrack = NSSelectorFromString(@"initWithURI:albumURI:artistURI:andUID:");
+    if (!contextWithTracks || !trackClass) return NO;
+
+    NSMutableArray *tracks = [NSMutableArray arrayWithCapacity:rows.count];
+    for (NSDictionary *row in rows) {
+        NSString *uri = row[@"uri"];
+        if (!validPlaylistTrackURI(uri)) return NO;
+        id track = [trackClass alloc];
+        IMP initialize = checkedImplementation(track, initTrack, "@@:@@@@");
+        if (!initialize) return NO;
+        NSString *uid = row[@"uid"];
+        track = ((PlaylistTrackInitializer)initialize)(track, initTrack, uri, nil, nil,
+                                                       uid.length ? uid : NSUUID.UUID.UUIDString);
+        if (!track) return NO;
+        [tracks addObject:track];
+    }
+
+    id context = ((id (*)(id, SEL, id))contextWithTracks)(contextClass, create, tracks);
+    if (!context) return NO;
+    id options = [NSClassFromString(@"SPTPlayOptions") new];
+    id override = [NSClassFromString(@"SPTPlayerOptionOverrides") new];
+    if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @NO) ||
+        !writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
+    return ((id (*)(id, SEL, id, id))play)(player, start, context, options) != nil;
 }
 
 static BOOL seekPlayback(double seconds) {
@@ -402,6 +500,11 @@ static void bindPlayback(void) {
     dispatch_once(&once, ^{
         [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
+        [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
+            return fetchPlaylist(uri, completion);
+        } play:^BOOL(NSString *uri, NSArray *rows) {
+            return playPlaylistOrder(uri, rows);
+        }];
     });
 }
 
@@ -476,6 +579,8 @@ static void publishPlayback(id state) {
         context[@"canRepeat"] = @(canCycleRepeat(state, options));
     }
     setText(context, @"playback", stringValue(readObject(state, NSSelectorFromString(@"playbackId"))));
+    NSString *playlist = stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
+    if (validPlaylistURI(playlist)) context[@"playlist"] = playlist;
     [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue context:context];
 }
 
@@ -1579,6 +1684,17 @@ static void hookConnectPublication(void) {
 
 #pragma mark - Launch
 
+static void hookPlaylistReader(void) {
+    Class cls = NSClassFromString(@"_TtC32ExternalIntegration_ServicesImpl50SPTExternalIntegrationContentServiceImplementation");
+    SEL selector = NSSelectorFromString(@"provideContentController");
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^id(id object) {
+        playlistContentService = object;
+        return ((id (*)(id, SEL))original)(object, selector);
+    });
+    if (!installMethod(cls, selector, "@@:", replacement, &original)) imp_removeBlock(replacement);
+}
+
 __attribute__((constructor))
 static void installLyssna(void) {
     @autoreleasepool {
@@ -1592,6 +1708,7 @@ static void installLyssna(void) {
         usesStateRestrictions = [spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"];
         if (!previousHost && !usesStateRestrictions) return;
         hookStartupBranding();
+        hookPlaylistReader();
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);
@@ -1645,6 +1762,7 @@ static void installLyssna(void) {
 
         hookConnectPublication();
         dispatch_async(dispatch_get_main_queue(), ^{
+            bindPlayback();
             observeDeclutter();
             [LyssnaConnectPublication observeRoute];
         });

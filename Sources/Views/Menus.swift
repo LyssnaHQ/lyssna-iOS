@@ -156,6 +156,7 @@ struct SettingsScreen: View {
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
         case .wrapped: WrappedScreen()
+        case .playlists: PlaylistOrderScreen(playback: session.playback)
         case .advanced: advanced
         }
     }
@@ -168,6 +169,7 @@ struct SettingsScreen: View {
         case connect = "Spotify Connect"
         case account = "Account and providers", transfer = "Settings transfer"
         case wrapped = "Wrapped"
+        case playlists = "Playlist order"
         case advanced = "Advanced"
         var id: Self { self }
 
@@ -184,6 +186,7 @@ struct SettingsScreen: View {
             case .account: return "person.crop.circle"
             case .transfer: return "arrow.left.arrow.right"
             case .wrapped: return "sparkles.tv"
+            case .playlists: return "shuffle"
             case .advanced: return "gearshape.2"
             }
         }
@@ -201,6 +204,7 @@ struct SettingsScreen: View {
             case .diagnostics: return rawValue + " logs activity"
             case .transfer: return rawValue + " backup export import desktop"
             case .wrapped: return rawValue + " recap stories"
+            case .playlists: return rawValue + " shuffle random sort tracks music"
             case .advanced: return rawValue + " reset defaults hidden remember navigation"
             }
         }
@@ -662,6 +666,9 @@ struct TrackScreen: View {
                         }
                         if let action = hostActions[.queue] {
                             Button("Open Spotify queue", systemImage: "list.bullet", action: action)
+                        }
+                        if session.playback.playlistURI != nil {
+                            NavigationLink("Random playlist order") { PlaylistOrderScreen(playback: session.playback) }
                         }
                     }
                 }

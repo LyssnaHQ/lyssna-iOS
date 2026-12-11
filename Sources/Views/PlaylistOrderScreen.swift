@@ -1,0 +1,89 @@
+import SwiftUI
+
+struct PlaylistOrderScreen: View {
+    let playback: Playback
+    @State private var address = ""
+    @State private var source: String?
+    @State private var original = [PlaylistTrack]()
+    @State private var ordered = [PlaylistTrack]()
+    @State private var loadID: UUID?
+    @State private var notice: String?
+
+    var body: some View {
+        LyssnaList {
+            LyssnaSection("Spotify playlist") {
+                TextField("Spotify playlist link or URI", text: $address)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                    .submitLabel(.go)
+                    .onSubmit { load(address) }
+                Button("Load playlist", systemImage: "music.note.list") { load(address) }
+                    .disabled(PlaylistTrack.playlistURI(address) == nil || loadID != nil)
+                if let current = playback.playlistURI {
+                    Button("Load current playlist") { load(current) }.disabled(loadID != nil)
+                }
+                if loadID != nil { ProgressView("Loading playlist") }
+            }
+            if !ordered.isEmpty {
+                LyssnaSection("Order") {
+                    Button("Randomize order", systemImage: "shuffle") { ordered.shuffle() }
+                    Button("Restore original order", systemImage: "arrow.counterclockwise") { ordered = original }
+                        .disabled(ordered == original)
+                    Button("Play this order", systemImage: "play.fill") { play(from: 0) }
+                }
+                LyssnaSection("Tracks") {
+                    ForEach(ordered.indices, id: \.self) { index in
+                        let track = ordered[index]
+                        Button { play(from: index) } label: {
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text(track.title.isEmpty ? track.uri : track.title)
+                                if !track.artist.isEmpty { Text(track.artist).font(.caption).foregroundStyle(.secondary) }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .lyssnaPage("Playlist order")
+        .onAppear {
+            if address.isEmpty, let current = playback.playlistURI { address = current }
+        }
+        .task(id: loadID) {
+            guard let request = loadID else { return }
+            try? await Task.sleep(for: .seconds(12))
+            guard !Task.isCancelled, loadID == request else { return }
+            loadID = nil
+            notice = "Spotify didn’t finish loading this playlist."
+        }
+        .lyssnaNotice("Playlist order", message: $notice)
+    }
+
+    private func load(_ value: String) {
+        guard loadID == nil, let uri = PlaylistTrack.playlistURI(value) else { return }
+        let request = UUID()
+        loadID = request
+        if playback.loadPlaylist?(uri, { tracks in
+            guard loadID == request else { return }
+            loadID = nil
+            guard !tracks.isEmpty else {
+                notice = "Spotify returned no playable tracks for this playlist."
+                return
+            }
+            address = uri
+            source = uri
+            original = tracks
+            ordered = tracks.shuffled()
+        }) != true {
+            loadID = nil
+            notice = "Spotify’s playlist reader is unavailable. Open a playlist in Spotify and try again."
+        }
+    }
+
+    private func play(from index: Int) {
+        guard let source, ordered.indices.contains(index) else { return }
+        if playback.playPlaylist?(source, Array(ordered[index...])) != true {
+            notice = "Spotify couldn’t start playback in this order."
+        }
+    }
+}
