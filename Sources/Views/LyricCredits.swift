@@ -22,6 +22,7 @@ struct LyricCredits: View {
 
     @State private var creditedRevision: UUID?
     @State private var showContributors = false
+    @State private var unisonCredit: LyricCreditLink?
 
     private var attribution: LyssnaAttribution? { document.attribution }
     private var appleSync: Bool { creditedRevision != nil && creditedRevision == attribution?.revisionID }
@@ -67,6 +68,11 @@ struct LyricCredits: View {
         .sheet(isPresented: $showContributors) {
             ContributorSheet(people: people, attribution: attribution, appleSync: appleSync, interfaceFont: interfaceFont)
                 .preferredColorScheme(.dark)
+        }
+        .sheet(item: $unisonCredit) { credit in
+            if let identity = UnisonPublicProfile.identity(from: credit.url) {
+                UnisonProfileScreen(identity: identity, credit: credit).preferredColorScheme(.dark)
+            }
         }
     }
 
@@ -138,15 +144,20 @@ struct LyricCredits: View {
             ? (credit.role == "Maker" ? "Made by" : "Uploaded by") : credit.role
         return HStack(spacing: 5) {
             if let label { Text(label) }
-            Link(destination: credit.url) {
-                HStack(spacing: 5) {
-                    CreditAvatar(url: credit.avatarURL, size: 18)
-                    Text("@\(credit.name.drop(while: { $0 == "@" }))")
-                        .underline(pattern: .solid, color: .white.opacity(0.58))
-                        .foregroundStyle(.white.opacity(0.88))
-                }
+            if UnisonPublicProfile.identity(from: credit.url) != nil {
+                Button { unisonCredit = credit } label: { externalCreditLabel(credit) }.buttonStyle(.plain)
+            } else {
+                Link(destination: credit.url) { externalCreditLabel(credit) }.buttonStyle(.plain)
             }
-            .buttonStyle(.plain)
+        }
+    }
+
+    private func externalCreditLabel(_ credit: LyricCreditLink) -> some View {
+        HStack(spacing: 5) {
+            if credit.avatarURL != nil { CreditAvatar(url: credit.avatarURL, size: 18) }
+            Text(credit.name)
+                .underline(pattern: .solid, color: .white.opacity(0.58))
+                .foregroundStyle(.white.opacity(0.88))
         }
     }
 }
@@ -165,7 +176,7 @@ struct LyricWriters: View {
     }
 }
 
-private struct CreditAvatar: View {
+struct CreditAvatar: View {
     var url: URL?
     var apple = false
     let size: CGFloat
