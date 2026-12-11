@@ -234,10 +234,13 @@ struct CreatorScreen: View {
         }
         if showSubmit {
             let delegation = submissionDelegation
+            let cover = LocalArtwork.shared.image(for: song).map { _ in
+                LyssnaPrompt.Alternative(title: "Submit with cover") { send(as: delegation, includeCover: true) }
+            }
             let title = delegation.map { "Submit lyrics as \($0.account.username)?" } ?? "Submit lyrics to Lyssna?"
             return LyssnaPrompt(title: title,
                                 message: "This uploads the timed lyrics and Spotify song metadata to Lyssna for publication or review.",
-                                button: "Submit to Lyssna", cancel: "Cancel") { send(as: delegation) }
+                                button: "Submit to Lyssna", cancel: "Cancel", alternative: cover) { send(as: delegation) }
         }
         return notice.map { LyssnaPrompt(title: "TTML Creator", message: $0) }
     }
@@ -1277,14 +1280,19 @@ struct CreatorScreen: View {
         }
     }
 
-    private func send(as delegation: LyssnaDelegation?) {
+    private func send(as delegation: LyssnaDelegation?, includeCover: Bool = false) {
         guard let song, !submitting, let result = outputDocument() else { return }
+        let cover = includeCover ? LocalArtwork.shared.submissionPNG(for: song) : nil
+        if includeCover && cover == nil {
+            notice = "The embedded cover is unavailable. Try again after Spotify loads it."
+            return
+        }
         saveDraft()
         submitting = true
         Task {
             defer { submitting = false }
             do {
-                let response = try await session.service.submit(result, for: song, as: delegation)
+                let response = try await session.service.submit(result, for: song, coverPNG: cover, as: delegation)
                 notice = response.message
                 if response.approved { session.reload(clearSavedLookups: true) }
             } catch { notice = error.localizedDescription }

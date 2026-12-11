@@ -514,7 +514,8 @@ actor LyssnaService {
         }
     }
 
-    func submit(_ document: LyricDocument, for song: Song, as delegation: LyssnaDelegation? = nil) async throws -> LyssnaSubmission {
+    func submit(_ document: LyricDocument, for song: Song, coverPNG: Data? = nil,
+                as delegation: LyssnaDelegation? = nil) async throws -> LyssnaSubmission {
         guard !submitting else {
             throw LyricsServiceError.unavailable("A lyric submission is already in progress.")
         }
@@ -579,9 +580,26 @@ actor LyssnaService {
         }
         let title = result.songTitle ?? song.title
         let approved = result.status == "approved"
-        return LyssnaSubmission(approved: approved, message: approved
+        var message = approved
             ? "\(title) is live on Lyssna."
-            : "\(title) is waiting for review on Lyssna.")
+            : "\(title) is waiting for review on Lyssna."
+        if let coverPNG {
+            do {
+                try Task.checkCancellation()
+                guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+                guard song.uri.hasPrefix("spotify:local:"), coverPNG.count <= 2_000_000,
+                      coverPNG.starts(with: [137, 80, 78, 71, 13, 10, 26, 10]),
+                      let songID = result.songID.flatMap(UUID.init(uuidString:)) else {
+                    throw LyricsServiceError.unavailable("The selected cover couldn’t be attached to this submission.")
+                }
+                let cover = try await accountRequest("/v1/songs/\(songID.uuidString.lowercased())/cover", method: "PUT",
+                                                     body: coverPNG, contentType: "image/png", delegation: delegation)
+                try requireSuccess(cover, fallback: "Couldn’t upload the embedded cover.")
+            } catch {
+                message += "\nCover upload wasn’t confirmed."
+            }
+        }
+        return LyssnaSubmission(approved: approved, message: message)
     }
 
     func lookup(_ path: String, query: [URLQueryItem] = [], includingMiss: Bool = false) async throws -> LyricsHTTP.Reply? {
@@ -633,19 +651,19 @@ actor LyssnaService {
 
     private func accountRequest(
         _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        delegation: LyssnaDelegation? = nil
+        contentType: String? = nil, delegation: LyssnaDelegation? = nil
     ) async throws -> LyricsHTTP.Reply {
         let revision = accountRevision
         let query = query + (delegation.map { [$0.query] } ?? [])
         var token = try await accessToken()
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-        var reply = try await api(path, query: query, method: method, body: body, accessToken: token,
+        var reply = try await api(path, query: query, method: method, body: body, contentType: contentType, accessToken: token,
                                   account: revision, delegation: delegation)
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         if reply.status == 401 && Self.problem(reply)?.error == "unauthorized" {
             token = try await accessToken(rejected: token)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-            reply = try await api(path, query: query, method: method, body: body, accessToken: token,
+            reply = try await api(path, query: query, method: method, body: body, contentType: contentType, accessToken: token,
                                   account: revision, delegation: delegation)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         }
@@ -693,7 +711,7 @@ actor LyssnaService {
 
     private func api(
         _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        accessToken: String? = nil, account: Int? = nil, delegation: LyssnaDelegation? = nil
+        contentType: String? = nil, accessToken: String? = nil, account: Int? = nil, delegation: LyssnaDelegation? = nil
     ) async throws -> LyricsHTTP.Reply {
         let revision = projectRevision
         let isApple = query.contains { $0.name == "source" && $0.value == "apple_music" }
@@ -701,7 +719,7 @@ actor LyssnaService {
         let installation = try await installationID()
         try checkRevision(project: revision, account: account)
         if let delegation, activeDelegation() != delegation { throw LyricsServiceError.staleConfiguration }
-        let reply = try await send(path, query: query, method: method, body: body,
+        let reply = try await send(path, query: query, method: method, body: body, contentType: contentType,
                                    installation: installation, accessToken: accessToken)
         try checkRevision(project: revision, account: account)
         guard Self.problem(reply)?.error == "install_required" else { return reply }
@@ -710,7 +728,7 @@ actor LyssnaService {
         let replacement = try await installationID()
         try checkRevision(project: revision, account: account)
         if let delegation, activeDelegation() != delegation { throw LyricsServiceError.staleConfiguration }
-        let retried = try await send(path, query: query, method: method, body: body,
+        let retried = try await send(path, query: query, method: method, body: body, contentType: contentType,
                                      installation: replacement, accessToken: accessToken)
         try checkRevision(project: revision, account: account)
         return retried
@@ -797,12 +815,13 @@ actor LyssnaService {
 
     private func send(
         _ path: String, query: [URLQueryItem] = [], method: String, body: Data?,
-        installation: String? = nil, accessToken: String? = nil
+        contentType: String? = nil, installation: String? = nil, accessToken: String? = nil
     ) async throws -> LyricsHTTP.Reply {
         let project = projectRevision
         let isApple = query.contains { $0.name == "source" && $0.value == "apple_music" }
         try requireProject(isApple: isApple)
         var headers = ["Lyssna-Key": config.projectKey, "Accept": "application/json"]
+        if let contentType { headers["Content-Type"] = contentType }
         if let installation { headers["Lyssna-Install"] = installation }
         if let accessToken { headers["Authorization"] = "Bearer \(accessToken)" }
         let url = LyricsHTTP.url(host: Self.apiHost, path: path, query: query)
@@ -1036,9 +1055,12 @@ actor LyssnaService {
     private struct SubmissionReply: Decodable {
         var status: String
         var songTitle: String?
+        var songID: String?
         var submitterID: UUID?
 
-        enum CodingKeys: String, CodingKey { case status, songTitle = "song_title", submitterID = "submitter_id" }
+        enum CodingKeys: String, CodingKey {
+            case status, songTitle = "song_title", songID = "song_id", submitterID = "submitter_id"
+        }
     }
 }
 

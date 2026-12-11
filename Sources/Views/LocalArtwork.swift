@@ -21,6 +21,19 @@ import UIKit
         return images[source]
     }
 
+    func submissionPNG(for song: Song) -> Data? {
+        guard song.uri.hasPrefix("spotify:local:"), let image = image(for: song) else { return nil }
+        let side: CGFloat = 512
+        let scale = side / min(image.size.width, image.size.height)
+        let width = image.size.width * scale
+        let height = image.size.height * scale
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        return UIGraphicsImageRenderer(size: CGSize(width: side, height: side), format: format).pngData { _ in
+            image.draw(in: CGRect(x: (side - width) / 2, y: (side - height) / 2, width: width, height: height))
+        }
+    }
+
     func receive(_ image: UIImage, source raw: String) {
         guard let source = Self.source(raw), image.size.width.isFinite, image.size.height.isFinite,
               image.size.width > 0, image.size.height > 0 else { return }

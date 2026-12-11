@@ -770,7 +770,7 @@ private struct LyricFilesView: View {
                 }
                 if !session.preview {
                     Button("Submit TTML to Lyssna", systemImage: "arrow.up.doc") {
-                        submissionSong = session.playback.song
+                        submissionSong = session.identifiedSong
                         bulk = false
                         picking = true
                     }
@@ -854,9 +854,12 @@ private struct LyricFilesView: View {
     private var prompt: LyssnaPrompt? {
         if let submission {
             let title = submission.delegation.map { "Submit lyrics as \($0.account.username)?" } ?? "Submit lyrics to Lyssna?"
+            let cover = LocalArtwork.shared.image(for: submission.song).map { _ in
+                LyssnaPrompt.Alternative(title: "Submit with cover") { submit(submission, includeCover: true) }
+            }
             return LyssnaPrompt(title: title,
                                 message: "\(submission.filename) · \(submission.song.displayName)",
-                                button: "Submit", cancel: "Cancel") { submit(submission) }
+                                button: "Submit", cancel: "Cancel", alternative: cover) { submit(submission) }
         }
         if let record = removal {
             let name = record.song.title.stripped.isEmpty ? record.name : record.song.title
@@ -923,14 +926,19 @@ private struct LyricFilesView: View {
         }
     }
 
-    private func submit(_ upload: FileSubmission) {
+    private func submit(_ upload: FileSubmission, includeCover: Bool = false) {
         guard !submitting else { return }
+        let cover = includeCover ? LocalArtwork.shared.submissionPNG(for: upload.song) : nil
+        if includeCover && cover == nil {
+            notice = "The embedded cover is unavailable. Try again after Spotify loads it."
+            return
+        }
         submission = nil
         submitting = true
         Task {
             defer { submitting = false }
             do {
-                let result = try await session.service.submit(upload.document, for: upload.song, as: upload.delegation)
+                let result = try await session.service.submit(upload.document, for: upload.song, coverPNG: cover, as: upload.delegation)
                 if result.approved { session.refreshCommunityLyrics(for: upload.song) }
                 notice = result.message
             } catch {

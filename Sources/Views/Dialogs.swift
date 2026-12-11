@@ -1,11 +1,17 @@
 import SwiftUI
 
 struct LyssnaPrompt {
+    struct Alternative {
+        let title: String
+        let confirm: () -> Void
+    }
+
     let title: String
     var message: String? = nil
     var button = "OK"
     var cancel: String? = nil
     var destructive = false
+    var alternative: Alternative? = nil
     var confirm: () -> Void = {}
 }
 
@@ -105,6 +111,13 @@ private struct LyssnaPromptCard: View {
             Button(cancel, role: .cancel, action: dismiss)
                 .buttonStyle(LyssnaButtonStyle())
                 .keyboardShortcut(.cancelAction)
+        }
+        if let alternative = prompt.alternative {
+            Button(alternative.title) {
+                dismiss()
+                alternative.confirm()
+            }
+            .buttonStyle(LyssnaButtonStyle())
         }
         Button(prompt.button, role: prompt.destructive ? .destructive : nil) {
             dismiss()
