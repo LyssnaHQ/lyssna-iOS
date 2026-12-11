@@ -109,42 +109,62 @@ struct AudioAnalysis: Sendable {
     var peaks: [Float]
     var bands: [[Float]]
 
-    static func read(_ url: URL) -> AudioAnalysis? {
-        let sampleCount = 1_024
-        let columns = 108
-        let rows = 28
+    static func read(_ url: URL, range: ClosedRange<TimeInterval>? = nil, voice: Bool = false) -> AudioAnalysis? {
+        let sampleCount = range == nil ? 1_024 : 2_048
+        let columns = range == nil ? 108 : 240
+        let rows = range == nil ? 28 : 48
         guard let file = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false),
               file.length > 0, file.processingFormat.sampleRate > 0,
-              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: AVAudioFrameCount(sampleCount))
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat,
+                                            frameCapacity: AVAudioFrameCount(range == nil ? sampleCount : 65_536))
         else { return nil }
 
-        let upper = min(8_000, file.processingFormat.sampleRate * 0.44)
-        let coefficients = (0..<rows).map { index -> Float in
-            let hz = 48 * pow(upper / 48, Double(index) / Double(rows - 1))
-            return Float(2 * cos(2 * .pi * hz / file.processingFormat.sampleRate))
+        let rate = file.processingFormat.sampleRate
+        let upper = min(voice ? 8_000 : 20_000, rate / 2)
+        let lower = min(voice ? 80.0 : 40.0, upper)
+        let melBase = voice ? 700.0 : 0
+        let frequencies = (0..<rows).map { index in
+            (lower + melBase) * pow((upper + melBase) / (lower + melBase), Double(index) / Double(rows - 1)) - melBase
         }
+        let coefficients = frequencies.map { Float(2 * cos(2 * .pi * $0 / rate)) }
         let window = (0..<sampleCount).map { Float(0.5 - 0.5 * cos(2 * .pi * Double($0) / Double(sampleCount - 1))) }
+        let fileDuration = Double(file.length) / rate
+        let low = min(max(0, range?.lowerBound ?? 0), fileDuration)
+        let high = min(max(low, range?.upperBound ?? fileDuration), fileDuration)
+        let interval = (high - low) / Double(columns)
+        let historyLength = voice && interval > 0 ? Int(min(12, floor(0.5 / interval))) : 0
+        var history = [[Float]]()
         var peaks = [Float]()
         var bands = [[Float]]()
+        var bufferStart: AVAudioFramePosition = -1
         for column in 0..<columns {
             guard !Task.isCancelled else { return nil }
-            let center = file.length * AVAudioFramePosition(column) / AVAudioFramePosition(columns)
-            file.framePosition = max(0, center - AVAudioFramePosition(sampleCount / 2))
-            guard (try? file.read(into: buffer)) != nil, let channels = buffer.floatChannelData else { continue }
-            let count = Int(buffer.frameLength)
+            let time = low + (Double(column) + 0.5) * interval
+            let center = min(file.length - 1, AVAudioFramePosition(time * rate))
+            let first = max(0, center - AVAudioFramePosition(sampleCount / 2))
+            let end = min(file.length, first + AVAudioFramePosition(sampleCount))
+            if bufferStart < 0 || first < bufferStart || end > bufferStart + AVAudioFramePosition(buffer.frameLength) {
+                file.framePosition = first
+                guard (try? file.read(into: buffer)) != nil else { return nil }
+                bufferStart = first
+            }
+            guard let channels = buffer.floatChannelData,
+                  end <= bufferStart + AVAudioFramePosition(buffer.frameLength) else { return nil }
+            let start = Int(first - bufferStart)
+            let count = Int(end - first)
             let channelCount = Int(buffer.format.channelCount)
-            guard count > 0, channelCount > 0 else { continue }
+            guard count > 0, channelCount > 0 else { return nil }
 
             var peak: Float = 0
             let samples = (0..<count).map { index -> Float in
                 var average: Float = 0
-                for channel in 0..<channelCount { average += channels[channel][index] }
+                for channel in 0..<channelCount { average += channels[channel][start + index] }
                 let amplitude = average / Float(channelCount)
                 peak = max(peak, abs(amplitude))
                 return amplitude * window[index]
             }
             peaks.append(min(1, peak))
-            bands.append(coefficients.map { coefficient in
+            let energy = coefficients.map { coefficient in
                 var last: Float = 0
                 var previous: Float = 0
                 for sample in samples {
@@ -153,8 +173,19 @@ struct AudioAnalysis: Sendable {
                     last = next
                 }
                 let power = max(0, last * last + previous * previous - coefficient * previous * last)
-                return 10 * log10(max(power / (Float(sampleCount * sampleCount) / 16), 0.000_000_001))
+                return power / (Float(sampleCount * sampleCount) / 16)
+            }
+            let prior = history
+            bands.append(energy.enumerated().map { index, power in
+                guard voice else { return 10 * log10(max(power, 0.000_000_001)) }
+                let background = prior.count >= 3 ? prior.map { $0[index] }.sorted()[2] * 0.8 : 0
+                let tilt = Float(max(1, frequencies[index] / 500))
+                return 10 * log10(max(max(power * 0.12, power - background) * tilt, 0.000_000_001))
             })
+            if historyLength > 0 {
+                history.append(energy)
+                if history.count > historyLength { history.removeFirst() }
+            }
         }
         guard !peaks.isEmpty else { return nil }
         return AudioAnalysis(peaks: peaks, bands: bands)
@@ -167,28 +198,37 @@ struct EditorWaveform: View {
     let progress: Double
     var beat: CreatorBeat?
     var timeSpan: ClosedRange<TimeInterval>?
+    var dataSpan: ClosedRange<TimeInterval>?
     var subdivision = 1
 
     var body: some View {
         let colors = spectrumStyle?.colors.map(LyssnaColor.rgb)
         Canvas { context, size in
-            let width = size.width / CGFloat(max(1, analysis.peaks.count))
+            let visibleLength = (timeSpan?.upperBound ?? 1) - (timeSpan?.lowerBound ?? 0)
+            let dataLength = (dataSpan?.upperBound ?? visibleLength) - (dataSpan?.lowerBound ?? 0)
+            let scale = size.width / max(0.001, visibleLength)
+            let origin = ((dataSpan?.lowerBound ?? timeSpan?.lowerBound ?? 0) - (timeSpan?.lowerBound ?? 0)) * scale
+            let width = dataLength * scale / CGFloat(max(1, analysis.peaks.count))
             if let spectrumStyle, let colors, let rows = analysis.bands.first?.count, rows > 0 {
                 let height = size.height / CGFloat(rows)
                 context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(colors[0]))
                 for (column, bands) in analysis.bands.enumerated() {
+                    let x = origin + CGFloat(column) * width
+                    guard x + width >= 0, x < size.width else { continue }
                     for (row, decibels) in bands.enumerated() {
                         let index = spectrumStyle.colorIndex(decibels: decibels)
                         guard index > 0 else { continue }
-                        let rect = CGRect(x: CGFloat(column) * width, y: size.height - CGFloat(row + 1) * height,
+                        let rect = CGRect(x: x, y: size.height - CGFloat(row + 1) * height,
                                           width: width + 0.4, height: height + 0.4)
                         context.fill(Path(rect), with: .color(colors[index]))
                     }
                 }
             } else {
                 for (column, peak) in analysis.peaks.enumerated() {
+                    let x = origin + CGFloat(column) * width
+                    guard x + width >= 0, x < size.width else { continue }
                     let height = max(1, CGFloat(peak) * size.height)
-                    let rect = CGRect(x: CGFloat(column) * width, y: (size.height - height) * 0.5,
+                    let rect = CGRect(x: x, y: (size.height - height) * 0.5,
                                       width: max(1, width - 1), height: height)
                     context.fill(Path(roundedRect: rect, cornerRadius: width / 3), with: .color(LyssnaColor.accent.opacity(0.72)))
                 }
@@ -196,11 +236,13 @@ struct EditorWaveform: View {
             if let beat, let timeSpan {
                 beatGrid(beat, in: timeSpan, subdividing: subdivision, size: size, context: context)
             }
-            let x = CGFloat(min(max(progress, 0), 1)) * size.width
-            context.stroke(Path { path in
-                path.move(to: CGPoint(x: x, y: 0))
-                path.addLine(to: CGPoint(x: x, y: size.height))
-            }, with: .color(.white), lineWidth: 2)
+            if (0...1).contains(progress) {
+                let x = CGFloat(progress) * size.width
+                context.stroke(Path { path in
+                    path.move(to: CGPoint(x: x, y: 0))
+                    path.addLine(to: CGPoint(x: x, y: size.height))
+                }, with: .color(.white), lineWidth: 2)
+            }
         }
         .frame(height: 88)
         .background(LyssnaColor.ink, in: .rect(cornerRadius: 9))

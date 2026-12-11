@@ -729,11 +729,10 @@ struct CreatorScreen: View {
         return TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
             let time = scrub ?? elapsed
             VStack(spacing: 4) {
-                if useLocalAudio, let analysis = audio.waveform {
-                    EditorWaveform(analysis: analysis, spectrumStyle: style,
-                                   progress: audio.duration > 0 ? (time - audioOffset) / audio.duration : 0,
-                                   beat: editorBeat, timeSpan: audioOffset...(audioOffset + audio.duration),
-                                   subdivision: beatDivision)
+                if useLocalAudio, audio.loaded {
+                    CreatorAudioTimeline(audio: audio, position: time - audioOffset, offset: audioOffset,
+                                         spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
+                                         seek: canSeek ? { seek($0) } : nil)
                 }
                 if transportDuration > 0 {
                     StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
