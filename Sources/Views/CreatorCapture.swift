@@ -1,0 +1,227 @@
+import AVFoundation
+import CryptoKit
+import Observation
+import ReplayKit
+
+struct CreatorTake: Equatable, Identifiable {
+    var url: URL
+    var offset: TimeInterval
+
+    var id: URL { url }
+    var size: Int { (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+
+    static func directory(for song: Song) -> URL {
+        let key = SHA256.hash(data: Data(song.uri.utf8)).map { String(format: "%02x", $0) }.joined()
+        return root.appending(path: key, directoryHint: .isDirectory)
+    }
+
+    static var root: URL {
+        URL.applicationSupportDirectory.appending(path: "Lyssna/Recordings", directoryHint: .isDirectory)
+    }
+
+    static func takes(for song: Song) -> [CreatorTake] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory(for: song),
+                         includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
+        return files.compactMap { url -> CreatorTake? in
+            let fields = url.deletingPathExtension().lastPathComponent.split(separator: "_")
+            guard url.pathExtension == "m4a", fields.count == 2,
+                  let timestamp = Int64(fields[0]), timestamp > 0, let offset = Int(fields[1]), offset >= 0 else { return nil }
+            return CreatorTake(url: url, offset: Double(offset) / 1_000)
+        }.sorted { $0.url.lastPathComponent > $1.url.lastPathComponent }
+    }
+}
+
+@MainActor @Observable final class CreatorCapture {
+    enum Phase: Equatable { case idle, starting, recording, stopping }
+
+    private(set) var phase = Phase.idle
+    private(set) var failure: String?
+    private var writer: TakeWriter?
+    private var song: Song?
+    private var startOffset: TimeInterval = 0
+    private var startClock: TimeInterval = 0
+    private var discardOnStart = false
+
+    var available: Bool { RPScreenRecorder.shared().isAvailable }
+    var isActive: Bool { phase != .idle }
+
+    func start(for song: Song, position: @escaping @MainActor () -> TimeInterval?) async throws {
+        guard !isActive else { return }
+        let recorder = RPScreenRecorder.shared()
+        guard recorder.isAvailable, !recorder.isRecording else {
+            throw LyricsServiceError.unavailable("Audio capture is unavailable. Stop other screen recordings and try again.")
+        }
+        guard position() != nil else { throw LyricsServiceError.unavailable("Start Spotify playback before recording.") }
+        let writer = TakeWriter()
+        self.writer = writer
+        self.song = song
+        failure = nil
+        phase = .starting
+        discardOnStart = false
+        recorder.isMicrophoneEnabled = false
+
+        do {
+            try await withCheckedThrowingContinuation { (started: CheckedContinuation<Void, any Error>) in
+                recorder.startCapture(handler: { [weak self] buffer, kind, error in
+                    if let error {
+                        let message = error.localizedDescription
+                        Task { @MainActor in
+                            guard self?.writer === writer else { return }
+                            self?.failure = message
+                        }
+                    } else if kind == .audioApp {
+                        writer.append(buffer)
+                    }
+                }, completionHandler: { error in
+                    if let error { started.resume(throwing: error) }
+                    else { started.resume() }
+                })
+            }
+            guard !discardOnStart, !Task.isCancelled, let offset = position() else {
+                phase = .stopping
+                await stopSystemCapture()
+                writer.cancel()
+                reset()
+                return
+            }
+            startOffset = offset
+            startClock = ProcessInfo.processInfo.systemUptime
+            writer.begin()
+            phase = .recording
+        } catch {
+            writer.cancel()
+            reset()
+            throw error
+        }
+    }
+
+    func follows(_ position: TimeInterval) -> Bool {
+        guard phase == .recording else { return true }
+        let elapsed = ProcessInfo.processInfo.systemUptime - startClock
+        return elapsed < 2_700 && abs(startOffset + elapsed - position) < 0.8
+    }
+
+    func finish() async throws -> CreatorTake? {
+        guard phase == .recording, let writer, let song else { return nil }
+        phase = .stopping
+        defer { reset() }
+        await stopSystemCapture()
+        let (file, firstSampleClock) = try await writer.finish()
+        defer { try? FileManager.default.removeItem(at: file) }
+        let folder = CreatorTake.directory(for: song)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let firstSampleOffset = startOffset + max(0, firstSampleClock - startClock)
+        let start = Int(max(0, min(firstSampleOffset, 604_800)) * 1_000)
+        let clock = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+        let target = folder.appending(path: "\(clock)_\(start).m4a")
+        try FileManager.default.moveItem(at: file, to: target)
+        return CreatorTake(url: target, offset: Double(start) / 1_000)
+    }
+
+    func cancel() async {
+        switch phase {
+        case .idle, .stopping: return
+        case .starting:
+            discardOnStart = true
+            return
+        case .recording:
+            phase = .stopping
+            await stopSystemCapture()
+            writer?.cancel()
+            reset()
+        }
+    }
+
+    private func stopSystemCapture() async {
+        await withCheckedContinuation { (stopped: CheckedContinuation<Void, Never>) in
+            RPScreenRecorder.shared().stopCapture { _ in stopped.resume() }
+        }
+    }
+
+    private func reset() {
+        writer = nil
+        song = nil
+        phase = .idle
+        discardOnStart = false
+    }
+}
+
+private final class TakeWriter: @unchecked Sendable {
+    // AVAssetWriter and every buffer append are confined to this queue.
+    private let queue = DispatchQueue(label: "org.lyssna.creator.audio")
+    private let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".m4a")
+    private var writer: AVAssetWriter?
+    private var input: AVAssetWriterInput?
+    private var accepting = false
+    private var error: (any Error)?
+    private var firstSampleClock: TimeInterval?
+
+    func begin() { queue.sync { accepting = true } }
+
+    func append(_ sample: CMSampleBuffer) {
+        queue.sync {
+            guard accepting, error == nil, CMSampleBufferDataIsReady(sample) else { return }
+            do {
+                if writer == nil { try configure(sample) }
+                if let input, input.isReadyForMoreMediaData {
+                    guard input.append(sample) else { throw writer?.error ?? CocoaError(.fileWriteUnknown) }
+                    if firstSampleClock == nil { firstSampleClock = ProcessInfo.processInfo.systemUptime }
+                }
+            } catch {
+                self.error = error
+            }
+        }
+    }
+
+    private func configure(_ sample: CMSampleBuffer) throws {
+        guard let format = CMSampleBufferGetFormatDescription(sample),
+              let description = CMAudioFormatDescriptionGetStreamBasicDescription(format) else { throw CocoaError(.fileReadCorruptFile) }
+        let writer = try AVAssetWriter(outputURL: file, fileType: .m4a)
+        let input = AVAssetWriterInput(mediaType: .audio, outputSettings: [
+            AVFormatIDKey: kAudioFormatMPEG4AAC,
+            AVSampleRateKey: description.pointee.mSampleRate,
+            AVNumberOfChannelsKey: description.pointee.mChannelsPerFrame,
+            AVEncoderBitRateKey: 128_000
+        ], sourceFormatHint: format)
+        input.expectsMediaDataInRealTime = true
+        guard writer.canAdd(input) else { throw CocoaError(.fileWriteUnknown) }
+        writer.add(input)
+        guard writer.startWriting() else { throw writer.error ?? CocoaError(.fileWriteUnknown) }
+        writer.startSession(atSourceTime: CMSampleBufferGetPresentationTimeStamp(sample))
+        self.writer = writer
+        self.input = input
+    }
+
+    func cancel() {
+        queue.sync {
+            accepting = false
+            writer?.cancelWriting()
+            try? FileManager.default.removeItem(at: file)
+        }
+    }
+
+    func finish() async throws -> (URL, TimeInterval) {
+        try await withCheckedThrowingContinuation { finished in
+            queue.async {
+                self.accepting = false
+                guard self.error == nil, let writer = self.writer, writer.status == .writing,
+                      let firstSampleClock = self.firstSampleClock else {
+                    self.writer?.cancelWriting()
+                    try? FileManager.default.removeItem(at: self.file)
+                    finished.resume(throwing: self.error ??
+                        LyricsServiceError.unavailable("Spotify didn’t provide any recordable audio."))
+                    return
+                }
+                self.input?.markAsFinished()
+                writer.finishWriting {
+                    if writer.status == .completed {
+                        finished.resume(returning: (self.file, firstSampleClock))
+                    } else {
+                        try? FileManager.default.removeItem(at: self.file)
+                        finished.resume(throwing: writer.error ?? CocoaError(.fileWriteUnknown))
+                    }
+                }
+            }
+        }
+    }
+}

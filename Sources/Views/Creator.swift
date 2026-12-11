@@ -6,7 +6,13 @@ struct CreatorScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var scenePhase
     @State private var audio = EditorAudio()
+    @State private var capture = CreatorCapture()
+    @State private var takes = [CreatorTake]()
+    @State private var activeTake: CreatorTake?
+    @State private var removingTake: CreatorTake?
+    @State private var loadingAudio = false
     @State private var document = LyricDocument()
     @State private var song: Song?
     @State private var selected: UUID?
@@ -61,18 +67,21 @@ struct CreatorScreen: View {
 
     private var matchesHost: Bool { song?.uri == session.playback.song?.uri && song != nil }
     private var live: Bool { useLocalAudio ? audio.playing : matchesHost && session.playback.playing }
+    private var audioOffset: TimeInterval { useLocalAudio ? activeTake?.offset ?? 0 : 0 }
+    private var transportDuration: TimeInterval { useLocalAudio ? audio.duration : duration }
     private var duration: Double {
-        max(0, useLocalAudio ? audio.duration : song?.duration ?? 0)
+        if useLocalAudio, activeTake == nil { return max(0, audio.duration) }
+        return max(audioOffset + (useLocalAudio ? audio.duration : 0), song?.duration ?? 0)
     }
     private var elapsed: Double {
         if useLocalAudio {
             _ = audioSeekRevision
-            return audio.elapsed
+            return audioOffset + audio.elapsed
         }
         return matchesHost ? session.playback.elapsed : 0
     }
-    private var canControl: Bool { useLocalAudio ? audio.loaded : matchesHost }
-    private var canSeek: Bool { useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil }
+    private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
+    private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
     private var lyricTime: TimeInterval { max(0, elapsed - document.offset) }
     private var timingLimit: TimeInterval { duration > 0 ? min(604_800, max(0, duration - document.offset)) : 604_800 }
     private var selectedIndex: Int? { document.lines.firstIndex { $0.id == selected } }
@@ -133,7 +142,32 @@ struct CreatorScreen: View {
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
         }
-        .onDisappear { saveDraft(); audio.close() }
+        .onChange(of: capture.failure) { _, failure in
+            if let failure { finishCapture(play: false); notice = failure }
+        }
+        .onChange(of: matchesHost) { _, matches in
+            if !matches { finishCapture(play: false) }
+        }
+        .onChange(of: session.playback.playing) { _, playing in
+            if !playing { finishCapture(play: false) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background { finishCapture(play: false) }
+        }
+        .task(id: capture.phase) {
+            while capture.phase == .recording, !Task.isCancelled {
+                try? await Task.sleep(for: .milliseconds(250))
+                if !Task.isCancelled, !capture.follows(session.playback.elapsed) {
+                    finishCapture(play: false)
+                    break
+                }
+            }
+        }
+        .onDisappear {
+            saveDraft()
+            audio.close()
+            if capture.isActive { Task { await capture.cancel() } }
+        }
         .task(id: document) {
             guard dirty else { return }
             try? await Task.sleep(for: .milliseconds(900))
@@ -153,6 +187,10 @@ struct CreatorScreen: View {
     }
 
     private var prompt: LyssnaPrompt? {
+        if let removingTake {
+            return LyssnaPrompt(title: "Delete saved recording?", message: "Recording from \(clockText(removingTake.offset)).",
+                                button: "Delete", cancel: "Cancel", destructive: true) { removeTake(removingTake) }
+        }
         if let id = resetWordsLine, let line = document.lines.first(where: { $0.id == id }) {
             let message = line.text.stripped.isEmpty ? nil : line.text
             return LyssnaPrompt(title: "Reset every piece in this line?", message: message, button: "Reset word timing",
@@ -167,7 +205,8 @@ struct CreatorScreen: View {
     }
 
     private func dismissPrompt() {
-        if resetWordsLine != nil { resetWordsLine = nil }
+        if removingTake != nil { removingTake = nil }
+        else if resetWordsLine != nil { resetWordsLine = nil }
         else if showSubmit { showSubmit = false }
         else { notice = nil }
     }
@@ -193,8 +232,7 @@ struct CreatorScreen: View {
             LyssnaSection {
                 trackHeader(song)
                 playbackSourceNotice
-                openAudio
-                localAudioOptions
+                audioOptions
                 playbackTimeline
             }
             LyssnaSection("Start from") { inputActions }
@@ -216,14 +254,9 @@ struct CreatorScreen: View {
                 LyssnaList {
                     LyssnaSection {
                         playbackSourceNotice
-                        if audio.loaded {
-                            DisclosureGroup {
-                                openAudio
-                                localAudioOptions
-                            } label: { Label("Audio source", systemImage: "waveform") }
-                        } else {
-                            openAudio
-                        }
+                        DisclosureGroup {
+                            audioOptions
+                        } label: { Label("Audio source", systemImage: "waveform") }
                         DisclosureGroup { inputActions } label: { Label("Start from", systemImage: "doc.badge.plus") }
                     }
                     lineList
@@ -499,8 +532,41 @@ struct CreatorScreen: View {
         }
     }
 
-    private var openAudio: some View {
+    @ViewBuilder private var audioOptions: some View {
         Button("Open local audio", systemImage: "waveform.badge.plus") { importAudio = true; showImport = true }
+            .disabled(capture.isActive || loadingAudio)
+        if !session.preview {
+            switch capture.phase {
+            case .starting:
+                ProgressView("Waiting for audio capture")
+            case .recording:
+                Button("Finish recording", systemImage: "stop.circle") { finishCapture(play: true) }
+            case .stopping:
+                ProgressView("Saving recording")
+            case .idle:
+                Button("Record Spotify audio", systemImage: "record.circle") { startCapture() }
+                    .disabled(!matchesHost || !session.playback.playing || !capture.available || loadingAudio)
+            }
+        }
+        if !takes.isEmpty {
+            DisclosureGroup("Saved recordings") {
+                ForEach(takes) { take in
+                    HStack {
+                        Button("Recording from \(clockText(take.offset))") { openTake(take) }
+                            .buttonStyle(.borderless)
+                        Spacer()
+                        ShareLink(item: take.url) { Image(systemName: "square.and.arrow.up") }
+                            .buttonStyle(.borderless)
+                            .accessibilityLabel("Export recording")
+                        Button("Delete recording", systemImage: "trash", role: .destructive) { removingTake = take }
+                            .labelStyle(.iconOnly)
+                            .buttonStyle(.borderless)
+                    }
+                    .disabled(capture.isActive || loadingAudio)
+                }
+            }
+        }
+        localAudioOptions
     }
 
     @ViewBuilder private var localAudioOptions: some View {
@@ -522,12 +588,15 @@ struct CreatorScreen: View {
             let time = scrub ?? elapsed
             VStack(spacing: 4) {
                 if useLocalAudio, let analysis = audio.waveform {
-                    EditorWaveform(analysis: analysis, spectrogram: spectrogram, progress: duration > 0 ? time / duration : 0)
+                    EditorWaveform(analysis: analysis, spectrogram: spectrogram,
+                                   progress: audio.duration > 0 ? (time - audioOffset) / audio.duration : 0)
                 }
-                if duration > 0 {
-                    StageSeekBar(value: min(max(time, 0), duration), duration: duration, enabled: canSeek,
-                                 label: "Editor playback position") { scrub = $0 } commit: { position in
-                        seek(position)
+                if transportDuration > 0 {
+                    StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
+                                 label: "Editor playback position", valueDescription: clockText(time)) {
+                        scrub = $0 + audioOffset
+                    } commit: { position in
+                        seek(position + audioOffset)
                         scrub = nil
                     } cancel: {
                         scrub = nil
@@ -663,6 +732,7 @@ struct CreatorScreen: View {
     private func start() {
         guard song == nil, let current = session.playback.song else { return }
         song = current
+        takes = CreatorTake.takes(for: current)
         document = session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument()
         select(document.lines.first)
     }
@@ -1002,7 +1072,10 @@ struct CreatorScreen: View {
         do {
             let url = try result.get()
             if importAudio {
+                loadingAudio = true
+                defer { loadingAudio = false }
                 try await audio.load(url)
+                activeTake = nil
                 useLocalAudio = true
             } else {
                 let data = try externalData(url, maxBytes: 8_000_000)
@@ -1018,10 +1091,71 @@ struct CreatorScreen: View {
 
     private func seek(_ position: Double) {
         if useLocalAudio {
-            audio.seek(position)
+            audio.seek(position - audioOffset)
             audioSeekRevision &+= 1
         } else if matchesHost, !session.playback.seek(position) {
             notice = "Spotify seeking is unavailable."
+        }
+    }
+
+    private func startCapture() {
+        guard let song, matchesHost, session.playback.playing, !capture.isActive else { return }
+        useLocalAudio = false
+        audio.pause()
+        Task {
+            do {
+                try await capture.start(for: song) {
+                    matchesHost && session.playback.playing ? session.playback.elapsed : nil
+                }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func finishCapture(play: Bool) {
+        guard capture.phase == .recording else { return }
+        Task {
+            do {
+                guard let take = try await capture.finish(), let song else { return }
+                takes = CreatorTake.takes(for: song)
+                if play {
+                    if matchesHost, session.playback.playing { _ = session.playback.command(.toggle) }
+                    openTake(take)
+                }
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func openTake(_ take: CreatorTake) {
+        guard !loadingAudio else { return }
+        loadingAudio = true
+        Task {
+            defer { loadingAudio = false }
+            do {
+                try await audio.load(take.url)
+                activeTake = take
+                useLocalAudio = true
+                spectrogram = true
+            } catch {
+                notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func removeTake(_ take: CreatorTake) {
+        do {
+            try FileManager.default.removeItem(at: take.url)
+            takes.removeAll { $0.id == take.id }
+            if activeTake == take {
+                audio.close()
+                activeTake = nil
+                useLocalAudio = false
+            }
+        } catch {
+            notice = error.localizedDescription
         }
     }
 
