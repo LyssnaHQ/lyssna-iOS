@@ -93,6 +93,9 @@ struct SubmissionDetailScreen: View {
     @State private var seekRequest: SeekRequest?
     @State private var editing: Edit?
     @State private var correction: Edit?
+    @State private var pendingCorrection: ReviewCorrectionDraft?
+    @State private var correctionExport: LyssnaFile?
+    @State private var exportingCorrection = false
 
     private struct Edit: Identifiable {
         let id = UUID()
@@ -131,6 +134,7 @@ struct SubmissionDetailScreen: View {
                 if busy { ProgressView() }
             }
             if reviewing, submission.awaitingReview, account != nil { reviewControls }
+            if let pendingCorrection { savedCorrectionControls(pendingCorrection) }
             LyssnaSection("Comments") {
                 ForEach(comments) { comment in
                     VStack(alignment: .leading, spacing: 4) {
@@ -217,7 +221,37 @@ struct SubmissionDetailScreen: View {
         .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, UTType(filenameExtension: "ttml") ?? .xml]) { result in
             prepareResubmission(result)
         }
+        .fileExporter(isPresented: $exportingCorrection, document: correctionExport, contentType: .xml,
+                      defaultFilename: "Lyric correction.ttml") { result in
+            if case .failure(let error) = result { show(error) }
+            correctionExport = nil
+        }
         .lyssnaPrompt(prompt) { prompt = nil }
+    }
+
+    private func savedCorrectionControls(_ draft: ReviewCorrectionDraft) -> some View {
+        LyssnaSection("Saved correction") {
+            if draft.uploadUncertain {
+                Text("Upload status is unknown. Check your submissions before sending this correction again.")
+                    .foregroundStyle(.secondary)
+            } else if submission.status == "approved", submission.headRevision == draft.head {
+                Button("Retry correction upload", systemImage: "arrow.clockwise") {
+                    run { revision in await uploadCorrection(draft, approved: submission, account: revision) }
+                }
+                .disabled(account == nil)
+            }
+            Button("Export correction", systemImage: "square.and.arrow.up") {
+                correctionExport = LyssnaFile(Data(draft.ttml.utf8))
+                exportingCorrection = true
+            }
+            Button("Discard saved correction", systemImage: "trash", role: .destructive) {
+                prompt = LyssnaPrompt(title: "Discard saved correction?", message: submission.songTitle,
+                                      button: "Discard", cancel: "Cancel", destructive: true) {
+                    do { try draft.remove(); pendingCorrection = nil }
+                    catch { show(error) }
+                }
+            }
+        }
     }
 
     private var reviewControls: some View {
@@ -280,6 +314,10 @@ struct SubmissionDetailScreen: View {
             loaded = item
             comments = thread
             account = revision
+            if reviewing, item.status == "approved", let profile = try await service.profile(), profile.canReview {
+                let draft = try ReviewCorrectionDraft.load(submissionID: item.id, reviewer: profile.username)
+                if !Task.isCancelled { pendingCorrection = draft }
+            }
         } catch {
             if !Task.isCancelled { show(error) }
         }
@@ -320,18 +358,40 @@ struct SubmissionDetailScreen: View {
             loaded = decided
             lock = nil
             await service.releaseReviewLock(for: item, account: revision)
-            guard let edit, let reviewer else { return }
-            do {
-                let result = try await service.submitReviewCorrection(decided, ttml: LyricFiles.ttml(edit.document),
-                                                                      reviewer: reviewer, account: revision)
-                correction = nil
-                if result.status == "approved" { session?.reload(clearSavedLookups: true) }
-                prompt = LyssnaPrompt(title: "Submission approved",
-                                      message: result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review.")
-            } catch {
-                prompt = LyssnaPrompt(title: "Original approved", message: error.localizedDescription)
-            }
+            guard let edit, let reviewer, let head = decided.headRevision else { return }
+            let draft = ReviewCorrectionDraft(submissionID: decided.id, head: head, reviewer: reviewer,
+                                              ttml: LyricFiles.ttml(edit.document))
+            pendingCorrection = draft
+            await uploadCorrection(draft, approved: decided, account: revision)
         }
+    }
+
+    private func uploadCorrection(_ draft: ReviewCorrectionDraft, approved: ReviewSubmission, account: Int) async {
+        guard !draft.uploadUncertain else { return }
+        var sending = draft
+        sending.uploadUncertain = true
+        let result: ReviewSubmission
+        do {
+            try sending.save()
+            pendingCorrection = sending
+            result = try await service.submitReviewCorrection(approved, ttml: draft.ttml,
+                                                              reviewer: draft.reviewer, account: account)
+        } catch {
+            if error is ReviewCorrectionError {
+                pendingCorrection = sending
+            } else {
+                do { try draft.save(); pendingCorrection = draft }
+                catch { pendingCorrection = sending }
+            }
+            prompt = LyssnaPrompt(title: "Original approved", message: error.localizedDescription)
+            return
+        }
+        correction = nil
+        try? sending.remove()
+        pendingCorrection = nil
+        if result.status == "approved" { session?.reload(clearSavedLookups: true) }
+        prompt = LyssnaPrompt(title: "Submission approved",
+                              message: result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review.")
     }
 
     private func openCorrection() {

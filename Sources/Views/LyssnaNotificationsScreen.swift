@@ -5,6 +5,7 @@ struct LyssnaNotificationsScreen: View {
     let staff: Bool
     var delegation: LyssnaDelegation?
     var playback: Playback? = nil
+    var session: LyssnaSession? = nil
     @State private var entries = [LyssnaNotification]()
     @State private var unread = 0
     @State private var cursor: UUID?
@@ -30,7 +31,7 @@ struct LyssnaNotificationsScreen: View {
                             } else if let id = entry.payload?.submissionID {
                                 NavigationLink {
                                     NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification,
-                                                           playback: playback)
+                                                           playback: playback, session: session)
                                 } label: { label(entry) }
                             } else if let url = entry.siteURL {
                                 Link(destination: url) { label(entry) }
@@ -137,13 +138,14 @@ private struct NotificationSubmission: View {
     let id: UUID
     let reviewing: Bool
     let playback: Playback?
+    let session: LyssnaSession?
     @State private var item: ReviewSubmission?
     @State private var failure: String?
 
     var body: some View {
         Group {
             if let item {
-                SubmissionDetailScreen(service: service, item: item, reviewing: reviewing, playback: playback)
+                SubmissionDetailScreen(service: service, item: item, reviewing: reviewing, playback: playback, session: session)
             } else if let failure {
                 Text(failure).frame(maxWidth: .infinity, maxHeight: .infinity).lyssnaPage("Submission")
             } else {
