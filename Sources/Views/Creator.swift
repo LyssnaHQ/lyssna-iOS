@@ -29,7 +29,10 @@ struct CreatorScreen: View {
     @State private var metronomeEnabled = false
     @State private var metronome = CreatorMetronome()
     @AppStorage("Lyssna.creator.tapOffsetMs") private var tapOffset = 0
+    @AppStorage("Lyssna.creator.shortcuts") private var shortcutData = Data()
     @State private var calibratingTapOffset = false
+    @State private var showShortcuts = false
+    @FocusState private var keyboardTiming: Bool
     @State private var scrub: Double?
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
@@ -92,10 +95,11 @@ struct CreatorScreen: View {
     }
     private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
-    private func markedLyricTime(_ boundary: Boundary) -> TimeInterval {
+    private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true) -> TimeInterval {
         let rate = useLocalAudio ? Double(audio.rate) : session.playback.rate
         let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
         let position = max(0, elapsed + correction * (live ? rate : 0))
+        guard assisted else { return max(0, position - document.offset) }
         switch timingMode {
         case .beat:
             let limit = duration > 0 ? duration : 604_800
@@ -224,6 +228,7 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
+        .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
         .sheet(isPresented: $calibratingTapOffset) {
             CreatorTapCalibration(offset: $tapOffset) {
                 metronome.stop()
@@ -289,6 +294,7 @@ struct CreatorScreen: View {
                 playbackSourceNotice
                 audioOptions
                 tempoControls
+                keyboardControls
                 playbackTimeline
             }
             LyssnaSection("Start from") { inputActions }
@@ -314,6 +320,7 @@ struct CreatorScreen: View {
                             audioOptions
                         } label: { Label("Audio source", systemImage: "waveform") }
                         tempoControls
+                        keyboardControls
                         DisclosureGroup { inputActions } label: { Label("Start from", systemImage: "doc.badge.plus") }
                     }
                     lineList
@@ -683,7 +690,7 @@ struct CreatorScreen: View {
             Toggle("Use \(audio.name ?? "local audio")", isOn: $useLocalAudio)
             if useLocalAudio {
                 Picker("Playback speed", selection: $audio.rate) {
-                    ForEach([Float(0.5), 0.65, 0.8, 1, 1.2], id: \.self) { rate in
+                    ForEach(Set([Float(0.5), 0.65, 0.8, 1, 1.2, audio.rate]).sorted(), id: \.self) { rate in
                         Text("\(rate, specifier: "%.2f")×").tag(rate)
                     }
                 }
@@ -761,6 +768,125 @@ struct CreatorScreen: View {
         }
         Button("Calibrate tap offset", systemImage: "timer") { calibratingTapOffset = true }
             .disabled(capture.isActive)
+    }
+
+    private var keyboardControls: some View {
+        HStack {
+            Label(keyboardTiming ? "Keyboard timing active" : "Focus keyboard timing", systemImage: "keyboard")
+                .foregroundStyle(keyboardTiming ? LyssnaColor.accent : .primary)
+                .frame(minHeight: 44)
+                .contentShape(.rect)
+                .focusable()
+                .focused($keyboardTiming)
+                .onTapGesture { keyboardTiming = true }
+                .onKeyPress(phases: [.down, .repeat], action: handleShortcut)
+                .accessibilityAddTraits(.isButton)
+                .accessibilityAction { keyboardTiming = true }
+            Spacer()
+            Button("Configure shortcuts", systemImage: "slider.horizontal.3") { showShortcuts = true }
+                .labelStyle(.iconOnly)
+                .buttonStyle(.borderless)
+        }
+    }
+
+    private func handleShortcut(_ press: KeyPress) -> KeyPress.Result {
+        guard keyboardTiming, !showActions else { return .ignored }
+        if press.key == .space, press.modifiers.isEmpty {
+            if press.phase == .down, canControl { togglePlayback() }
+            return .handled
+        }
+        guard let action = CreatorShortcut.action(for: press, bindings: CreatorShortcut.bindings(shortcutData)) else {
+            return .ignored
+        }
+        switch action {
+        case .lineUp, .lineDown:
+            guard !document.lines.isEmpty else { break }
+            let row = (selectedIndex ?? (action == .lineDown ? -1 : 1)) + (action == .lineDown ? 1 : -1)
+            if document.lines.indices.contains(row) { select(document.lines[row]) }
+        case .slower, .faster, .normalSpeed:
+            if useLocalAudio, canControl {
+                let step: Float = action == .faster ? 0.05 : -0.05
+                audio.rate = action == .normalSpeed ? 1 : min(2, max(0.25, ((audio.rate + step) * 100).rounded() / 100))
+            }
+        default:
+            guard let row = selectedIndex else { break }
+            handleLineShortcut(action, row: row, press: press)
+        }
+        return .handled
+    }
+
+    private func handleLineShortcut(_ action: CreatorShortcut, row: Int, press: KeyPress) {
+        let line = document.lines[row]
+        let word = selectedWord.flatMap { line.words.indices.contains($0) ? $0 : nil }
+        switch action {
+        case .previous, .following, .jumpBack, .jumpForward:
+            let backwards = action == .previous || action == .jumpBack
+            let target = adjacentPiece(row: row, word: word, step: backwards ? -1 : 1)
+            if let target {
+                if target.row != row { select(document.lines[target.row]) }
+                selectedWord = target.word
+                let piece = document.lines[target.row].words[target.word]
+                if canSeek, piece.hasOnset, action == .jumpBack || action == .jumpForward {
+                    seek(piece.start + document.offset)
+                }
+            }
+        case .replay:
+            if canSeek, press.phase == .down {
+                let start = line.words.first(where: \.hasOnset)?.start ?? line.start
+                seek(start + document.offset - 2)
+            }
+        case .clear:
+            if let word, press.phase == .down { clearWordTimes(line.id, index: word) }
+        case .start, .end, .next:
+            guard canControl, press.phase == .down else { return }
+            let boundary: Boundary = action == .start ? .start : .end
+            let assisted = !press.modifiers.contains(.shift)
+            guard let word else {
+                editLineTime(line.id, boundary, value: markedLyricTime(boundary, assisted: assisted))
+                if action == .next, document.lines.indices.contains(row + 1) { select(document.lines[row + 1]) }
+                return
+            }
+            markSelectedPiece(row: row, word: word, boundary: boundary, advance: action == .next, assisted: assisted)
+        default: break
+        }
+    }
+
+    private func adjacentPiece(row: Int, word: Int?, step: Int) -> (row: Int, word: Int)? {
+        let current = document.lines[row].words
+        let index = (word ?? (step > 0 ? -1 : current.count)) + step
+        if current.indices.contains(index) { return (row, index) }
+        var next = row + step
+        while document.lines.indices.contains(next) {
+            let words = document.lines[next].words
+            if !words.isEmpty { return (next, step > 0 ? 0 : words.count - 1) }
+            next += step
+        }
+        return nil
+    }
+
+    private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool) {
+        var words = document.lines[row].words
+        let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
+        let time = markedLyricTime(edge, assisted: assisted)
+        guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
+            notice = "Move the playhead between the neighboring piece times."
+            return
+        }
+        let target = advance && edge == .end ? adjacentPiece(row: row, word: word, step: 1) : nil
+        recordEdit()
+        if let target, target.row == row, !words[target.word].hasOnset {
+            _ = setBoundary(.start, at: time, index: target.word, words: &words, exact: true)
+        }
+        replaceWords(words, line: row)
+        guard let target else { return }
+        if target.row != row {
+            var next = document.lines[target.row].words
+            if !next[target.word].hasOnset, setBoundary(.start, at: time, index: target.word, words: &next, exact: true) {
+                replaceWords(next, line: target.row)
+            }
+            select(document.lines[target.row])
+        }
+        selectedWord = target.word
     }
 
     private struct MetronomePlan: Equatable {
