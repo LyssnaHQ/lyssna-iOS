@@ -5,7 +5,7 @@ enum LyssnaScreen {
 }
 
 enum StageSheet: String, Identifiable {
-    case settings, files, creator, track, djPrompt, autoRecord
+    case settings, files, creator, track, djPrompt, autoRecord, notifications
 
     var id: Self { self }
 }
@@ -21,6 +21,7 @@ struct LyssnaRoot: View {
 
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
+    @State private var notificationBadge: NotificationBadge?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
@@ -46,7 +47,7 @@ struct LyssnaRoot: View {
             case .lyrics:
                 StageView(session: session, preferences: preferences, show: { sheet = $0 }, close: onClose,
                           float: onFloat, modeOverride: modeOverride, opensSongTiming: opensSongTiming,
-                          hostActions: hostActions)
+                          hostActions: hostActions, unreadNotifications: notificationBadge?.unread)
                     .sheet(item: $sheet) { sheet in
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
@@ -56,6 +57,12 @@ struct LyssnaRoot: View {
                         case .djPrompt: DJPromptScreen(playback: session.playback)
                         case .autoRecord:
                             NavigationStack { CreatorAutoRecordScreen(session: session, close: { self.sheet = nil }) }
+                        case .notifications:
+                            NavigationStack {
+                                LyssnaNotificationsScreen(service: session.service, staff: notificationBadge?.staff == true,
+                                                          playback: session.playback, session: session, close: { self.sheet = nil },
+                                                          onUnreadChange: { notificationBadge?.unread = $0 })
+                            }
                         }
                     }
             case .settings:
@@ -70,6 +77,14 @@ struct LyssnaRoot: View {
         .tint(LyssnaColor.accent)
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }
+        }
+        .task(id: initialScreen == .lyrics && !session.preview && scenePhase == .active && sheet == nil) {
+            guard initialScreen == .lyrics, !session.preview, scenePhase == .active, sheet == nil else { return }
+            while !Task.isCancelled {
+                await refreshNotificationBadge()
+                do { try await Task.sleep(for: .seconds(60)) }
+                catch { return }
+            }
         }
         .task(id: MotionRequest(song: session.playback.song, enabled: loadsMotionCover)) {
             if loadsMotionCover, let song = session.playback.song {
@@ -91,6 +106,24 @@ struct LyssnaRoot: View {
     }
 
     private var motionDisabled: Bool { reduceMotion || preferences.values.reduceLyricMotion }
+
+    private struct NotificationBadge {
+        let staff: Bool
+        var unread: Int
+    }
+
+    private func refreshNotificationBadge() async {
+        do {
+            let (profile, account) = try await session.service.reviewIdentity()
+            let unread = try await session.service.unreadNotificationCount(account: account)
+            try Task.checkCancellation()
+            notificationBadge = NotificationBadge(staff: profile.canReview, unread: unread)
+        } catch LyricsServiceError.signedOut {
+            if !Task.isCancelled { notificationBadge = nil }
+        } catch LyricsServiceError.staleConfiguration {
+            if !Task.isCancelled { notificationBadge = nil }
+        } catch { }
+    }
 
     private var loadsMotionCover: Bool {
         shouldLoadMotionCover(for: session.playback.song)
@@ -144,6 +177,7 @@ private struct StageView: View {
     var modeOverride: StageMode?
     var opensSongTiming = false
     var hostActions: [HostAction: () -> Void] = [:]
+    var unreadNotifications: Int?
 
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
@@ -327,6 +361,10 @@ private struct StageView: View {
                 Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
                 Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
                 Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
+                if let unreadNotifications {
+                    Button(unreadNotifications > 0 ? "What’s new (\(unreadNotifications))" : "What’s new",
+                           systemImage: unreadNotifications > 0 ? "bell.badge" : "bell") { show(.notifications) }
+                }
                 if !session.preview {
                     Button("Auto Record", systemImage: "record.circle") { show(.autoRecord) }
                 }
@@ -395,9 +433,16 @@ private struct StageView: View {
         } label: {
             LyricControlGlyph(icon: "ellipsis")
                 .glassSurface(true, active: true, radius: 22)
+                .overlay(alignment: .topTrailing) {
+                    if (unreadNotifications ?? 0) > 0 {
+                        Circle().fill(LyssnaColor.accent).frame(width: 7, height: 7)
+                            .offset(x: -3, y: 3).accessibilityHidden(true)
+                    }
+                }
         }
         .buttonStyle(.plain)
         .accessibilityLabel("Lyrics menu")
+        .accessibilityValue((unreadNotifications ?? 0) > 0 ? "\(unreadNotifications ?? 0) unread notifications" : "")
     }
 
     private func quickPanel(_ menu: QuickMenu, maxHeight: CGFloat) -> some View {

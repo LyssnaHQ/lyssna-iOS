@@ -394,6 +394,14 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t mark Lyssna notifications as read.")
     }
 
+    func unreadNotificationCount(account expectedAccount: Int? = nil) async throws -> Int {
+        if let expectedAccount, expectedAccount != accountRevision { throw LyricsServiceError.staleConfiguration }
+        let reply = try await accountRequest("/v1/me/notifications", query: [.init(name: "limit", value: "1")])
+        try requireSuccess(reply, fallback: "Couldn’t load Lyssna notifications.")
+        if let value = reply.response.value(forHTTPHeaderField: "Lyssna-Unread").flatMap(Int.init), value >= 0 { return value }
+        return try reply.decode([LyssnaNotification].self).filter { !$0.read }.count
+    }
+
     func reviewIdentity() async throws -> (LyssnaProfile, Int) {
         let revision = accountRevision
         guard let profile = try await profile(account: revision) else { throw LyricsServiceError.signedOut }

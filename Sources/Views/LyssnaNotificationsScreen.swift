@@ -6,6 +6,8 @@ struct LyssnaNotificationsScreen: View {
     var delegation: LyssnaDelegation?
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
+    var close: (() -> Void)? = nil
+    var onUnreadChange: ((Int) -> Void)? = nil
     @State private var entries = [LyssnaNotification]()
     @State private var unread = 0
     @State private var cursor: UUID?
@@ -58,7 +60,7 @@ struct LyssnaNotificationsScreen: View {
                 }
             }
         }
-        .lyssnaPage("What’s new") {
+        .lyssnaPage("What’s new", close: close) {
             Button("Refresh", systemImage: "arrow.clockwise") {
                 Task { await load() }
             }
@@ -68,6 +70,7 @@ struct LyssnaNotificationsScreen: View {
         }
         .refreshable { await load() }
         .task { await load() }
+        .onChange(of: unread) { _, value in onUnreadChange?(value) }
         .lyssnaNotice("Notifications", message: $notice)
     }
 
