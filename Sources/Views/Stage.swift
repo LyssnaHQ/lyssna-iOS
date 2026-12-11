@@ -557,8 +557,14 @@ private struct StageView: View {
                 }
                 Group {
                     if usesGravity && !reviewing && !document.instrumental && document.timing != .text {
+                        let gravitySeek = seek.map { seek in
+                            { (position: TimeInterval) in
+                                let lead = session.playback.playing && settings.gravitySeekCompensation ? 0.3 : 0
+                                seek(position - lead)
+                            }
+                        }
                         SpaceGravityLyrics(document: document, settings: settings,
-                                           position: { session.playback.elapsed - offset }, seek: seek, interact: revealControls)
+                                           position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls)
                             .modifier(GravityRainbow(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate))
                     } else {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,

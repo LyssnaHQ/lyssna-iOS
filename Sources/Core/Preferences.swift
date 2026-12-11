@@ -72,6 +72,7 @@ struct LyssnaSettings: Codable, Equatable {
     var useSingerColors = false
     var pulseOpacity = 0.4
     var gravityLinks = true
+    var gravitySeekCompensation = true
     var gravityDensity = 100.0
     var gravityLinkWidth = 100.0
     var pinnedCredits = true
@@ -195,6 +196,7 @@ struct LyssnaSettings: Codable, Equatable {
         useSingerColors = value(.useSingerColors, useSingerColors)
         pulseOpacity = value(.pulseOpacity, pulseOpacity)
         gravityLinks = value(.gravityLinks, gravityLinks)
+        gravitySeekCompensation = value(.gravitySeekCompensation, gravitySeekCompensation)
         gravityDensity = value(.gravityDensity, gravityDensity)
         gravityLinkWidth = value(.gravityLinkWidth, gravityLinkWidth)
         pinnedCredits = value(.pinnedCredits, pinnedCredits)
@@ -432,6 +434,7 @@ enum DesktopPreferences {
             "apple_animated_artwork": settings.appleArtworkPlacement.rawValue,
             "lyrics_snowfall": settings.snowfall,
             "gravity_links": settings.gravityLinks,
+            "lyrics_seek_compensation": settings.gravitySeekCompensation,
             "gravity_word_density": settings.gravityDensity,
             "ttml_reviewer": settings.reviewer.rawValue,
             "experimental_word_sync": settings.estimateWords,
@@ -524,6 +527,7 @@ enum DesktopPreferences {
         }
         if let snowfall = values["lyrics_snowfall"] as? Bool { settings.snowfall = snowfall }
         if let links = values["gravity_links"] as? Bool { settings.gravityLinks = links }
+        if let compensation = values["lyrics_seek_compensation"] as? Bool { settings.gravitySeekCompensation = compensation }
         if let density = values["gravity_word_density"] as? Double { settings.gravityDensity = density }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
         if let value = values["glass_seek"] as? Bool { settings.glassSeekBar = value }
