@@ -20,6 +20,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var status: String
     var submitterName: String?
     var submitterID: UUID?
+    var decidedBy: UUID?
     var decisionNote: String?
     var headRevision: UUID?
     var baseRevision: UUID?
@@ -35,12 +36,24 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case submitterID = "submitter_id"
         case songID = "song_id"
         case decidedAt = "decided_at"
+        case decidedBy = "decided_by"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }
     var statusText: String { status.replacingOccurrences(of: "_", with: " ").capitalized }
     var awaitingReview: Bool { status == "pending" || status == "changes_requested" }
     var canResubmit: Bool { awaitingReview && instrumental != true && headRevision != nil }
+    var selfApproved: Bool { status == "approved" && decidedBy != nil && decidedBy == submitterID }
+}
+
+enum ReviewIgnoreReason: String, CaseIterable, Codable, Identifiable {
+    case ignored = "Ignored"
+    case language = "Don’t know the language"
+    case interest = "Not interested"
+    case unfamiliar = "Don’t know the song"
+    case unavailable = "Can’t play it"
+
+    var id: Self { self }
 }
 
 struct LyssnaAccountMatch: Codable, Equatable, Identifiable, Sendable {

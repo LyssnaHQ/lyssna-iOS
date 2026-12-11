@@ -12,27 +12,50 @@ struct SubmissionReviewScreen: View {
     @State private var more = false
     @State private var busy = false
     @State private var notice: String?
+    @State private var requestID = UUID()
+    @AppStorage("Lyssna.review.ignoredSubmissions") private var ignoredData = Data()
+    @State private var showIgnored = false
+    @State private var hideInstrumentals = true
+    @State private var hideSelfApproved = true
+
+    private var isQueue: Bool { lane == .priority || lane == .backlog }
+    private var ignored: [UUID: ReviewIgnoreReason] {
+        (try? JSONDecoder().decode([UUID: ReviewIgnoreReason].self, from: ignoredData)) ?? [:]
+    }
 
     var body: some View {
+        let ignored = ignored
+        let ignoredCount = isQueue ? items.filter { ignored[$0.id] != nil }.count : 0
+        let visible = items.filter { item in
+            if lane == .history {
+                return (!hideInstrumentals || item.instrumental != true) && (!hideSelfApproved || !item.selfApproved)
+            }
+            return !isQueue || showIgnored || ignored[item.id] == nil
+        }
         LyssnaList {
             if staff {
                 Picker("Submissions", selection: $lane) {
                     ForEach(SubmissionLane.allCases) { Text($0.title).tag($0) }
                 }
             }
+            if lane == .history {
+                LyssnaSection("History filters") {
+                    Toggle("Hide instrumentals", isOn: $hideInstrumentals)
+                    Toggle("Hide self-approved submissions", isOn: $hideSelfApproved)
+                }
+            }
+            if ignoredCount > 0 {
+                LyssnaSection {
+                    Toggle("Show ignored (\(ignoredCount))", isOn: $showIgnored)
+                }
+            }
             LyssnaSection(lane.title) {
                 if busy && items.isEmpty { ProgressView("Loading submissions") }
-                else if items.isEmpty { Text("No submissions").foregroundStyle(.secondary) }
-                ForEach(items) { item in
-                    NavigationLink {
-                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine,
-                                               playback: playback, session: session)
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(item.songTitle).font(.subheadline.weight(.semibold))
-                            Text(item.statusText).font(.caption).foregroundStyle(.secondary)
-                        }
-                    }
+                else if visible.isEmpty {
+                    Text(items.isEmpty ? "No submissions" : "No submissions match these filters").foregroundStyle(.secondary)
+                }
+                ForEach(visible) { item in
+                    queueRow(item, reason: isQueue ? ignored[item.id] : nil)
                 }
                 if more {
                     Button("Load more") { Task { await load(lane, append: true) } }.disabled(busy)
@@ -45,24 +68,62 @@ struct SubmissionReviewScreen: View {
         .lyssnaNotice("Sync feedback", message: $notice)
     }
 
+    private func queueRow(_ item: ReviewSubmission, reason: ReviewIgnoreReason?) -> some View {
+        NavigationLink {
+            SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine,
+                                   playback: playback, session: session)
+        } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.songTitle).font(.subheadline.weight(.semibold))
+                Text(item.statusText).font(.caption).foregroundStyle(.secondary)
+                if let reason {
+                    Label(reason.rawValue, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
+                }
+            }
+        }
+        .contextMenu {
+            if isQueue {
+                if reason != nil {
+                    Button("Restore to queue", systemImage: "eye") { setIgnored(nil, for: item.id) }
+                } else {
+                    Button("Ignore submission", systemImage: "eye.slash") { setIgnored(.ignored, for: item.id) }
+                    Menu("Ignore with reason") {
+                        ForEach(ReviewIgnoreReason.allCases.filter { $0 != .ignored }) { reason in
+                            Button(reason.rawValue) { setIgnored(reason, for: item.id) }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func setIgnored(_ reason: ReviewIgnoreReason?, for id: UUID) {
+        var updated = ignored
+        updated[id] = reason
+        if let data = try? JSONEncoder().encode(updated) { ignoredData = data }
+    }
+
     private func load(_ requested: SubmissionLane, append: Bool = false) async {
+        guard requested == lane, !append || !busy else { return }
+        let id = UUID()
+        requestID = id
         if !append {
             items = []
             offset = 0
             more = false
         }
         busy = true
-        defer { if requested == lane, !Task.isCancelled { busy = false } }
+        defer { if requestID == id { busy = false } }
         do {
             let page = try await service.submissions(in: requested, offset: offset)
-            guard !Task.isCancelled, requested == lane else { return }
+            guard !Task.isCancelled, requested == lane, requestID == id else { return }
             var known = Set(items.map(\.id))
             let visible = requested == .history ? page.filter { !$0.awaitingReview } : page
             items.append(contentsOf: visible.filter { known.insert($0.id).inserted })
             offset += page.count
             more = requested == .history && page.count == 50 && offset <= 100_000
         } catch {
-            if !Task.isCancelled, requested == lane { notice = error.localizedDescription }
+            if !Task.isCancelled, requested == lane, requestID == id { notice = error.localizedDescription }
         }
     }
 }
