@@ -110,6 +110,7 @@ import OSLog
         library = .shared
         service = .shared
         self.playback.trackChanged = { [weak self] song in self?.trackChanged(to: song) }
+        self.playback.playbackRestarted = { [weak self] in self?.playbackGeneration = UUID() }
     }
 
     var request: Request {

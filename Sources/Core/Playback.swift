@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum PlaybackCommand: String {
-    case toggle, previous, next
+    case toggle, previous, next, jumpDJ
 }
 
 enum HostAction: String {
@@ -15,6 +15,8 @@ enum HostAction: String {
     private(set) var rate: Double = 0
     private(set) var narrating = false
     private(set) var djActive = false
+    private(set) var canJumpDJ = false
+    private var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
     private var pendingSeek: TimeInterval?
@@ -22,6 +24,7 @@ enum HostAction: String {
     var seekAction: ((TimeInterval) -> Bool)?
     var commandAction: ((PlaybackCommand) -> Bool)?
     @ObservationIgnored var trackChanged: ((Song?) -> Void)?
+    @ObservationIgnored var playbackRestarted: (() -> Void)?
 
     var playing: Bool { rate > 0 }
     var elapsed: TimeInterval { time(at: ProcessInfo.processInfo.systemUptime) }
@@ -31,12 +34,18 @@ enum HostAction: String {
     }
 
     func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
-                 narrating: Bool = false, djActive: Bool = false) {
+                 narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
         if self.narrating != narrating { self.narrating = narrating }
         if self.djActive != djActive { self.djActive = djActive }
+        if self.canJumpDJ != canJumpDJ { self.canJumpDJ = canJumpDJ }
+        if changed { hostPlaybackID = playbackID }
+        else if let playbackID {
+            if let previous = hostPlaybackID, previous != playbackID { playbackRestarted?() }
+            hostPlaybackID = playbackID
+        }
         if self.song != song { self.song = song }
         if changed { trackChanged?(song) }
         if self.queue != queue { self.queue = queue }

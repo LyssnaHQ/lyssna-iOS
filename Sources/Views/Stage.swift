@@ -303,6 +303,11 @@ private struct StageView: View {
                 if session.playback.djActive, let askDJ = hostActions[.dj] {
                     Button("Ask Spotify DJ", systemImage: "waveform", action: askDJ)
                 }
+                if session.playback.canJumpDJ {
+                    Button("Change DJ mix", systemImage: "shuffle") {
+                        if !session.playback.command(.jumpDJ) { playbackNotice = true }
+                    }
+                }
             }
             Section {
                 if let song {

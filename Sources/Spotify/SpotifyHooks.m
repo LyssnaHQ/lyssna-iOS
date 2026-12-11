@@ -9,7 +9,7 @@
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
-           narrating:(BOOL)narrating djActive:(BOOL)djActive;
+             context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
@@ -301,7 +301,26 @@ static BOOL seekPlayback(double seconds) {
     return YES;
 }
 
+static BOOL isDJContext(id state);
+
+static NSString *advertisedDJJump(id state) {
+    if (!state || !isDJContext(state)) return nil;
+    id signals = readObject(state, NSSelectorFromString(@"signals"));
+    if ([signals isKindOfClass:NSArray.class] && [signals containsObject:@"jump"]) return @"jump";
+    if ([signals isKindOfClass:NSSet.class] && [signals containsObject:@"jump"]) return @"jump";
+    return nil;
+}
+
 static BOOL sendPlaybackCommand(NSString *name) {
+    if ([name isEqualToString:@"jumpDJ"]) {
+        id player = activePlayer;
+        NSString *jump = advertisedDJJump(controlledState(player));
+        SEL selector = NSSelectorFromString(@"signal:parameters:options:loggingParams:");
+        IMP implementation = checkedImplementation(player, selector, "@@:@@@@");
+        if (!jump || !implementation) return NO;
+        ((id (*)(id, SEL, id, id, id, id))implementation)(player, selector, jump, nil, nil, nil);
+        return YES;
+    }
     if (usesStateRestrictions) {
         id player = activePlayer;
         id state = controlledState(player);
@@ -356,6 +375,7 @@ static void bindPlayback(void) {
 
 static BOOL isDJNarration(id track) {
     if (!track) return NO;
+    if (readFlag(track, NSSelectorFromString(@"spt_isNarration"), NO)) return YES;
     NSString *provider = stringValue(readObject(track, NSSelectorFromString(@"provider")));
     if ([provider hasPrefix:@"narration"]) return YES;
     id fields = readObject(track, NSSelectorFromString(@"metadata"));
@@ -412,8 +432,10 @@ static void publishPlayback(id state) {
     }
 
     bindPlayback();
-    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue
-                            narrating:narrating djActive:narrating || isDJContext(state)];
+    NSMutableDictionary *context = [@{@"narrating": @(narrating), @"dj": @(narrating || isDJContext(state)),
+                                      @"jump": @(advertisedDJJump(state) != nil)} mutableCopy];
+    setText(context, @"playback", stringValue(readObject(state, NSSelectorFromString(@"playbackId"))));
+    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue context:context];
 }
 
 static void refreshPlayback(void) {
