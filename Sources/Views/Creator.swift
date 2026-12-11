@@ -79,6 +79,7 @@ struct CreatorScreen: View {
     @State private var export: LyssnaFile?
     @State private var exportFormat: TimedLyricFormat?
     @State private var showingExportFormats = false
+    @State private var showingMetadata = false
     @State private var showingDraftSplits = false
     @AppStorage("Lyssna.creator.showIngSplitFixes") private var showIngSplitFixes = false
     @State private var showingGenius = false
@@ -415,6 +416,9 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showTextEditor, onDismiss: { geniusImport = nil }) { pasteSheet }
         .sheet(item: $geniusProposal) { proposal in geniusReview(proposal) }
         .sheet(isPresented: $showPreview) { previewSheet }
+        .sheet(isPresented: $showingMetadata) {
+            CreatorMetadataEditor(baseline: document, song: song) { replace(with: $0) }
+        }
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
         .sheet(isPresented: $showLineMove) {
@@ -1547,6 +1551,7 @@ struct CreatorScreen: View {
             creatorAction("Undo edit", "arrow.uturn.backward") { undoEdit() }.disabled(undoEdits.isEmpty)
             creatorAction("Redo edit", "arrow.uturn.forward") { redoEdit() }.disabled(redoEdits.isEmpty)
             creatorAction("Creator tour", "questionmark.circle") { openTour() }
+            creatorAction("Song metadata", "tag") { showingMetadata = true }
             creatorAction("Split draft lyrics", "scissors") { showingDraftSplits = true }
                 .disabled(document.lines.isEmpty)
             Menu {
@@ -1582,7 +1587,7 @@ struct CreatorScreen: View {
             Divider().padding(.vertical, 4)
             creatorAction("Copy TTML", "doc.on.doc") {
                 guard let result = outputDocument() else { return }
-                UIPasteboard.general.string = LyricFiles.ttml(result, song: song)
+                UIPasteboard.general.string = LyricFiles.ttml(result, song: song, preferDocumentMetadata: true)
             }.disabled(!document.usable)
             creatorAction("Export lyrics", "square.and.arrow.up") { showingExportFormats = true }
                 .disabled(!document.usable)
@@ -2517,7 +2522,7 @@ struct CreatorScreen: View {
             }
             text = formatted
         } else {
-            text = LyricFiles.ttml(result, song: song)
+            text = LyricFiles.ttml(result, song: song, preferDocumentMetadata: true)
         }
         exportFormat = format
         export = LyssnaFile(Data(text.utf8))

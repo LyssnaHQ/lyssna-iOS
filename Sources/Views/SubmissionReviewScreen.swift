@@ -430,7 +430,10 @@ struct SubmissionDetailScreen: View {
                         return
                     }
                     let baseline = draft.original.prepared(for: draft.song.duration)
-                    let unchanged = document.lines == baseline.lines && document.offset == baseline.offset
+                    let unchanged = document.lines == baseline.lines && document.offset == baseline.offset &&
+                        document.title == baseline.title && document.artist == baseline.artist && document.album == baseline.album &&
+                        document.writers == baseline.writers && document.contributors == baseline.contributors &&
+                        document.ttmlMetadata == baseline.ttmlMetadata
                     if unchanged { saveCorrection(nil) }
                     else {
                         let ttml = LyricFiles.reviewTTML(document, original: baseline, source: draft.source)

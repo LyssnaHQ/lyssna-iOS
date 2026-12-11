@@ -153,6 +153,8 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var isrc: String?
     var title: String?
     var artist: String?
+    var album: String?
+    var ttmlMetadata: [TTMLMetadataField]?
     var estimated = false
     var appleOriginal: AppleOriginal?
     var appleTrackID: String?

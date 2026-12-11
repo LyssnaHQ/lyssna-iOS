@@ -263,10 +263,10 @@ enum LyricFiles {
         return try? encoder.encode(packet)
     }
 
-    static func ttml(_ document: LyricDocument, song: Song? = nil) -> String {
+    static func ttml(_ document: LyricDocument, song: Song? = nil, preferDocumentMetadata: Bool = false) -> String {
         func meta(_ key: String, _ value: String?) -> String {
             guard let value, !value.stripped.isEmpty else { return "" }
-            return "<amll:meta key=\"\(key)\" value=\"\(xml(value))\"/>"
+            return "<amll:meta key=\"\(xml(key))\" value=\"\(xml(value))\"/>"
         }
         func voice(_ singer: Singer) -> String {
             switch singer {
@@ -340,9 +340,12 @@ enum LyricFiles {
             + (writers.isEmpty ? "" : "<songwriters>\(writers)</songwriters>")
             + (readings.isEmpty ? "" : "<transliterations><transliteration>\(readings.joined())</transliteration></transliterations>")
             + "</iTunesMetadata>"
-        let identity = meta("musicName", song?.title ?? document.title)
-            + meta("artists", song?.artist ?? document.artist)
-            + meta("album", song?.album)
+        let title = preferDocumentMetadata ? document.title ?? song?.title : song?.title ?? document.title
+        let artist = preferDocumentMetadata ? document.artist ?? song?.artist : song?.artist ?? document.artist
+        let album = preferDocumentMetadata ? document.album ?? song?.album : song?.album ?? document.album
+        let identity = meta("musicName", title)
+            + meta("artists", artist)
+            + meta("album", album)
             + meta("spotifyId", song?.spotifyID ?? document.spotifyURI?.replacingOccurrences(of: "spotify:track:", with: ""))
             + meta("isrc", song?.recordingCode ?? document.isrc)
         let authors = document.contributors.map { meta("ttmlAuthorGithubLogin", $0) }.joined()
@@ -350,7 +353,9 @@ enum LyricFiles {
             + meta("instrumental", document.instrumental ? "true" : nil)
             + meta("estimated", document.estimated ? "true" : nil)
             + meta("lyssnaOffsetMs", document.offset == 0 ? nil : String(document.offset * 1_000))
-        let metadata = identities + identity + authors + extra + iTunesMetadata
+        let custom = (document.ttmlMetadata ?? []).prefix(128).compactMap(\.normalized)
+            .map { meta($0.key, $0.value) }.joined()
+        let metadata = identities + identity + authors + extra + custom + iTunesMetadata
         let length = max(song?.duration ?? 0, document.lines.map(\.end).max() ?? 0)
         let duration = length > 0 ? " dur=\"\(timestamp(length))\"" : ""
         let sync = document.timing == .text ? "None" : document.timing.rawValue.capitalized
@@ -499,6 +504,9 @@ private struct TTML {
 
     private static func textEdits(from original: LyricDocument, to edited: LyricDocument) -> [(WordKey, String)]? {
         guard original.timing == .word, edited.timing == .word, original.offset == edited.offset,
+              original.title == edited.title, original.artist == edited.artist, original.album == edited.album,
+              original.writers == edited.writers, original.contributors == edited.contributors,
+              original.ttmlMetadata == edited.ttmlMetadata,
               original.lines.count == edited.lines.count else { return nil }
         var edits = [(WordKey, String)]()
         for (line, updated) in zip(original.lines, edited.lines) {
@@ -560,18 +568,25 @@ private struct TTML {
             result.timingByModel = true
         }
         var metadata = [String: [String]]()
+        var custom = [TTMLMetadataField]()
         for entry in root.descendants(named: "meta") {
-            guard let key = entry.attribute("key")?.lowercased(),
+            guard let key = entry.attribute("key"),
                   let value = (entry.attribute("value") ?? entry.text).nonempty else { continue }
-            metadata[key, default: []].append(value)
+            metadata[key.lowercased(), default: []].append(value)
+            if custom.count < 128, let field = TTMLMetadataField(key: key, value: value).normalized {
+                custom.append(field)
+            }
         }
         result.title = metadata["musicname"]?.first ?? metadata["title"]?.first
             ?? root.descendants(named: "title").first?.text.nonempty
         result.artist = metadata["artists"]?.joined(separator: ", ") ?? metadata["artist"]?.first
+        result.album = metadata["album"]?.first
+        result.ttmlMetadata = custom.isEmpty ? nil : custom
         result.spotifyURI = (metadata["spotifyid"]?.first ?? metadata["spotifyuri"]?.first)?.spotifyTrackURI
         result.isrc = metadata["isrc"]?.first?.replacingOccurrences(of: "-", with: "")
         result.credit = metadata["credit"]?.first
-        result.contributors = unique(["ttmlauthorgithublogin", "ttmlauthorgithub", "contributor"].flatMap { metadata[$0] ?? [] })
+        let authors = metadata["ttmlauthorgithublogin"] ?? metadata["ttmlauthorgithub"] ?? []
+        result.contributors = unique(authors + (metadata["contributor"] ?? []))
         result.writers = unique(root.descendants(named: "songwriter").compactMap { $0.text.nonempty } + (metadata["songwriters"] ?? []))
         result.estimated = metadata["estimated"]?.first?.lowercased() == "true"
         result.instrumental = metadata["instrumental"]?.first?.lowercased() == "true"

@@ -698,7 +698,7 @@ actor LyssnaService {
             throw LyricsServiceError.unavailable("This song needs an ISRC to submit it as instrumental.")
         }
         guard document.usable else { throw LyricsServiceError.unavailable("Add lyrics before submitting.") }
-        let ttml = document.instrumental ? nil : LyricFiles.ttml(document, song: song)
+        let ttml = document.instrumental ? nil : LyricFiles.ttml(document, song: song, preferDocumentMetadata: true)
         if let ttml, ttml.utf8.count > 2_000_000 {
             throw LyricsServiceError.unavailable("Lyric files must be under 2 MB.")
         }
