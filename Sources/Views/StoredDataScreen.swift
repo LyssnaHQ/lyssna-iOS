@@ -3,6 +3,7 @@ import SwiftUI
 struct StoredDataScreen: View {
     let session: LyssnaSession
     @State private var recordings = [Recording]()
+    @State private var artwork = [MotionArtworkCache.Entry]()
     @State private var prompt: LyssnaPrompt?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var audioExport: CreatorRecordingExport.Request?
@@ -49,21 +50,37 @@ struct StoredDataScreen: View {
                     Button("Delete all recordings", systemImage: "trash", role: .destructive) { confirmDelete(recordings) }
                 }
             }
+            LyssnaSection("Animated covers") {
+                LabeledContent("Disk usage", value: byteCount(artwork.reduce(0) { $0 + $1.bytes }))
+                ForEach(artwork) { entry in
+                    LabeledContent(entry.title, value: byteCount(entry.bytes))
+                        .swipeActions {
+                            Button("Delete", systemImage: "trash", role: .destructive) { confirmArtworkDelete(entry) }
+                        }
+                        .contextMenu {
+                            Button("Delete animated cover", systemImage: "trash", role: .destructive) { confirmArtworkDelete(entry) }
+                        }
+                }
+                if !artwork.isEmpty {
+                    Button("Clear animated cover cache", systemImage: "trash", role: .destructive) { confirmArtworkDelete(nil) }
+                }
+            }
             LyssnaSection("Lyrics data") {
                 NavigationLink("Saved lyrics") { LyricFilesScreen(session: session) }
                 Button("Clear lyric provider cache", systemImage: "tray") { session.reload(clearSavedLookups: true) }
             }
         }
         .lyssnaPage("Manage stored data")
-        .task { refresh() }
-        .refreshable { refresh() }
+        .task { await refresh() }
+        .refreshable { await refresh() }
         .lyssnaPrompt(prompt) { prompt = nil }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
         .modifier(CreatorRecordingExport(request: $audioExport))
     }
 
-    private func refresh() {
+    private func refresh() async {
         recordings = CreatorTake.storage().map { Recording(song: $0.song, take: $0.take) }
+        artwork = await MotionArtworkCache.shared.entries()
     }
 
     private func byteCount(_ value: Int) -> String {
@@ -84,9 +101,20 @@ struct StoredDataScreen: View {
                 do { try FileManager.default.removeItem(at: recording.take.url) }
                 catch { failures += 1 }
             }
-            refresh()
+            Task { await refresh() }
             if failures > 0 {
                 prompt = LyssnaPrompt(title: "Couldn’t delete recordings", message: "\(failures) recordings could not be removed.")
+            }
+        }
+    }
+
+    private func confirmArtworkDelete(_ entry: MotionArtworkCache.Entry?) {
+        prompt = LyssnaPrompt(title: entry == nil ? "Clear animated cover cache?" : "Delete cached animated cover?",
+                              message: entry?.title, button: "Delete", cancel: "Cancel", destructive: true) {
+            Task {
+                do { try await session.deleteMotionArtwork(entry) }
+                catch { prompt = LyssnaPrompt(title: "Couldn’t delete animated covers", message: error.localizedDescription) }
+                artwork = await MotionArtworkCache.shared.entries()
             }
         }
     }

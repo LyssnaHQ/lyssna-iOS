@@ -244,25 +244,28 @@ struct SettingsScreen: View {
     private func confirmReset(data: Bool) {
         settingsPrompt = LyssnaPrompt(
             title: data ? "Reset settings and lyrics data?" : "Restore default settings?",
-            message: data ? "Deletes saved lyric files, Creator drafts, recordings, Wrapped recaps, and animator presets from this device."
+            message: data ? "Deletes saved lyric files, Creator drafts, recordings, animated covers, Wrapped recaps, and animator presets from this device."
                           : "Restores Lyssna preferences and Spotify controls. Saved lyrics, drafts, and presets stay available.",
             button: "Reset", cancel: "Cancel", destructive: data
         ) {
-            do {
-                if data {
-                    guard !RPScreenRecorder.shared().isRecording else {
-                        throw LyricsServiceError.unavailable("Finish the current recording before resetting lyrics data.")
+            Task {
+                do {
+                    if data {
+                        guard !RPScreenRecorder.shared().isRecording else {
+                            throw LyricsServiceError.unavailable("Finish the current recording before resetting lyrics data.")
+                        }
+                        try await session.deleteMotionArtwork()
+                        try session.library.resetStoredLyricsAndAudio()
+                        session.resetLyricSession()
                     }
-                    try session.library.resetStoredLyricsAndAudio()
-                    session.resetLyricSession()
+                    preferences.reset(keepingPresets: !data)
+                    session.reload(clearSavedLookups: true)
+                    filter = ""
+                    compactPath = []
+                    selection = .appearance
+                } catch {
+                    settingsPrompt = LyssnaPrompt(title: "Couldn’t reset Lyssna", message: error.localizedDescription)
                 }
-                preferences.reset(keepingPresets: !data)
-                session.reload(clearSavedLookups: true)
-                filter = ""
-                compactPath = []
-                selection = .appearance
-            } catch {
-                settingsPrompt = LyssnaPrompt(title: "Couldn’t reset Lyssna", message: error.localizedDescription)
             }
         }
     }

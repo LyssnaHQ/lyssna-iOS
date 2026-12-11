@@ -25,6 +25,7 @@ import OSLog
     }
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
+    private var motionCoverRemote: URL?
     private(set) var winterSchedule: WinterSchedule?
     private(set) var syncVersions: LyricSyncVersions?
     private(set) var revision = 0
@@ -466,10 +467,28 @@ import OSLog
     }
 
     func loadMotionCover(for song: Song) async {
-        guard !preview, song.motionCover == nil,
-              let url = try? await remote.motionCover(for: song),
+        guard !preview, song.motionCover == nil, await service.configuration().allowAppleArtwork else { return }
+        let storage = MotionArtworkCache.shared
+        if let hit = await storage.cached(for: song) {
+            guard !Task.isCancelled, playback.song == song, await service.configuration().allowAppleArtwork else { return }
+            motionCover = hit
+            return
+        }
+        guard let url = try? await remote.motionCover(for: song),
               !Task.isCancelled, playback.song == song else { return }
-        motionCover = url
+        let local = await storage.save(url, for: song)
+        guard !Task.isCancelled, playback.song == song, await service.configuration().allowAppleArtwork else { return }
+        motionCoverRemote = url
+        motionCover = local ?? url
+    }
+
+    func deleteMotionArtwork(_ entry: MotionArtworkCache.Entry? = nil) async throws {
+        if let entry { try await MotionArtworkCache.shared.remove(entry.id) }
+        else { try await MotionArtworkCache.shared.clear() }
+        if let motionCover, motionCover.isFileURL,
+           entry == nil || motionCover.deletingPathExtension().lastPathComponent == entry?.id {
+            self.motionCover = motionCoverRemote
+        }
     }
 
     func loadWinterSchedule(for song: Song) async {
@@ -485,6 +504,7 @@ import OSLog
         displayedSong = song?.uri
         document = nil
         motionCover = song?.motionCover
+        motionCoverRemote = nil
         winterSchedule = nil
         state = song == nil ? .noSong : .loading
     }
