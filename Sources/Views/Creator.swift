@@ -35,6 +35,8 @@ struct CreatorScreen: View {
     @State private var batchTiming: BatchTiming?
     @State private var showLineMove = false
     @State private var sectionEditorLine: LyricLine?
+    @State private var moveSectionHeading: UUID?
+    @State private var moveEntireSection: UUID?
     @State private var shiftMilliseconds = 0
     @State private var selectedWord: Int?
     @State private var wordText = ""
@@ -597,16 +599,14 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
         .sheet(isPresented: $showLineMove) {
-            CreatorLineMoveScreen(lines: document.lines, ids: lineActionIDs) { destination, carryHeadings, joinSection in
-                applyLineEdits(CreatorLineMove.move(document.lines, ids: lineActionIDs, before: destination,
-                                                    carryHeadings: carryHeadings, joinSection: joinSection))
-            }
+            lineMoveSheet
         }
         .sheet(item: $sectionEditorLine) { line in
             CreatorSectionEditor(initialLabel: line.section) { label in
                 guard let index = document.lines.firstIndex(where: { $0.id == line.id }) else { return }
                 var lines = document.lines
-                lines[index].section = label
+                if label == nil, CreatorLineMove.isHeadingOnly(lines[index]) { lines.remove(at: index) }
+                else { lines[index].section = label }
                 applyLineEdits(lines)
             }
         }
@@ -819,7 +819,7 @@ struct CreatorScreen: View {
                     }
                     if !lineActionIDs.isEmpty {
                         Section("Selected lines") {
-                            Button("Move lines", systemImage: "arrow.up.arrow.down") { showLineMove = true }
+                            Button("Move lines", systemImage: "arrow.up.arrow.down") { openLineMove() }
                                 .disabled(lineActionIDs.count >= document.lines.count)
                             Button("Shift timing", systemImage: "clock.arrow.circlepath") {
                                 shiftMilliseconds = 0
@@ -860,8 +860,10 @@ struct CreatorScreen: View {
                                 Text(section).font(.caption.weight(.semibold)).foregroundStyle(LyssnaColor.accent)
                             }
                             let reading = visibleReadings[line.id]?.line
-                            Text((romanizationMode == .replace ? reading : nil) ?? (line.text.isEmpty ? "Untitled line" : line.text))
-                                .lineLimit(2).foregroundStyle(.primary)
+                            if !CreatorLineMove.isHeadingOnly(line) {
+                                Text((romanizationMode == .replace ? reading : nil) ?? (line.text.isEmpty ? "Untitled line" : line.text))
+                                    .lineLimit(2).foregroundStyle(.primary)
+                            }
                             if romanizationMode == .inline, let reading {
                                 Text(reading).lineLimit(2).font(.caption).foregroundStyle(.secondary)
                             }
@@ -893,19 +895,18 @@ struct CreatorScreen: View {
                 .contextMenu {
                     Button("Copy line", systemImage: "doc.on.doc") { copyLines([line]) }
                     if line.section != nil {
+                        Button("Move section heading…", systemImage: "text.alignleft") { openLineMove(heading: line.id) }
+                        Button("Move entire section…", systemImage: "arrow.up.arrow.down") { openLineMove(section: line.id) }
                         Button("Select section", systemImage: "list.bullet.indent") {
                             selectingLines = true
-                            let rest = document.lines.dropFirst(index + 1).prefix { $0.section == nil }
-                            pickedLines = Set([line.id] + rest.map(\.id))
+                            pickedLines = sectionLineIDs(startingAt: line.id)
                         }
                     }
                 }
             }
             .onDelete { offsets in
-                recordEdit()
-                document.lines.remove(atOffsets: offsets)
-                if selectedIndex == nil { select(document.lines.first) }
-                changed()
+                let ids = Set(offsets.compactMap { document.lines.indices.contains($0) ? document.lines[$0].id : nil })
+                applyLineEdits(CreatorLineMove.removing(document.lines, ids: ids))
             }
             Button("Add line", systemImage: "plus") {
                 let line = LyricLine(text: "")
@@ -920,6 +921,34 @@ struct CreatorScreen: View {
     private var lineActionIDs: Set<UUID> {
         if selectingLines { return pickedLines.intersection(document.lines.map(\.id)) }
         return selected.map { [$0] } ?? []
+    }
+
+    private func sectionLineIDs(startingAt id: UUID) -> Set<UUID> {
+        guard let index = document.lines.firstIndex(where: { $0.id == id }) else { return [] }
+        let rest = document.lines.dropFirst(index + 1).prefix { $0.section == nil }
+        return Set([id] + rest.map(\.id))
+    }
+
+    private func openLineMove(heading: UUID? = nil, section: UUID? = nil) {
+        moveSectionHeading = heading
+        moveEntireSection = section
+        showLineMove = true
+    }
+
+    private var lineMoveSheet: some View {
+        let ids: Set<UUID>
+        if let moveSectionHeading { ids = [moveSectionHeading] }
+        else if let moveEntireSection { ids = sectionLineIDs(startingAt: moveEntireSection) }
+        else { ids = lineActionIDs }
+        return CreatorLineMoveScreen(lines: document.lines, ids: ids, headingOnly: moveSectionHeading != nil,
+                                     movingSection: moveEntireSection != nil) { destination, carryHeadings, joinSection in
+            if let moveSectionHeading {
+                applyLineEdits(CreatorLineMove.moveHeading(document.lines, from: moveSectionHeading, before: destination))
+            } else {
+                applyLineEdits(CreatorLineMove.move(document.lines, ids: ids, before: destination,
+                                                    carryHeadings: carryHeadings, joinSection: joinSection))
+            }
+        }
     }
 
     private func batchTimingSheet(_ operation: BatchTiming) -> some View {
@@ -960,11 +989,7 @@ struct CreatorScreen: View {
         let ids = lineActionIDs
         switch operation {
         case .delete:
-            let remaining = document.lines.filter { !ids.contains($0.id) }.map { original in
-                var line = original
-                if let lead = line.backingFor, ids.contains(lead) { line.backingFor = nil }
-                return line
-            }
+            let remaining = CreatorLineMove.removing(document.lines, ids: ids)
             applyLineEdits(remaining)
             pickedLines.removeAll()
             selectingLines = false
@@ -2969,20 +2994,7 @@ struct CreatorScreen: View {
             }
         }
         lines[to] = destination
-        var nextRetained: Int?
-        for row in lines.indices.reversed() {
-            if removed.contains(lines[row].id) {
-                if let heading = lines[row].section, let next = nextRetained, lines[next].section == nil {
-                    lines[next].section = heading
-                }
-            } else {
-                nextRetained = row
-                if let owner = lines[row].backingFor, removed.contains(owner) {
-                    lines[row].backingFor = destination.backing || lines[row].id == destination.id ? nil : destination.id
-                }
-            }
-        }
-        lines.removeAll { removed.contains($0.id) }
+        lines = CreatorLineMove.removing(lines, ids: removed, reparentTo: destination.backing ? nil : destination.id)
         applyLineEdits(lines)
         select(lines.first { $0.id == destination.id })
         selectedWord = min(insertion, placed.count - 1)
