@@ -2925,7 +2925,7 @@ struct CreatorScreen: View {
         let position = useLocalAudio && activeTake != nil ? elapsed : matchesHost ? session.playback.elapsed : 0
         let plan = coverage.replayPlan(at: position)
         guard let start = plan.first?.range.lowerBound, let end = plan.last?.range.upperBound else { return }
-        let combined = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        let combined = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".caf")
         loadingAudio = true
         replayTask = Task {
             defer {
@@ -2934,7 +2934,7 @@ struct CreatorScreen: View {
                 try? FileManager.default.removeItem(at: combined)
             }
             do {
-                try await CreatorRecordingCoverage.stitch(plan, to: combined)
+                try await CreatorRecordingCoverage.writePCM(plan, to: combined)
                 try Task.checkCancellation()
                 try await audio.load(combined, name: "Recorded section", recorded: true)
                 if Task.isCancelled { audio.close(); return }

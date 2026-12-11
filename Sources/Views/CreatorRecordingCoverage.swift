@@ -102,7 +102,7 @@ struct CreatorRecordingCoverage: Sendable {
         return plan
     }
 
-    private static func composition(for plan: [Section]) async throws -> AVMutableComposition {
+    private static func composition(for plan: [Section]) async throws -> (mix: AVMutableComposition, joins: [CMTime]) {
         guard let first = plan.first else { throw CocoaError(.fileReadUnknown) }
         let mix = AVMutableComposition()
         guard let output = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -110,6 +110,8 @@ struct CreatorRecordingCoverage: Sendable {
         }
         func time(_ seconds: TimeInterval) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 60_000) }
         var previous: Section?
+        var previousAudio: (take: URL, end: CMTime)?
+        var joins = [CMTime]()
         var correction: TimeInterval = 0
         for section in plan {
             try Task.checkCancellation()
@@ -136,7 +138,13 @@ struct CreatorRecordingCoverage: Sendable {
             let wanted = CMTimeRange(start: start, duration: time(section.range.upperBound - section.range.lowerBound))
             let usable = wanted.intersection(trackRange)
             guard usable.isValid, usable.duration > .zero else { continue }
-            try output.insertTimeRange(usable, of: track, at: time(section.range.lowerBound - first.range.lowerBound))
+            let destination = time(section.range.lowerBound - first.range.lowerBound)
+            try output.insertTimeRange(usable, of: track, at: destination)
+            if let previousAudio, previousAudio.take != section.take.url,
+               abs((destination - previousAudio.end).seconds) <= 0.000_05 {
+                joins.append(destination)
+            }
+            previousAudio = (section.take.url, destination + usable.duration)
         }
         if let last = plan.last {
             let expected = time(last.range.upperBound - first.range.lowerBound)
@@ -145,33 +153,20 @@ struct CreatorRecordingCoverage: Sendable {
             }
         }
         guard mix.duration > .zero else { throw CocoaError(.fileReadCorruptFile) }
-        return mix
-    }
-
-    static func stitch(_ plan: [Section], to url: URL) async throws {
-        let mix = try await composition(for: plan)
-        guard let exporter = AVAssetExportSession(asset: mix, presetName: AVAssetExportPresetAppleM4A) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        if #available(iOS 18.0, *) {
-            try await exporter.export(to: url, as: .m4a)
-        } else {
-            exporter.outputURL = url
-            exporter.outputFileType = .m4a
-            await exporter.export()
-            guard exporter.status == .completed else { throw exporter.error ?? CocoaError(.fileWriteUnknown) }
-        }
-        try Task.checkCancellation()
+        return (mix, joins)
     }
 
     static func writePCM(_ plan: [Section], to url: URL) async throws {
         guard let first = plan.first else { throw CocoaError(.fileReadUnknown) }
-        let mix = try await composition(for: plan)
+        let (mix, joins) = try await composition(for: plan)
         let tracks = try await mix.loadTracks(withMediaType: .audio)
         let input = try AVAudioFile(forReading: first.take.url)
         let rate = input.processingFormat.sampleRate
         let channels = input.processingFormat.channelCount
-        guard rate.isFinite, rate > 0, (1...2).contains(channels) else { throw CocoaError(.fileReadCorruptFile) }
+        let duration = mix.duration.seconds
+        guard rate.isFinite, rate > 0, (1...2).contains(channels), duration.isFinite, duration > 0 else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
         let settings: [String: Any] = [
             AVFormatIDKey: kAudioFormatLinearPCM,
             AVSampleRateKey: rate,
@@ -189,15 +184,17 @@ struct CreatorRecordingCoverage: Sendable {
         let output = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: true)
         guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
         defer { if reader.status == .reading { reader.cancelReading() } }
-        try writeSamples(from: source, reader: reader, to: output, frames: Int64((mix.duration.seconds * rate).rounded()))
+        try writeSamples(from: source, reader: reader, to: output, frames: Int64((duration * rate).rounded()),
+                         joins: joins.map { Int64(($0.seconds * rate).rounded()) })
     }
 
     private static func writeSamples(from source: AVAssetReaderAudioMixOutput, reader: AVAssetReader,
-                                     to output: AVAudioFile, frames total: Int64) throws {
+                                     to output: AVAudioFile, frames total: Int64, joins: [Int64]) throws {
         let format = output.processingFormat
         guard total > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096) else {
             throw CocoaError(.fileWriteUnknown)
         }
+        let writer = CreatorRecordingDeclick(output: output, joins: joins)
         silence.frameLength = silence.frameCapacity
         for buffer in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
             if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
@@ -207,7 +204,7 @@ struct CreatorRecordingCoverage: Sendable {
             while cursor < end {
                 try Task.checkCancellation()
                 silence.frameLength = AVAudioFrameCount(min(end - cursor, Int64(silence.frameCapacity)))
-                try output.write(from: silence)
+                try writer.append(silence)
                 cursor += Int64(silence.frameLength)
             }
         }
@@ -229,7 +226,7 @@ struct CreatorRecordingCoverage: Sendable {
                                                               into: buffer.mutableAudioBufferList) == noErr else {
                 throw CocoaError(.fileReadCorruptFile)
             }
-            try output.write(from: buffer)
+            try writer.append(buffer)
             cursor += count
             copiedAudio = true
         }
@@ -237,6 +234,7 @@ struct CreatorRecordingCoverage: Sendable {
             throw reader.error ?? CocoaError(.fileReadCorruptFile)
         }
         try fillSilence(through: total)
+        try writer.finish()
     }
 }
 
