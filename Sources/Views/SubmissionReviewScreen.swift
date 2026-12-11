@@ -191,6 +191,19 @@ struct SubmissionDetailScreen: View {
                     .disabled(account == nil)
                 }
                 if !reviewing, submission.canResubmit, account != nil {
+                    if session != nil {
+                        Button(correction == nil ? "Revise in TTML Creator" : "Continue editing revision",
+                               systemImage: "square.and.pencil", action: openCorrection)
+                    }
+                    if let correction {
+                        Button("Resubmit Creator edit", systemImage: "paperplane") {
+                            confirmResubmission(LyricFiles.ttml(correction.document), head: correction.head)
+                        }
+                        Button("Export Creator edit", systemImage: "square.and.arrow.up") {
+                            correctionExport = LyssnaFile(Data(LyricFiles.ttml(correction.document).utf8))
+                            exportingCorrection = true
+                        }
+                    }
                     Button("Resubmit TTML", systemImage: "arrow.up.doc") { importing = true }
                 }
                 if busy { ProgressView() }
@@ -489,7 +502,8 @@ struct SubmissionDetailScreen: View {
     }
 
     private func openCorrection() {
-        guard lock?.ours == true, let head = submission.headRevision else { return }
+        guard (reviewing ? lock?.ours == true : submission.canResubmit),
+              let head = submission.headRevision else { return }
         if let correction, correction.head == head { editing = correction; return }
         run { revision in
             let original = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
@@ -572,15 +586,25 @@ struct SubmissionDetailScreen: View {
             let data = try externalData(file, maxBytes: LyricFiles.byteLimit)
             let document = try LyricFiles.parse(data)
             guard document.timing != .text else { throw LyricFileError.invalidTTML }
-            let ttml = LyricFiles.ttml(document, song: nil)
-            prompt = LyssnaPrompt(title: "Resubmit lyrics?", message: submission.songTitle,
-                                  button: "Resubmit", cancel: "Cancel") {
-                run { revision in
-                    loaded = try await service.resubmit(submission, ttml: ttml, account: revision)
-                }
-            }
+            if let head = submission.headRevision { confirmResubmission(LyricFiles.ttml(document), head: head) }
         } catch {
             show(error)
+        }
+    }
+
+    private func confirmResubmission(_ ttml: String, head: UUID) {
+        let item = submission
+        prompt = LyssnaPrompt(title: "Resubmit lyrics?", message: item.songTitle, button: "Resubmit", cancel: "Cancel") {
+            run { revision in
+                guard submission.headRevision == head, item.headRevision == head else {
+                    throw LyricsServiceError.unavailable("This submission changed. Reopen it before resubmitting.")
+                }
+                loaded = try await service.resubmit(item, ttml: ttml, account: revision)
+                correction = nil
+                preview = nil
+                comparison = nil
+                prompt = LyssnaPrompt(title: "Lyrics resubmitted", message: "\(item.songTitle) is waiting for review.")
+            }
         }
     }
 

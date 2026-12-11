@@ -529,13 +529,26 @@ actor LyssnaService {
     func resubmit(_ submission: ReviewSubmission, ttml: String, account: Int) async throws -> ReviewSubmission {
         guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+        guard let profile = try await profile(), let submitter = profile.id,
+              activeDelegation() == nil, account == accountRevision else {
+            throw LyricsServiceError.unavailable("Sign in as the submitter to resubmit these lyrics.")
+        }
         let current = try await accountRequest(submission.path)
         try requireSuccess(current, fallback: "Couldn’t check current revision.")
         let head = try current.decode(ReviewSubmission.self)
-        guard account == accountRevision, head.headRevision == submission.headRevision, head.canResubmit else {
+        guard account == accountRevision, activeDelegation() == nil, head.submitterID == submitter,
+              head.headRevision == submission.headRevision, head.canResubmit else {
             throw LyricsServiceError.unavailable("This submission changed. Reopen it before sending your revision.")
         }
-        let reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]))
+        let reply: LyricsHTTP.Reply
+        do {
+            reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]))
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
+            throw LyricsServiceError.unavailable("Resubmission status is unknown. Refresh Sync feedback before trying again.")
+        }
+        if reply.status >= 500 {
+            throw LyricsServiceError.unavailable("Resubmission status is unknown. Refresh Sync feedback before trying again.")
+        }
         try requireSuccess(reply, fallback: "Couldn’t resubmit lyrics.")
         return try reply.decode(ReviewSubmission.self)
     }
