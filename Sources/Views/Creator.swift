@@ -296,6 +296,17 @@ struct CreatorScreen: View {
         canControl || (capture.phase == .recording && matchesHost && session.playback.playing)
     }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
+    private var hasLiveRecording: Bool {
+        guard matchesHost, !useLocalAudio else { return false }
+        return capture.phase == .recording || (session.autoCapture.phase == .listening
+            && session.autoCapture.recordingSong?.uri == song?.uri)
+    }
+
+    private func liveRecordingFrames() -> [CreatorLiveSpectrum.Frame] {
+        if capture.phase == .recording { return capture.liveFrames() }
+        return song.map { session.autoCapture.liveFrames(for: $0.uri) } ?? []
+    }
+
     private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true) -> TimeInterval {
         let rate = useLocalAudio ? Double(audio.rate) : session.playback.rate
         let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
@@ -309,8 +320,9 @@ struct CreatorScreen: View {
         case .spectrum where useLocalAudio:
             let corrected = audio.assistedTime(position - audioOffset, ending: boundary == .end, settings: timingAssistance)
             return max(0, (corrected.map { $0 + audioOffset } ?? position) - document.offset)
-        case .spectrum where capture.phase == .recording:
-            let corrected = capture.assistedTime(position, ending: boundary == .end, settings: timingAssistance)
+        case .spectrum where hasLiveRecording:
+            let corrected = CreatorCapture.assistedTime(position, ending: boundary == .end, settings: timingAssistance,
+                                                       frames: liveRecordingFrames())
             return max(0, (corrected ?? position) - document.offset)
         default:
             return max(0, position - document.offset)
@@ -393,7 +405,11 @@ struct CreatorScreen: View {
             session.creatorRepeat.update(song: target, playback: session.playback)
         }
         .onChange(of: repeatSong, initial: true) { _, enabled in audio.repeats = enabled }
-        .onAppear { session.autoCapture.setEditorActive(true) }
+        .onAppear {
+            session.autoCapture.setEditorActive(true)
+            if useLocalAudio { session.autoCapture.setEditorLocalAudio(true) }
+        }
+        .onChange(of: useLocalAudio) { _, local in session.autoCapture.setEditorLocalAudio(local) }
         .onChange(of: session.autoCapture.savedRevision) { _, _ in
             if let song { takes = CreatorTake.takes(for: song) }
         }
@@ -475,6 +491,7 @@ struct CreatorScreen: View {
             writingReadings?.cancel()
             resettingSource?.cancel()
             audio.close()
+            if useLocalAudio { session.autoCapture.setEditorLocalAudio(false) }
             session.autoCapture.setEditorActive(false)
             if capture.isActive { Task { await capture.cancel() } }
         }
@@ -1451,12 +1468,25 @@ struct CreatorScreen: View {
             case .stopping:
                 ProgressView("Saving recording")
             case .idle:
-                if session.autoCapture.isActive {
+                switch session.autoCapture.phase {
+                case .starting:
+                    ProgressView("Waiting for Auto Record")
+                    Button("Cancel Auto Record", role: .cancel) { Task { await session.autoCapture.stop() } }
+                case .listening:
                     Button("Stop Auto Record", systemImage: "stop.circle") { Task { await session.autoCapture.stop() } }
-                } else {
+                case .stopping:
+                    ProgressView("Ending Auto Record")
+                case .idle:
                     Button("Record Spotify audio", systemImage: "record.circle") { startCapture() }
                         .disabled(!matchesHost || !session.playback.playing || !capture.available || loadingAudio)
+                    Button("Start Auto Record", systemImage: "record.circle") {
+                        audio.pause()
+                        useLocalAudio = false
+                        Task { await session.autoCapture.start(playback: session.playback, unless: capture) }
+                    }
+                    .disabled(session.autoCapture.refreshPlayback == nil || !capture.available || loadingAudio)
                 }
+                if let notice = session.autoCapture.notice { Text(notice).foregroundStyle(.secondary) }
             }
         }
         if !takes.isEmpty {
@@ -1530,15 +1560,17 @@ struct CreatorScreen: View {
     }
 
     private var playbackTimeline: some View {
-        let style = (spectrogram && useLocalAudio) || capture.phase == .recording ? spectrumPreferences.style : nil
+        let style = (spectrogram && useLocalAudio) || hasLiveRecording ? spectrumPreferences.style : nil
         return TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
             let time = scrub ?? elapsed
             VStack(spacing: 4) {
-                if capture.phase == .recording, matchesHost, let style {
-                    CreatorLiveSpectrumView(capture: capture, position: time, style: style, beat: editorBeat,
+                if hasLiveRecording, let style {
+                    CreatorLiveSpectrumView(liveFrames: liveRecordingFrames, position: time, style: style, beat: editorBeat,
                                             subdivision: beatDivision, lanes: timingLanes,
                                             selection: selected.map { .init(line: $0, word: selectedWord) },
                                             lyricOffset: document.offset, selectSegment: selectTimingSegment)
+                        .onAppear { session.autoCapture.setSpectrumVisible(true) }
+                        .onDisappear { session.autoCapture.setSpectrumVisible(false) }
                 } else if useLocalAudio, audio.loaded {
                     CreatorAudioTimeline(audio: audio, position: time - audioOffset, offset: audioOffset,
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
@@ -1585,7 +1617,7 @@ struct CreatorScreen: View {
                              sourceVersion: audio.sourceVersion &+ audioSeekRevision,
                              beat: Binding(get: { editorBeat }, set: setEditorBeat), automatic: $autoDetectBPM,
                              subdivision: $beatDivision, click: $metronomeEnabled)
-        CreatorTimingControls(localAudio: useLocalAudio || capture.phase == .recording, hasBeat: editorBeat != nil,
+        CreatorTimingControls(localAudio: useLocalAudio || hasLiveRecording, hasBeat: editorBeat != nil,
                               mode: $timingMode, settings: $timingAssistance, predictAfterPause: $predictAfterPause,
                               replayOnDoubleTap: $replayOnDoubleTap)
         LabeledContent("Tap offset (ms)") {
@@ -2703,7 +2735,7 @@ struct CreatorScreen: View {
         let time = markedLyricTime(boundary, assisted: assisted)
         guard boundary == .start, assisted, predictAfterPause,
               !(timingMode == .beat && editorBeat != nil),
-              !(timingMode == .spectrum && (useLocalAudio || capture.phase == .recording)) else { return time }
+              !(timingMode == .spectrum && (useLocalAudio || hasLiveRecording)) else { return time }
 
         let line = document.lines[row]
         let voice = line.words[word].singer ?? line.singer

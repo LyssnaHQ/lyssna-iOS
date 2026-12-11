@@ -13,12 +13,13 @@ import UIKit
     private(set) var savingCount = 0
     private(set) var notice: String?
     private(set) var awaitingRestart = false
-    var skipComplete = false
+    private(set) var skipComplete = false
     @ObservationIgnored var refreshPlayback: (() -> Void)?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var appObserver: NSObjectProtocol?
     @ObservationIgnored private var stopRequested = false
     @ObservationIgnored private var editorCount = 0
+    @ObservationIgnored private var localAudioEditors = 0
     @ObservationIgnored private var pass: Pass?
     @ObservationIgnored private let router = AutoTakeRouter()
     @ObservationIgnored private var spectrumViewers = 0
@@ -63,6 +64,11 @@ import UIKit
         guard phase == .listening, recordingSong?.uri == uri, let frame = router.latestSpectrum(),
               now - frame.time < 0.8 else { return nil }
         return frame.bands
+    }
+
+    func liveFrames(for uri: String) -> [CreatorLiveSpectrum.Frame] {
+        guard phase == .listening, let pass, pass.song.uri == uri else { return [] }
+        return router.spectrumFrames(from: pass.clock, position: pass.position)
     }
 
     func start(playback: Playback, unless manualCapture: CreatorCapture) async {
@@ -131,7 +137,22 @@ import UIKit
 
     func setEditorActive(_ active: Bool) {
         editorCount = max(0, editorCount + (active ? 1 : -1))
-        if editorCount > 0, pass != nil { rotate(to: nil) }
+        if editorCount == (active ? 1 : 0) {
+            skippedSongs.removeAll()
+            if !active, phase == .listening { refreshPlayback?() }
+        }
+    }
+
+    func setEditorLocalAudio(_ active: Bool) {
+        localAudioEditors = max(0, localAudioEditors + (active ? 1 : -1))
+        if localAudioEditors > 0, pass != nil { rotate(to: nil) }
+    }
+
+    func setSkipComplete(_ enabled: Bool) {
+        guard phase == .listening, skipComplete != enabled else { return }
+        skipComplete = enabled
+        skippedSongs.removeAll()
+        if enabled, editorCount == 0 { refreshPlayback?() }
     }
 
     func receive(song: Song?, position: TimeInterval, rate: Double, playbackID: String?) {
@@ -148,7 +169,7 @@ import UIKit
                 return
             }
         }
-        guard editorCount == 0, let song, abs(rate - 1) < 0.03, position.isFinite, position >= 0,
+        guard localAudioEditors == 0, let song, abs(rate - 1) < 0.03, position.isFinite, position >= 0,
               song.duration <= 0 || position < song.duration else {
             if pass != nil { rotate(to: nil) }
             return
@@ -251,7 +272,8 @@ import UIKit
     }
 
     private func skipSavedSong(_ song: Song, playbackID: String?) {
-        guard skipComplete, let playback, playback.song?.uri == song.uri, playback.playing, !playback.narrating,
+        guard editorCount == 0, skipComplete, let playback, playback.song?.uri == song.uri,
+              playback.playing, !playback.narrating,
               playback.hostOptions?.repeatMode != .track,
               playbackID == nil || playback.hostPlaybackID == nil || playback.hostPlaybackID == playbackID else { return }
         if skipContext != playback.playlistURI {
@@ -325,6 +347,10 @@ private final class AutoTakeRouter: @unchecked Sendable {
         queue.sync { spectrum?.latest() }
     }
 
+    func spectrumFrames(from clock: TimeInterval, position: TimeInterval) -> [CreatorLiveSpectrum.Frame] {
+        queue.sync { spectrum?.snapshot(from: clock, position: position) ?? [] }
+    }
+
     func receive(_ sample: CMSampleBuffer) {
         let now = ProcessInfo.processInfo.systemUptime
         queue.sync {
@@ -393,7 +419,7 @@ struct CreatorAutoRecordScreen: View {
                     Button("Stop Auto Record", systemImage: "stop.circle") { Task { await capture.stop() } }
                     Toggle("Skip fully saved songs", isOn: Binding(
                         get: { capture.skipComplete },
-                        set: { capture.skipComplete = $0 }
+                        set: { capture.setSkipComplete($0) }
                     ))
                     if capture.awaitingRestart {
                         Button("Restart song to record again", systemImage: "backward.end") { capture.restartAfterDeletion() }

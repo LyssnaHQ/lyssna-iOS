@@ -78,7 +78,13 @@ final class CreatorLiveSpectrum: @unchecked Sendable {
         }
     }
 
-    func snapshot() -> [Frame] { lock.withLock { frames } }
+    func snapshot(from clock: TimeInterval, position: TimeInterval) -> [Frame] {
+        let recent = lock.withLock { frames }
+        return recent.compactMap { frame in
+            guard frame.time >= clock else { return nil }
+            return Frame(time: position + frame.time - clock, peak: frame.peak, bands: frame.bands, voice: frame.voice)
+        }
+    }
 
     func latest() -> Frame? { lock.withLock { frames.last } }
 
@@ -140,7 +146,7 @@ final class CreatorLiveSpectrum: @unchecked Sendable {
 }
 
 struct CreatorLiveSpectrumView: View {
-    let capture: CreatorCapture
+    let liveFrames: () -> [CreatorLiveSpectrum.Frame]
     let position: TimeInterval
     let style: CreatorSpectrumStyle
     let beat: CreatorBeat?
@@ -158,7 +164,7 @@ struct CreatorLiveSpectrumView: View {
         let span = 8.0
         let start = max(0, position - span + 0.3)
         let range = start...(start + span)
-        let frames = capture.liveFrames()
+        let frames = liveFrames()
         VStack(alignment: .leading, spacing: 5) {
             HStack {
                 Label("Live spectrogram", systemImage: "record.circle")

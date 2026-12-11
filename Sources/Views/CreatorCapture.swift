@@ -141,22 +141,20 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
 
     func liveFrames() -> [CreatorLiveSpectrum.Frame] {
         guard phase == .recording, let spectrum else { return [] }
-        return spectrum.snapshot().compactMap { frame in
-            guard frame.time >= startClock else { return nil }
-            return .init(time: startOffset + frame.time - startClock, peak: frame.peak, bands: frame.bands, voice: frame.voice)
-        }
+        return spectrum.snapshot(from: startClock, position: startOffset)
     }
 
-    func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance) -> TimeInterval? {
+    static func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance,
+                             frames: [CreatorLiveSpectrum.Frame]) -> TimeInterval? {
         guard settings.softness < 100 else { return nil }
-        let frames = liveFrames().filter { abs($0.time - target) <= 0.16 }
+        let nearby = frames.filter { abs($0.time - target) <= 0.16 }
         let direction = ending ? -1.0 : 1.0
         let precision = 0.1 + 0.4 * settings.accuracy / 100
         let strength = 1 - settings.softness / 100
         func energy(_ frame: CreatorLiveSpectrum.Frame) -> Double {
             Double(frame.voice.prefix(30).reduce(0, +)) / 30
         }
-        let edges = zip(frames, frames.dropFirst()).compactMap { before, after -> (time: TimeInterval, score: Double)? in
+        let edges = zip(nearby, nearby.dropFirst()).compactMap { before, after -> (time: TimeInterval, score: Double)? in
             guard after.time - before.time <= 0.12 else { return nil }
             let time = (before.time + after.time) / 2
             let score = direction * (energy(after) - energy(before)) - abs(time - target) * 120 * precision
