@@ -107,7 +107,9 @@ struct WrappedScreen: View {
 
     private func storyContent(_ story: WrappedRecap.Story) -> some View {
         VStack(alignment: .leading, spacing: 20) {
-            Text(story.label).font(.largeTitle.weight(.heavy)).accessibilityAddTraits(.isHeader)
+            if let label = story.label, !label.isEmpty {
+                Text(label).font(.largeTitle.weight(.heavy)).accessibilityAddTraits(.isHeader)
+            }
             if let video = story.videoURL {
                 WrappedVideoPlayer(url: video).aspectRatio(16 / 9, contentMode: .fit)
             } else if let artwork = story.artwork {
@@ -116,10 +118,20 @@ struct WrappedScreen: View {
             if let summary = story.summary, !summary.stripped.isEmpty {
                 Text(summary).font(.title3.weight(.semibold))
             }
+            if let number = story.number {
+                Text(number.formatted())
+                    .font(.system(.largeTitle, design: .rounded, weight: .heavy))
+                    .foregroundStyle(color(story.accent) ?? .white)
+            }
             lines(story.lines)
             lines(story.tiers)
             if let quiz = story.quiz { quizContent(quiz) }
-            if let pack = story.pack { artistCards(pack) }
+            if !story.artistCards.isEmpty {
+                if let artwork = WrappedRecap.media(story.pack?.wrapper?.url) {
+                    image(artwork, alt: nil).frame(maxHeight: 120)
+                }
+                artistCards(story.artistCards)
+            }
             ForEach(Array((story.facts ?? []).prefix(40).enumerated()), id: \.offset) { _, fact in
                 LabeledContent(fact.name, value: fact.value.formatted())
             }
@@ -160,7 +172,9 @@ struct WrappedScreen: View {
                         }
                         VStack(alignment: .leading, spacing: 3) {
                             Text(track.title).font(.headline)
-                            Text(track.artists).font(.subheadline).foregroundStyle(.secondary)
+                            if let artists = track.artists, !artists.isEmpty {
+                                Text(artists).font(.subheadline).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
@@ -168,10 +182,10 @@ struct WrappedScreen: View {
         }
     }
 
-    private func artistCards(_ pack: WrappedRecap.Pack) -> some View {
+    private func artistCards(_ cards: [WrappedRecap.Pack.Card]) -> some View {
         ScrollView(.horizontal) {
             HStack(alignment: .top, spacing: 12) {
-                ForEach(Array(pack.cards.prefix(20).enumerated()), id: \.offset) { _, card in
+                ForEach(Array(cards.prefix(20).enumerated()), id: \.offset) { _, card in
                     VStack(alignment: .leading, spacing: 8) {
                         if let url = WrappedRecap.media(card.image) {
                             image(url, alt: nil).frame(width: 164, height: 164)
@@ -218,10 +232,14 @@ struct WrappedScreen: View {
             player?.pause()
             playingPreview = false
         } else {
-            player?.pause()
-            let next = AVPlayer(url: url)
-            player = next
-            next.play()
+            if (player?.currentItem?.asset as? AVURLAsset)?.url != url {
+                player?.pause()
+                player = AVPlayer(url: url)
+            } else if let item = player?.currentItem, item.duration.isNumeric,
+                      CMTimeCompare(item.currentTime(), item.duration) >= 0 {
+                player?.seek(to: .zero)
+            }
+            player?.play()
             playingPreview = true
         }
     }

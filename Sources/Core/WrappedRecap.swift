@@ -7,7 +7,7 @@ struct WrappedRecap: Decodable, Equatable {
 
     struct Story: Decodable, Equatable {
         var id: String
-        var label: String
+        var label: String?
         var summary: String?
         var background: String?
         var accent: String?
@@ -25,10 +25,21 @@ struct WrappedRecap: Decodable, Equatable {
         var video: Video?
         var scene: Scene?
         var save: Playlist?
+        var cards: [Pack.Card]?
 
-        var preview: URL? { WrappedRecap.media(audioUrl ?? audio?.preview) }
+        enum CodingKeys: String, CodingKey {
+            case id, label, summary, background, accent, number, texture, lines, facts, songs, pictures, tiers
+            case quiz, pack, audio, video, scene, save, cards
+            case audioUrl = "audio_url"
+        }
+
+        var preview: URL? {
+            [audioUrl, audio?.preview, songs?.first(where: { $0.preview != nil })?.preview]
+                .compactMap(WrappedRecap.media).first
+        }
         var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
         var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
+        var artistCards: [Pack.Card] { cards ?? pack?.cards ?? [] }
     }
 
     struct Line: Decodable, Equatable {
@@ -51,10 +62,15 @@ struct WrappedRecap: Decodable, Equatable {
     struct Track: Decodable, Equatable, Identifiable {
         var uri: String
         var title: String
-        var artists: String
+        var artists: String?
         var image: String?
         var preview: String?
         var startMs: Double?
+
+        enum CodingKeys: String, CodingKey {
+            case uri, title, artists, image, preview
+            case startMs = "start_ms"
+        }
 
         var id: String { uri }
         var link: URL? { uri.spotifyCatalogLink(kind: "track") }
@@ -79,9 +95,25 @@ struct WrappedRecap: Decodable, Equatable {
         var wrong: [Line]?
         var reveal: [Line]?
         var revealSong: Track?
+
+        enum CodingKeys: String, CodingKey {
+            case choices, answer, right, wrong, reveal
+            case revealSong = "reveal_song"
+        }
     }
 
     struct Pack: Decodable, Equatable {
+        struct Artwork: Decodable, Equatable {
+            var url: String?
+
+            init(from decoder: any Decoder) throws {
+                if let value = try? decoder.singleValueContainer().decode(String.self) { url = value }
+                else { url = try? decoder.container(keyedBy: CodingKeys.self).decode(String.self, forKey: .url) }
+            }
+
+            enum CodingKeys: String, CodingKey { case url }
+        }
+
         struct Card: Decodable, Equatable {
             struct Stat: Decodable, Equatable { var label: String; var value: String }
             var name: String
@@ -90,7 +122,13 @@ struct WrappedRecap: Decodable, Equatable {
             var colour: String?
             var stats: [Stat]?
         }
-        var cards: [Card]
+        var cards: [Card]?
+        var wrapper: Artwork?
+
+        enum CodingKeys: String, CodingKey {
+            case cards
+            case wrapper = "wrapper_image"
+        }
     }
 
     static let byteLimit = 1_048_576
@@ -101,7 +139,7 @@ struct WrappedRecap: Decodable, Equatable {
               recap.format == "lyssna-wrapped", recap.version == 1 else {
             throw LyricsServiceError.unavailable("Choose a valid Lyssna Wrapped recap.")
         }
-        recap.stories = Array(recap.stories.prefix(100).filter { !$0.label.stripped.isEmpty })
+        recap.stories = Array(recap.stories.prefix(100).filter { !$0.id.stripped.isEmpty })
         guard !recap.stories.isEmpty else { throw LyricsServiceError.unavailable("This recap has no stories.") }
         return recap
     }
@@ -112,6 +150,11 @@ struct WrappedRecap: Decodable, Equatable {
             let image = value.dropFirst("spotify:image:".count)
             guard image.wholeMatch(of: #/[A-Fa-f0-9]+/#) != nil else { return nil }
             return LyricsHTTP.url(host: "i.scdn.co", path: "/image/\(image)")
+        }
+        if value.hasPrefix("spotify:mosaic:") {
+            let image = value.dropFirst("spotify:mosaic:".count).replacingOccurrences(of: ":", with: "")
+            guard image.wholeMatch(of: #/[A-Fa-f0-9]{160}/#) != nil else { return nil }
+            return LyricsHTTP.url(host: "mosaic.scdn.co", path: "/640/\(image)")
         }
         guard let url = URL(string: value), url.scheme == "https", let host = url.host?.lowercased(),
               url.user == nil, url.password == nil, url.port == nil else { return nil }
