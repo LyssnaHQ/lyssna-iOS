@@ -55,6 +55,7 @@ struct CreatorPieceEditor: View {
                 }
             }
             .navigationTitle(reading ? "Split Reading" : "Replace or Split")
+            .modifier(CreatorEmDashShortcut())
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }

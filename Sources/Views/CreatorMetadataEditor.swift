@@ -69,6 +69,7 @@ struct CreatorMetadataEditor: View {
                     .disabled(custom.contains { $0.normalized == nil })
                     .buttonStyle(LyssnaButtonStyle(primary: true))
             }
+            .modifier(CreatorEmDashShortcut())
         }
         .onAppear {
             title = baseline.title ?? ""

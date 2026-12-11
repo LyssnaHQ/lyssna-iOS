@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 enum CreatorShortcut: String, CaseIterable, Identifiable {
     case start, next, end, clear
@@ -94,7 +95,7 @@ struct CreatorShortcutSettings: View {
                 } header: {
                     Text("Bindings")
                 } footer: {
-                    Text("Arrow keys move the selection. Space plays or pauses. Delete clears word timing.")
+                    Text("Arrow keys move the selection. Space plays or pauses. Delete clears word timing. Control–hyphen inserts an em dash while typing.")
                 }
                 LyssnaSection {
                     Button("Restore defaults") { stored = Data() }
@@ -103,6 +104,63 @@ struct CreatorShortcutSettings: View {
             .navigationTitle("Creator Shortcuts")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar { Button("Done") { dismiss() } }
+        }
+    }
+}
+
+struct CreatorEmDashShortcut: ViewModifier {
+    @State private var anchor = AnchorView()
+
+    func body(content: Content) -> some View {
+        content.background {
+            Anchor(view: anchor)
+                .frame(width: 0, height: 0)
+                .allowsHitTesting(false)
+            Button("Insert an em dash", action: anchor.insertEmDash)
+                .keyboardShortcut("-", modifiers: .control)
+                .opacity(0)
+                .accessibilityHidden(true)
+        }
+    }
+
+    private struct Anchor: UIViewRepresentable {
+        let view: AnchorView
+
+        func makeUIView(context: Context) -> AnchorView { view }
+        func updateUIView(_ view: AnchorView, context: Context) {}
+    }
+
+    private final class AnchorView: UIView {
+        func insertEmDash() {
+            guard window?.isKeyWindow == true, let editor = hostingView(),
+                  let field = focusedTextInput(in: editor), field.markedTextRange == nil else { return }
+            field.insertText("—")
+        }
+
+        private func hostingView() -> UIView? {
+            var responder: UIResponder? = self
+            while let current = responder {
+                if let controller = current as? UIViewController { return controller.viewIfLoaded }
+                responder = current.next
+            }
+            return nil
+        }
+
+        private func focusedTextInput(in view: UIView) -> (any UITextInput)? {
+            if view.isFirstResponder {
+                if let field = view as? UITextField, field.isEnabled, !field.isSecureTextEntry,
+                   allowsText(field.keyboardType) { return field }
+                if let editor = view as? UITextView, editor.isEditable, allowsText(editor.keyboardType) { return editor }
+                return nil
+            }
+            for child in view.subviews {
+                if let field = focusedTextInput(in: child) { return field }
+            }
+            return nil
+        }
+
+        private func allowsText(_ keyboard: UIKeyboardType) -> Bool {
+            ![.numbersAndPunctuation, .numberPad, .decimalPad, .phonePad, .asciiCapableNumberPad].contains(keyboard)
         }
     }
 }

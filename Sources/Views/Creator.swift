@@ -376,6 +376,7 @@ struct CreatorScreen: View {
                 .opacity(0)
                 .accessibilityHidden(true)
             }
+            .modifier(CreatorEmDashShortcut())
             .toolbar {
                 ToolbarItemGroup(placement: .keyboard) {
                     if focusedTime != nil {
@@ -1853,6 +1854,7 @@ struct CreatorScreen: View {
                     .buttonStyle(LyssnaButtonStyle(primary: true))
                     .disabled(pastedLyrics.stripped.isEmpty)
                 }
+                .modifier(CreatorEmDashShortcut())
         }
     }
 
