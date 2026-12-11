@@ -5,6 +5,7 @@ import Foundation
 enum ConnectPreferences {
     static let nameKey = "Lyssna.connect.deviceName"
     static let airPlayKey = "Lyssna.connect.shareAirPlay"
+    static let pickerKey = "Lyssna.connect.stagePicker"
 
     static var deviceName: String? { label(UserDefaults.standard.string(forKey: nameKey)) }
     static var sharesAirPlay: Bool { UserDefaults.standard.bool(forKey: airPlayKey) }

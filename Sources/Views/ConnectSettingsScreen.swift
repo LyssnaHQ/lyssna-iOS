@@ -3,6 +3,7 @@ import SwiftUI
 struct ConnectSettingsScreen: View {
     @AppStorage(ConnectPreferences.nameKey) private var deviceName = ""
     @AppStorage(ConnectPreferences.airPlayKey) private var shareAirPlay = false
+    @AppStorage(ConnectPreferences.pickerKey) private var stagePicker = false
     @ObservedObject private var route = ConnectRouteMonitor.shared
     @State private var name = ""
 
@@ -20,6 +21,11 @@ struct ConnectSettingsScreen: View {
                 Text("Device name")
             } footer: {
                 Text("Spotify Connect shows this name to your other Spotify clients. Clear it to use Spotify’s device name.")
+            }
+            LyssnaSection {
+                Toggle("Open Spotify device picker from lyrics stage", isOn: $stagePicker)
+            } footer: {
+                Text("Use Spotify’s device picker from the playback controls. AirPlay stays available in track details.")
             }
             LyssnaSection {
                 Toggle("Share active AirPlay receiver", isOn: $shareAirPlay)

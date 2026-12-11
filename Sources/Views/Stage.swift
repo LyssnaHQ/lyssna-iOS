@@ -43,7 +43,8 @@ struct LyssnaRoot: View {
             switch initialScreen {
             case .lyrics:
                 StageView(session: session, preferences: preferences, show: { sheet = $0 }, close: onClose,
-                          float: onFloat, modeOverride: modeOverride, opensSongTiming: opensSongTiming)
+                          float: onFloat, modeOverride: modeOverride, opensSongTiming: opensSongTiming,
+                          hostActions: hostActions)
                     .sheet(item: $sheet) { sheet in
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
@@ -118,11 +119,13 @@ private struct StageView: View {
     var float: (() -> Void)?
     var modeOverride: StageMode?
     var opensSongTiming = false
+    var hostActions: [HostAction: () -> Void] = [:]
 
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
+    @AppStorage(ConnectPreferences.pickerKey) private var useSpotifyDevicePicker = false
     @State private var dragOffset = CGSize.zero
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
@@ -507,6 +510,7 @@ private struct StageView: View {
                        showsPlaybackControls: showControls || settings.cinemaControls.keepsControls,
                        showsTime: showControls || settings.cinemaControls.keepsTime,
                        volumePosition: settings.volumePosition, glassSeekBar: settings.glassSeekBar,
+                       devices: useSpotifyDevicePicker ? hostActions[.devices] : nil,
                        action: { show(.track) }, onInteraction: revealControls,
                        onFailure: { playbackNotice = true })
     }
@@ -912,6 +916,7 @@ struct StageTransport: View {
     let showsTime: Bool
     let volumePosition: StageVolumePosition
     let glassSeekBar: Bool
+    let devices: (() -> Void)?
     var action: () -> Void
     var onInteraction: () -> Void
     var onFailure: () -> Void
@@ -924,7 +929,11 @@ struct StageTransport: View {
             let elapsed = scrub ?? playback.elapsed
             VStack(spacing: 0) {
                 HStack(spacing: compact ? 0 : 6) {
-                    AirPlayRoutePicker().frame(width: 44, height: 44)
+                    if let devices {
+                        LyricControl(icon: "hifispeaker", label: "Spotify Connect", action: devices)
+                    } else {
+                        AirPlayRoutePicker().frame(width: 44, height: 44)
+                    }
                     if volumePosition == .left { volume }
                     Spacer(minLength: 0)
                     command(.previous, icon: "backward.end.fill", label: "Previous track")
