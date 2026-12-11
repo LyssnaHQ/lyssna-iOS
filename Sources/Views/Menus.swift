@@ -19,6 +19,7 @@ struct LyssnaFile: FileDocument {
 }
 
 struct SettingsScreen: View {
+    private static let defaults = LyssnaSettings()
     let session: LyssnaSession
     var onClose: (() -> Void)?
 
@@ -404,11 +405,12 @@ struct SettingsScreen: View {
                 settingToggle("reduce_motion", "Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
                 setting("lyrics_background_brightness", "Background brightness") {
                     LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
-                                range: 0.2...1.5, inputScale: 100, unit: "%", format: percent)
+                                range: 0.2...1.5, inputScale: 100, unit: "%",
+                                resetValue: Self.defaults.backgroundBrightness, format: percent)
                 }
                 setting("lyrics_background_blur", "Background blur") {
                     LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1,
-                                inputScale: 100, unit: "%", format: percent)
+                                inputScale: 100, unit: "%", resetValue: Self.defaults.backgroundBlur, format: percent)
                 }
             }
             LyssnaSection("Floating lyrics") {
@@ -419,7 +421,8 @@ struct SettingsScreen: View {
                 FontChoices(preferences: preferences, library: preferences.fonts)
                 setting("lyric_size", "Lyrics size") {
                     LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
-                                range: 0.7...1.7, step: 0.05, inputScale: 100, unit: "%", format: percent)
+                                range: 0.7...1.7, step: 0.05, inputScale: 100, unit: "%",
+                                resetValue: Self.defaults.fontSize, format: percent)
                 }
                 setting("lyrics_word_filter", "Word filter") {
                     Picker("Word filter", selection: $preferences.values.wordCase) {
@@ -506,7 +509,7 @@ struct SettingsScreen: View {
                     settingToggle("lyrics_seek_compensation", "Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)
                     setting("gravity_word_density", "Word density") {
                         LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150,
-                                    step: 5, unit: "%") {
+                                    step: 5, unit: "%", resetValue: Self.defaults.gravityDensity) {
                             "\(Int($0))%"
                         }
                     }
@@ -517,7 +520,9 @@ struct SettingsScreen: View {
                         if preferences.values.gravityLinks {
                             setting("gravity_link_width", "Connecting line thickness") {
                                 LyssnaRange(title: "Connecting line thickness", value: $preferences.values.gravityLinkWidth,
-                                            range: 10...100, step: 5, unit: "%") { "\(Int($0))%" }
+                                            range: 10...100, step: 5, unit: "%", resetValue: Self.defaults.gravityLinkWidth) {
+                                    "\(Int($0))%"
+                                }
                             }
                         }
                     }
@@ -531,7 +536,8 @@ struct SettingsScreen: View {
                 if preferences.values.effects.contains(.pulse) {
                     setting("lyrics_visualiser_opacity", "Visualizer opacity") {
                         LyssnaRange(title: "Visualizer opacity", value: $preferences.values.pulseOpacity,
-                                    range: 0...1, step: 0.05, inputScale: 100, unit: "%", format: percent)
+                                    range: 0...1, step: 0.05, inputScale: 100, unit: "%",
+                                    resetValue: Self.defaults.pulseOpacity, format: percent)
                     }
                 }
                 NavigationLink("Pinned effects") {
@@ -586,12 +592,14 @@ struct SettingsScreen: View {
                     LyssnaRange(title: "Animation frame rate limit", value: Binding(
                         get: { Double(preferences.values.animationFrameRate) },
                         set: { preferences.values.animationFrameRate = Int($0.rounded()) }
-                    ), range: 15...60, step: 1, unit: "fps") { "\(Int($0)) fps" }
+                    ), range: 15...60, step: 1, unit: "fps", resetValue: Double(Self.defaults.animationFrameRate)) {
+                        "\(Int($0)) fps"
+                    }
                 }
                 settingToggle("lyrics_smooth_scroll", "Spring scrolling", isOn: $preferences.values.smoothScroll)
                 setting("lyrics_early_scroll_ms", "Scroll lead") {
                     LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1,
-                                step: 0.05, inputScale: 1_000, unit: "ms") {
+                                step: 0.05, inputScale: 1_000, unit: "ms", resetValue: Self.defaults.followLead) {
                         "\(Int(($0 * 1_000).rounded())) ms"
                     }
                 }
@@ -733,10 +741,9 @@ private struct OffsetControl: View {
 
     var body: some View {
         LyssnaRange(title: title, value: $value, range: -10...10, step: 0.05, typedStep: 0.001,
-                    inputScale: 1_000, unit: "ms") {
+                    inputScale: 1_000, unit: "ms", resetValue: 0) {
             String(format: "%+.0f ms", $0 * 1_000)
         }
-        if value != 0 { Button("Reset \(title.lowercased())") { value = 0 } }
     }
 }
 
@@ -858,8 +865,9 @@ private struct MotionSettings: View {
         } set: { next in
             preferences.values.motion[keyPath: parameter.key] = next
         }
-        return LyssnaRange(title: parameter.title, value: value, range: parameter.range) {
-            $0.formatted(.number.precision(.fractionLength(2)))
+        return LyssnaRange(title: parameter.title, value: value, range: parameter.range,
+                           resetValue: MotionPreset()[keyPath: parameter.key]) {
+            $0.formatted(.number.precision(.fractionLength(2...4)))
         }
     }
 }

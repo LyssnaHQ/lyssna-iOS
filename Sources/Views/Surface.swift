@@ -270,6 +270,7 @@ struct LyssnaRange: View {
     var typedStep: Double? = nil
     var inputScale = 1.0
     var unit = ""
+    var resetValue: Double? = nil
     let format: (Double) -> String
     @Environment(\.isEnabled) private var enabled
     @ScaledMetric(relativeTo: .subheadline) private var numericFieldWidth = 80.0
@@ -283,6 +284,17 @@ struct LyssnaRange: View {
             HStack(spacing: 7) {
                 Text(title).accessibilityHidden(true)
                 Spacer(minLength: 3)
+                if let resetValue {
+                    Button("Reset") {
+                        draft = nil
+                        editingValue = false
+                        value = resetValue
+                    }
+                    .font(.footnote)
+                    .buttonStyle(.borderless)
+                    .disabled(abs(value - resetValue) < 0.000_000_001)
+                    .accessibilityLabel("Reset \(title)")
+                }
                 numericField
             }
             bar
