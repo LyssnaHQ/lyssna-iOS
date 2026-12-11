@@ -169,6 +169,12 @@ import OSLog
         return document
     }
 
+    func timedLyrics(for songURI: String) -> LyricDocument? {
+        guard displayedSong == songURI, playback.song?.uri == songURI,
+              let document, document.timing != .text, !document.instrumental else { return nil }
+        return document
+    }
+
     func load(_ request: Request) async {
         guard isCurrent(request) else { return }
         if let activeLoad, activeLoad.request == request {

@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct WrappedScreen: View {
-    let playback: Playback
+    let session: LyssnaSession
     @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var phase
     @State private var recap: WrappedRecap?
@@ -21,6 +21,8 @@ struct WrappedScreen: View {
     @State private var soundtrackStarted = false
     @State private var soundtrackPlaybackID: String?
 
+    private var playback: Playback { session.playback }
+
     private var story: WrappedRecap.Story? {
         guard let recap, recap.stories.indices.contains(index) else { return nil }
         return recap.stories[index]
@@ -34,6 +36,11 @@ struct WrappedScreen: View {
                         .background(color(story.background) ?? LyssnaColor.panel)
                         .id(index)
                         .transition(.opacity)
+                    if ownsSpotifySoundtrack, let soundtrack {
+                        WrappedSoundtrackCaptions(session: session, track: soundtrack,
+                                                 accent: color(story.accent) ?? LyssnaColor.accent,
+                                                 onStop: stopSoundtrack)
+                    }
                     navigation
                 }
             } else {
@@ -91,6 +98,9 @@ struct WrappedScreen: View {
         }
         .task(id: soundtrack) {
             if let soundtrack { await playSoundtrack(soundtrack) }
+        }
+        .task(id: ownsSpotifySoundtrack ? session.request : nil) {
+            if ownsSpotifySoundtrack { await session.load(session.request) }
         }
         .onReceive(NotificationCenter.default.publisher(for: .AVPlayerItemDidPlayToEndTime)) { notification in
             if let item = notification.object as? AVPlayerItem, item === player?.currentItem {
@@ -403,9 +413,20 @@ struct WrappedScreen: View {
         soundtrackPlaybackID = playback.hostPlaybackID
         let duration = playback.song?.duration ?? 0
         let requested = max(0, (track.startMs ?? 0) / 1_000)
-        let start = duration > 0 ? min(requested, max(0, duration - 5)) : requested
+        let cue = duration > 0 ? min(requested, max(0, duration - 5)) : requested
+        let cueDeadline = clock.now + .milliseconds(600)
+        while !Task.isCancelled, ownsSpotifySoundtrack, session.timedLyrics(for: track.uri) == nil,
+              clock.now < cueDeadline {
+            try? await Task.sleep(for: .milliseconds(50))
+        }
+        guard !Task.isCancelled, soundtrack == track else { return }
+        guard ownsSpotifySoundtrack, playback.playing else {
+            stopSoundtrack()
+            return
+        }
+        let start = soundtrackCue(cue, trackURI: track.uri, duration: duration)
         let end = duration > 0 ? min(start + 30, max(start, duration - 0.6)) : start + 30
-        let reachedCue = start == 0 || playback.seek(start)
+        let reachedCue = playback.seek(start) || start == 0
         var loop = reachedCue && end - start > 1
         while !Task.isCancelled {
             try? await Task.sleep(for: .milliseconds(250))
@@ -416,6 +437,24 @@ struct WrappedScreen: View {
             }
             if loop, playback.elapsed >= end { loop = playback.seek(start) }
         }
+    }
+
+    private func soundtrackCue(_ cue: TimeInterval, trackURI: String, duration: TimeInterval) -> TimeInterval {
+        guard let document = session.timedLyrics(for: trackURI), !document.estimated else { return cue }
+        let offset = session.offset + document.offset
+        let position = cue - offset
+        var previousEnd: TimeInterval = 0
+        var nextStart = TimeInterval.infinity
+        for line in document.lines where !line.backing && WrappedSoundtrackCaptions.isVocal(line) {
+            let end = line.vocalEnd
+            if line.start <= position && position < end { return cue }
+            if end <= position { previousEnd = max(previousEnd, end) }
+            if line.start > position { nextStart = min(nextStart, line.start) }
+        }
+        let adjusted = nextStart + offset
+        guard nextStart - previousEnd >= 2.5, adjusted.isFinite, adjusted >= cue,
+              duration <= 0 || adjusted <= duration - 5 else { return cue }
+        return adjusted
     }
 
     private var ownsSpotifySoundtrack: Bool {
@@ -444,6 +483,91 @@ struct WrappedScreen: View {
     private func color(_ value: String?) -> Color? {
         guard let value, value.first == "#", value.count == 7, let rgb = Int(value.dropFirst(), radix: 16) else { return nil }
         return LyssnaColor.rgb(rgb)
+    }
+}
+
+private struct WrappedSoundtrackCaptions: View {
+    let session: LyssnaSession
+    let track: WrappedRecap.Track
+    let accent: Color
+    let onStop: () -> Void
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let settings = session.preferences.values
+        VStack(alignment: .leading, spacing: 10) {
+            if session.timedLyrics(for: track.uri) != nil, let document = session.lyricsForDisplay(settings) {
+                let lines = document.lines.filter(Self.isVocal)
+                LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate) { frame in
+                    let position = session.playback.time(at: frame) - session.offset - document.offset
+                    if let line = lines.last(where: { !$0.backing && $0.start <= position && position < $0.vocalEnd })
+                        ?? lines.last(where: { $0.start <= position && position < $0.vocalEnd }) {
+                        caption(line, time: LyricAnimationTime(position: position, frame: frame),
+                                document: document, settings: settings)
+                            .id(line.id)
+                    }
+                }
+            }
+            HStack(spacing: 10) {
+                if let artwork = WrappedRecap.media(track.image) {
+                    AsyncImage(url: artwork) { image in
+                        image.resizable().scaledToFill()
+                    } placeholder: {
+                        Color.white.opacity(0.08)
+                    }
+                    .frame(width: 40, height: 40)
+                    .clipShape(.rect(cornerRadius: 6))
+                    .accessibilityHidden(true)
+                }
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(track.title).font(.subheadline.weight(.semibold)).lineLimit(1)
+                    if let artists = track.artists, !artists.isEmpty {
+                        Text(artists).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                    }
+                }
+                Spacer()
+                Button(action: onStop) {
+                    Image(systemName: "stop.fill").frame(width: 44, height: 44)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Stop soundtrack")
+            }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 8)
+        .foregroundStyle(LyssnaColor.paper)
+        .background(LyssnaColor.ink)
+    }
+
+    static func isVocal(_ line: LyricLine) -> Bool {
+        line.text.contains { $0.isLetter || $0.isNumber } &&
+            line.text.firstMatch(of: #/^\s*[\[(]\s*(?:instrumental(?: break)?|interlude|music)\s*[\])]\s*$/#.ignoresCase()) == nil
+    }
+
+    private func caption(_ line: LyricLine, time: LyricAnimationTime, document: LyricDocument,
+                         settings: LyssnaSettings) -> some View {
+        let size: CGFloat = 22
+        let font = settings.font.sized(size, weight: .bold)
+        let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : accent
+        let style = LyricAnimatorStyle(values: settings.activeMotion, legacy: settings.animatorPreset == .legacy,
+                                       simple: settings.simpleLyrics, reduceMotion: reduceMotion, strength: 0.35)
+        return VStack(alignment: .leading, spacing: 4) {
+            if !line.words.isEmpty {
+                TimedLine(words: line.words, time: time, font: font, em: size, accent: tint,
+                          alignment: .leading, highlight: settings.effects.contains(.highlighter),
+                          style: style, estimated: document.estimated, markerRGB: settings.markerRGB, lineLimit: 3)
+                    .accessibilityElement()
+                    .accessibilityLabel(line.text)
+            } else {
+                Text(line.text).font(font).lineLimit(3)
+            }
+            if settings.effects.contains(.romanization), !line.romanization.isEmpty {
+                Text(line.romanization).font(.caption).lineLimit(1)
+            }
+            if settings.effects.contains(.translations), !line.translation.isEmpty {
+                Text(line.translation).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
     }
 }
 
