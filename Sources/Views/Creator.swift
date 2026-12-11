@@ -83,6 +83,8 @@ struct CreatorScreen: View {
     @State private var exportFormat: TimedLyricFormat?
     @State private var showingExportFormats = false
     @State private var showingMetadata = false
+    @State private var songwriterDefaults = [String]()
+    @State private var allowsCatalogWriters = true
     @State private var showingDraftSplits = false
     @AppStorage("Lyssna.creator.showIngSplitFixes") private var showIngSplitFixes = false
     @State private var showingGenius = false
@@ -154,6 +156,22 @@ struct CreatorScreen: View {
 
     private var coverageRequest: CoverageRequest {
         CoverageRequest(takes: takes, duration: song?.duration ?? 0)
+    }
+
+    private var documentWithSongwriters: LyricDocument {
+        guard allowsCatalogWriters, document.writers.isEmpty, !songwriterDefaults.isEmpty else { return document }
+        var result = document
+        result.writers = songwriterDefaults
+        return result
+    }
+
+    private func loadSongwriters(for song: Song) async {
+        guard review == nil else { return }
+        let names = (try? await session.creatorSongwriters(for: song)) ?? []
+        guard !Task.isCancelled, self.song?.uri == song.uri else { return }
+        var seen = Set<String>()
+        let unique = names.map(\.stripped).filter { !$0.isEmpty && seen.insert($0).inserted }
+        songwriterDefaults = Array(unique.prefix(128))
     }
 
     private struct TempoSource: Equatable, Sendable {
@@ -356,6 +374,9 @@ struct CreatorScreen: View {
             if let song { takes = CreatorTake.takes(for: song) }
         }
         .task(id: session.playback.song?.uri) { start() }
+        .task(id: song?.uri) {
+            if let song { await loadSongwriters(for: song) }
+        }
         .task(id: coverageRequest) { [request = coverageRequest] in
             recordingCoverage = nil
             guard !request.takes.isEmpty else { return }
@@ -478,7 +499,17 @@ struct CreatorScreen: View {
         .sheet(item: $geniusProposal) { proposal in geniusReview(proposal) }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showingMetadata) {
-            CreatorMetadataEditor(baseline: document, song: song) { replace(with: $0) }
+            CreatorMetadataEditor(baseline: documentWithSongwriters, song: song) { metadata, writersEdited in
+                if writersEdited { allowsCatalogWriters = !metadata.writers.isEmpty }
+                var updated = document
+                updated.title = metadata.title
+                updated.artist = metadata.artist
+                updated.album = metadata.album
+                updated.writers = metadata.writers
+                updated.contributors = metadata.contributors
+                updated.ttmlMetadata = metadata.ttmlMetadata
+                replace(with: updated)
+            }
         }
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
@@ -1957,6 +1988,8 @@ struct CreatorScreen: View {
 
     private func openEditor(for current: Song, document: LyricDocument) {
         song = current
+        songwriterDefaults = []
+        allowsCatalogWriters = true
         savedEditorBeat = session.library.creatorBeat(for: current)
         detectedEditorBeat = nil
         beatEdited = false
@@ -2536,7 +2569,7 @@ struct CreatorScreen: View {
     }
 
     private func prepared() -> LyricDocument {
-        var result = document
+        var result = documentWithSongwriters
         result.lines = result.lines.map { line in
             var line = line
             if line.words.contains(where: \.hasTiming) {

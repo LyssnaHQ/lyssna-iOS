@@ -213,6 +213,14 @@ import OSLog
         throw LyricsServiceError.unavailable("No editable source lyrics were found for this track.")
     }
 
+    func creatorSongwriters(for song: Song) async throws -> [String] {
+        if displayedSong == song.uri, let document, document.source == .apple, !document.writers.isEmpty {
+            return document.writers
+        }
+        guard !preview else { return [] }
+        return try await remote.fetch(.apple, for: song)?.writers ?? []
+    }
+
     func beatSaberLyrics(for recording: BeatSaberRecording) async throws -> Data {
         struct Catalogue: Decodable { let tracks: [LocalRecordingMatch.Candidate]? }
         guard var song = recording.song else {

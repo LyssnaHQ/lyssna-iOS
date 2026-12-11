@@ -3,12 +3,13 @@ import SwiftUI
 struct CreatorMetadataEditor: View {
     let baseline: LyricDocument
     let song: Song?
-    let save: (LyricDocument) -> Void
+    let save: (LyricDocument, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
     @State private var artist = ""
     @State private var album = ""
     @State private var writers = ""
+    @State private var writersEdited = false
     @State private var contributors = ""
     @State private var custom = [TTMLMetadataField]()
 
@@ -19,7 +20,10 @@ struct CreatorMetadataEditor: View {
                     TextField("Song title", text: $title, prompt: Text(song?.title ?? "Song title"))
                     TextField("Artist", text: $artist, prompt: Text(song?.artist ?? "Artist"))
                     TextField("Album", text: $album, prompt: Text(song?.album ?? "Album"))
-                    TextField("Songwriters, one per line", text: $writers, axis: .vertical)
+                    TextField("Songwriters, one per line", text: Binding(get: { writers }, set: {
+                        writers = $0
+                        writersEdited = true
+                    }), axis: .vertical)
                     TextField("Contributors, one per line", text: $contributors, axis: .vertical)
                 }
                 LyssnaSection("Additional TTML metadata") {
@@ -60,6 +64,9 @@ struct CreatorMetadataEditor: View {
             contributors = baseline.contributors.joined(separator: "\n")
             custom = baseline.ttmlMetadata ?? []
         }
+        .onChange(of: baseline.writers) { _, names in
+            if !writersEdited { writers = names.joined(separator: "\n") }
+        }
     }
 
     private func commit() {
@@ -70,7 +77,7 @@ struct CreatorMetadataEditor: View {
         updated.writers = lines(writers)
         updated.contributors = lines(contributors)
         updated.ttmlMetadata = custom.isEmpty ? nil : custom.compactMap(\.normalized)
-        save(updated)
+        save(updated, writersEdited)
         dismiss()
     }
 
