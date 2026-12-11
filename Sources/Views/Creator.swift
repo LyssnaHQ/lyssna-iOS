@@ -77,7 +77,7 @@ struct CreatorScreen: View {
     @State private var geniusTask: Task<Void, Never>?
     @State private var geniusSource: GeniusSource?
     @State private var geniusProposal: GeniusProposal?
-    @State private var pastingFromGenius = false
+    @State private var geniusImport: [LyricLine]?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
     @State private var notice: String?
@@ -372,7 +372,7 @@ struct CreatorScreen: View {
                 Button("Open Genius in browser") { openURL(CreatorGenius.url(for: song, open: true)) }
             }
         }
-        .sheet(isPresented: $showTextEditor, onDismiss: { pastingFromGenius = false }) { pasteSheet }
+        .sheet(isPresented: $showTextEditor, onDismiss: { geniusImport = nil }) { pasteSheet }
         .sheet(item: $geniusProposal) { proposal in geniusReview(proposal) }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
@@ -1549,7 +1549,7 @@ struct CreatorScreen: View {
     }
 
     private func applyPastedLyrics() {
-        if pastedLyrics == CreatorLyricText.format(document.lines) {
+        if geniusImport == nil, pastedLyrics == CreatorLyricText.format(document.lines) {
             showTextEditor = false
             return
         }
@@ -1559,7 +1559,15 @@ struct CreatorScreen: View {
         var updated = document
         updated.lines = CreatorLyricText.preservingTimings(lines, from: document.lines)
         updated.instrumental = false
-        if pastingFromGenius { updated.appleOriginal = nil }
+        if let geniusImport {
+            let styled = CreatorLyricText.preservingTimings(lines, from: geniusImport)
+            for index in updated.lines.indices where updated.lines[index].words.count == styled[index].words.count {
+                for word in updated.lines[index].words.indices {
+                    updated.lines[index].words[word].singer = styled[index].words[word].singer
+                }
+            }
+            updated.appleOriginal = nil
+        }
         replace(with: updated)
         showTextEditor = false
     }
@@ -1590,7 +1598,7 @@ struct CreatorScreen: View {
                         return
                     }
                     pastedLyrics = CreatorLyricText.format(updated)
-                    pastingFromGenius = true
+                    geniusImport = updated
                     showTextEditor = true
                 } else if updated != original {
                     geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original, updated: updated)

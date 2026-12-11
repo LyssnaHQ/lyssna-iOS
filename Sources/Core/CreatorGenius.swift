@@ -33,24 +33,8 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
         return reply.text
     }
 
-    static func lines(_ text: String, for song: Song) -> [LyricLine] {
-        let plain = text.replacingOccurrences(of: "[\u{E000}-\u{E003}]", with: "", options: .regularExpression)
-        var lines = CreatorLyricText.parse(plain, bareSections: false)
-        let main = song.artistCredits?.first?.name ?? song.artist
-        var current = Singer.lead
-        for index in lines.indices {
-            if let section = lines[index].section {
-                let fields = section.components(separatedBy: " - ")
-                let first = fields.dropFirst().joined(separator: " - ").firstMatch(of: #/^(.+?)(?:\s*(?:,|&|\band\b)|$)/#)?.1
-                current = first.map { String($0).stripped.localizedCaseInsensitiveCompare(main) == .orderedSame ? .lead : .duet } ?? .lead
-            }
-            lines[index].singer = current
-        }
-        return lines
-    }
-
     func proposals(for draft: [LyricLine], text: String, song: Song) -> [LyricLine] {
-        let reference = Self.lines(text, for: song)
+        let reference = GeniusLyrics.parse(text, for: song)
         switch self {
         case .lyrics: return reference
         case .sections, .fixes:

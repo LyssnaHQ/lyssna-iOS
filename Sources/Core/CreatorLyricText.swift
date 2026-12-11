@@ -84,7 +84,11 @@ enum CreatorLyricText {
         }
     }
 
-    private static func heading(_ text: String, allowBare: Bool) -> String? {
+    static func recognizedHeading(_ text: String) -> String? {
+        heading(text, allowBare: false, knownOnly: true)
+    }
+
+    private static func heading(_ text: String, allowBare: Bool, knownOnly: Bool = false) -> String? {
         let bracketed = text.first == "[" && text.last == "]" && !text.dropFirst().dropLast().contains("]")
         guard bracketed || allowBare else { return nil }
         let raw = bracketed ? String(text.dropFirst().dropLast()).stripped : text
@@ -95,7 +99,7 @@ enum CreatorLyricText {
         let name = first.replacingOccurrences(of: #"\s*\([^)]*\)\s*|\s+\d+$"#, with: "", options: .regularExpression).stripped
         let token = key(name)
         guard let part = standardNames[token] ?? (bracketed ? aliases[token] : nil) else {
-            return bracketed ? raw : nil
+            return bracketed && !knownOnly ? raw : nil
         }
         if bracketed, fields.count > 1, !String(fields[1]).stripped.isEmpty {
             return "\(part) - \(String(fields[1].prefix(80)).stripped)"
