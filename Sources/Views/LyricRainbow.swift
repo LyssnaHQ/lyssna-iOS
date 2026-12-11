@@ -2,7 +2,7 @@ import SwiftUI
 
 struct LyricRainbow: ViewModifier {
     var frame: TimeInterval?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         if let frame {

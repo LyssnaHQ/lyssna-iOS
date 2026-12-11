@@ -8,7 +8,17 @@ private struct LyssnaPageBackKey: EnvironmentKey {
     static let defaultValue = true
 }
 
+private struct LyssnaReduceMotionKey: EnvironmentKey {
+    static let defaultValue = false
+}
+
 extension EnvironmentValues {
+    var lyssnaMotionDisabled: Bool {
+        get { self[LyssnaReduceMotionKey.self] }
+        set { self[LyssnaReduceMotionKey.self] = newValue }
+    }
+
+    var lyssnaReduceMotion: Bool { accessibilityReduceMotion || lyssnaMotionDisabled }
     var lyssnaInterfaceFont: StageFont {
         get { self[LyssnaInterfaceFontKey.self] }
         set { self[LyssnaInterfaceFontKey.self] = newValue }

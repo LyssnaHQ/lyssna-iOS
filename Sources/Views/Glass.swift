@@ -1,4 +1,5 @@
 import AVKit
+import MediaPlayer
 import SwiftUI
 
 enum LyssnaColor {
@@ -119,4 +120,16 @@ struct AirPlayRoutePicker: UIViewRepresentable {
     }
 
     func updateUIView(_ uiView: AVRoutePickerView, context: Context) {}
+}
+
+struct StageVolumeSlider: UIViewRepresentable {
+    func makeUIView(context: Context) -> MPVolumeView {
+        let volume = MPVolumeView(frame: .zero)
+        volume.showsRouteButton = false
+        volume.tintColor = UIColor(LyssnaColor.paper)
+        volume.accessibilityLabel = "Volume"
+        return volume
+    }
+
+    func updateUIView(_ view: MPVolumeView, context: Context) {}
 }

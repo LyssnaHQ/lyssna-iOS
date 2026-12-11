@@ -238,6 +238,7 @@ struct SpotifyLyricsSurface: View {
             }
         }
         .id(request.song?.uri)
+        .environment(\.lyssnaMotionDisabled, settings.reduceLyricMotion)
         .task(id: request) { await session.load(request) }
     }
 }

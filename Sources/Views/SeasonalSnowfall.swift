@@ -6,7 +6,7 @@ struct SeasonalSnowfall: View {
     let playback: Playback
     var document: LyricDocument?
     var offset: TimeInterval
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 15)) { frame in

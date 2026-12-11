@@ -58,6 +58,7 @@ struct LyssnaRoot: View {
         }
         .preferredColorScheme(.dark)
         .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
+        .environment(\.lyssnaMotionDisabled, preferences.values.reduceLyricMotion)
         .tint(LyssnaColor.accent)
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }
@@ -67,16 +68,18 @@ struct LyssnaRoot: View {
                 await session.loadMotionCover(for: song)
             }
         }
-        .task(id: MotionRequest(song: session.playback.song, enabled: preferences.values.snowfall && !reduceMotion)) {
-            if initialScreen == .lyrics, preferences.values.snowfall, !reduceMotion, let song = session.playback.song {
+        .task(id: MotionRequest(song: session.playback.song, enabled: preferences.values.snowfall && !motionDisabled)) {
+            if initialScreen == .lyrics, preferences.values.snowfall, !motionDisabled, let song = session.playback.song {
                 await session.loadWinterSchedule(for: song)
             }
         }
     }
 
+    private var motionDisabled: Bool { reduceMotion || preferences.values.reduceLyricMotion }
+
     private var loadsMotionCover: Bool {
         let settings = preferences.values
-        if initialScreen != .lyrics || !settings.showArtwork || reduceMotion { return false }
+        if initialScreen != .lyrics || !settings.showArtwork || motionDisabled { return false }
         if settings.background == .motionCover { return true }
         return settings.background == .animated && settings.showMotionCovers
             && (!settings.showCanvas || session.playback.song?.canvas == nil)
@@ -113,7 +116,7 @@ private struct StageView: View {
     var modeOverride: StageMode?
     var opensSongTiming = false
 
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
@@ -479,6 +482,7 @@ private struct StageView: View {
         StageTransport(playback: session.playback, interfaceFont: settings.interfaceFont, compact: compact,
                        showsPlaybackControls: showControls || settings.cinemaControls.keepsControls,
                        showsTime: showControls || settings.cinemaControls.keepsTime,
+                       volumePosition: settings.volumePosition, glassSeekBar: settings.glassSeekBar,
                        action: { show(.track) }, onInteraction: revealControls,
                        onFailure: { playbackNotice = true })
     }
@@ -675,7 +679,7 @@ struct LyricPanel<Handle: View>: View {
     @ObservedObject var preferences: LyssnaPreferences
     var onOpen: () -> Void
     @ViewBuilder var handle: () -> Handle
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title3) private var captionSize = 20.0
 
     private var settings: LyssnaSettings { preferences.values }
@@ -790,7 +794,7 @@ struct LyricPanel<Handle: View>: View {
 
 private struct ImmersiveControls: ViewModifier {
     let visible: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
 
     func body(content: Content) -> some View {
         content.opacity(visible ? 1 : 0)
@@ -852,6 +856,8 @@ struct StageTransport: View {
     let compact: Bool
     let showsPlaybackControls: Bool
     let showsTime: Bool
+    let volumePosition: StageVolumePosition
+    let glassSeekBar: Bool
     var action: () -> Void
     var onInteraction: () -> Void
     var onFailure: () -> Void
@@ -865,15 +871,21 @@ struct StageTransport: View {
             VStack(spacing: 0) {
                 HStack(spacing: compact ? 0 : 6) {
                     AirPlayRoutePicker().frame(width: 44, height: 44)
+                    if volumePosition == .left { volume }
                     Spacer(minLength: 0)
                     command(.previous, icon: "backward.end.fill", label: "Previous track")
                     command(.toggle, icon: playback.playing ? "pause.fill" : "play.fill",
                             label: playback.playing ? "Pause" : "Play", emphasized: true)
                     command(.next, icon: "forward.end.fill", label: "Next track")
                     Spacer(minLength: 0)
+                    if volumePosition == .right { volume }
                     LyricControl(icon: "list.bullet", label: "Queue and track details", action: action)
                 }
                 .modifier(ImmersiveControls(visible: showsPlaybackControls))
+                if volumePosition == .below {
+                    volume.frame(maxWidth: .infinity)
+                        .modifier(ImmersiveControls(visible: showsPlaybackControls))
+                }
                 if total > 0 {
                     HStack(spacing: 7) {
                         Text(clockText(elapsed)).frame(minWidth: 32, alignment: .trailing)
@@ -891,11 +903,17 @@ struct StageTransport: View {
                     }
                     .font(interfaceFont.styled(.caption2, size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.59))
+                    .padding(.horizontal, glassSeekBar ? 7 : 0)
+                    .glassSurface(glassSeekBar, radius: 16)
                     .modifier(ImmersiveControls(visible: showsTime))
                 }
             }
         }
         .onChange(of: playback.song?.uri) { _, _ in scrub = nil }
+    }
+
+    private var volume: some View {
+        StageVolumeSlider().frame(width: compact ? 58 : 85, height: 28)
     }
 
     private func command(_ command: PlaybackCommand, icon: String, label: String, emphasized: Bool = false) -> some View {

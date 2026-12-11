@@ -41,3 +41,9 @@ enum CinemaControlVisibility: String, Codable, CaseIterable, Identifiable {
         }
     }
 }
+
+enum StageVolumePosition: String, Codable, CaseIterable, Identifiable {
+    case off, left, right, below
+    var id: Self { self }
+    var title: String { rawValue.capitalized }
+}

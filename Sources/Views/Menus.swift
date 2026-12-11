@@ -146,6 +146,11 @@ struct SettingsScreen: View {
                 Picker("Always show in Cinema", selection: $preferences.values.cinemaControls) {
                     ForEach(CinemaControlVisibility.allCases) { Text($0.title).tag($0) }
                 }
+                Picker("Stage volume slider", selection: $preferences.values.volumePosition) {
+                    ForEach(StageVolumePosition.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Glass seek bar", isOn: $preferences.values.glassSeekBar)
+                Toggle("Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
                 LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
                             range: 0.2...1.5, format: percent)
                 LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)

@@ -9,7 +9,7 @@ struct LyricReader: View {
     var showsEndCredits = false
     var inCard = false
     var seek: ((TimeInterval) -> Void)?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var viewportSpace
     @State private var following = true
@@ -433,7 +433,7 @@ private struct CountdownDots: View {
     let simple: Bool
     let fontSize: Double
     let inCard: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var captionSize = 36.0
     @State private var motion = CountdownDotMotion()
 
@@ -490,7 +490,7 @@ private struct LyricRow: View, Equatable {
     let reviewing: Bool
     let inCard: Bool
     let estimated: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
 
     private var trailing: Bool {

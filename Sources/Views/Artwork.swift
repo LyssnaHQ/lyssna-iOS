@@ -53,7 +53,7 @@ struct StageBackdrop: View {
     var brightness = 1.0
     var extraBlur = 0.0
     var videoInArtworkLane = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
 

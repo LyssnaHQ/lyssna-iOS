@@ -5,7 +5,7 @@ struct LyricPlaybackTimeline<Content: View>: View {
     var framesPerSecond = 60
     var animatesWhilePaused = false
     @ViewBuilder let content: (TimeInterval) -> Content
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @State private var settling = false
 
     var body: some View {

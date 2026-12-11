@@ -34,6 +34,8 @@ struct LyssnaSettings: Codable, Equatable {
     private var fontDefaultsRevision = 1
     var fontSize = 1.0
     var glass = false
+    var glassSeekBar = false
+    var reduceLyricMotion = false
     var follow = true
     var showFollowButton = true
     var followLead = 0.2
@@ -58,6 +60,7 @@ struct LyssnaSettings: Codable, Equatable {
     var toolbarAtBottom = false
     var yearPosition: StageYearPosition = .left
     var cinemaControls: CinemaControlVisibility = .none
+    var volumePosition: StageVolumePosition = .off
     var animationFrameRate = 60
     var simpleLyrics = false
     var minimalLyrics = false
@@ -138,6 +141,8 @@ struct LyssnaSettings: Codable, Equatable {
         }
         fontSize = value(.fontSize, fontSize)
         glass = value(.glass, glass)
+        glassSeekBar = value(.glassSeekBar, glassSeekBar)
+        reduceLyricMotion = value(.reduceLyricMotion, reduceLyricMotion)
         follow = value(.follow, follow)
         showFollowButton = value(.showFollowButton, showFollowButton)
         followLead = value(.followLead, followLead)
@@ -162,6 +167,7 @@ struct LyssnaSettings: Codable, Equatable {
         toolbarAtBottom = value(.toolbarAtBottom, toolbarAtBottom)
         yearPosition = value(.yearPosition, yearPosition)
         cinemaControls = value(.cinemaControls, cinemaControls)
+        volumePosition = value(.volumePosition, volumePosition)
         animationFrameRate = value(.animationFrameRate, animationFrameRate)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
         minimalLyrics = value(.minimalLyrics, minimalLyrics)
@@ -334,6 +340,8 @@ enum DesktopPreferences {
         // iOS stores lyric delays. Desktop offsets advance its lyric clock.
         var result: [String: Any] = [
             "liquid_glass": settings.glass,
+            "glass_seek": settings.glassSeekBar,
+            "reduce_motion": settings.reduceLyricMotion,
             "lyrics_follow_button": settings.showFollowButton,
             "lyrics_section_display": settings.sectionDisplay.rawValue,
             "lyrics_credits_follow": settings.creditsFollowLyrics,
@@ -343,6 +351,7 @@ enum DesktopPreferences {
             "lyrics_toolbar_bottom": settings.toolbarAtBottom,
             "lyrics_year_position": settings.yearPosition.rawValue,
             "fullscreen_always_show": settings.cinemaControls.rawValue,
+            "fullscreen_volume": settings.volumePosition.rawValue,
             "animation_fps_cap_enabled": settings.animationFrameRate < 60,
             "animation_fps_cap": settings.animationFrameRate,
             "gravity_link_width": settings.gravityLinkWidth,
@@ -469,6 +478,8 @@ enum DesktopPreferences {
         if let links = values["gravity_links"] as? Bool { settings.gravityLinks = links }
         if let density = values["gravity_word_density"] as? Double { settings.gravityDensity = density }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
+        if let value = values["glass_seek"] as? Bool { settings.glassSeekBar = value }
+        if let value = values["reduce_motion"] as? Bool { settings.reduceLyricMotion = value }
         if let value = values["lyrics_follow_button"] as? Bool { settings.showFollowButton = value }
         if let raw = values["lyrics_section_display"] as? String, let display = LyricSectionDisplay(rawValue: raw) {
             settings.sectionDisplay = display
@@ -485,6 +496,9 @@ enum DesktopPreferences {
         }
         if let raw = values["fullscreen_always_show"] as? String, let controls = CinemaControlVisibility(rawValue: raw) {
             settings.cinemaControls = controls
+        }
+        if let raw = values["fullscreen_volume"] as? String, let position = StageVolumePosition(rawValue: raw) {
+            settings.volumePosition = position
         }
         if values["animation_fps_cap_enabled"] as? Bool == false { settings.animationFrameRate = 60 }
         else if let value = values["animation_fps_cap"] as? Int { settings.animationFrameRate = value }
