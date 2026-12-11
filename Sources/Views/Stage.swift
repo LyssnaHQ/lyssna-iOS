@@ -5,7 +5,7 @@ enum LyssnaScreen {
 }
 
 enum StageSheet: String, Identifiable {
-    case settings, files, creator, track, djPrompt
+    case settings, files, creator, track, djPrompt, autoRecord
 
     var id: Self { self }
 }
@@ -52,6 +52,8 @@ struct LyssnaRoot: View {
                         case .creator: CreatorSheet(session: session)
                         case .track: TrackScreen(session: session, hostActions: hostActions)
                         case .djPrompt: DJPromptScreen(playback: session.playback)
+                        case .autoRecord:
+                            NavigationStack { CreatorAutoRecordScreen(session: session, close: { self.sheet = nil }) }
                         }
                     }
             case .settings:
@@ -286,6 +288,9 @@ private struct StageView: View {
                 LyricControl(icon: "metronome", label: "Adjust lyrics timing",
                              selected: (settings.songOffsets[song.uri] ?? 0) != 0) { quickMenu = .timing }
             }
+            if session.autoCapture.isActive {
+                LyricControl(icon: "record.circle", label: "Auto Record is running", selected: true) { show(.autoRecord) }
+            }
             lyricsMenu(includingEffects: !wide)
         }
     }
@@ -301,6 +306,9 @@ private struct StageView: View {
                 Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
                 Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
                 Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
+                if !session.preview {
+                    Button("Auto Record", systemImage: "record.circle") { show(.autoRecord) }
+                }
                 if session.playback.djPromptSession != nil {
                     Button("Ask DJ", systemImage: "waveform") { show(.djPrompt) }
                 }

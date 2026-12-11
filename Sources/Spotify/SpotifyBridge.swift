@@ -19,6 +19,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.commandAction = { command($0.rawValue) }
     }
 
+    @objc(bindCreatorPlaybackRefresh:)
+    static func bindCreatorPlaybackRefresh(_ refresh: @escaping () -> Void) {
+        session.autoCapture.refreshPlayback = refresh
+    }
+
     @objc(bindPlaylistLoad:play:)
     static func bindPlaylist(load: @escaping (String, @escaping ([[String: String]]) -> Void) -> Bool,
                              play: @escaping (String, [[String: String]], Int, Bool) -> Bool) {
@@ -76,12 +81,20 @@ final class LyssnaSpotifyBridge: NSObject {
         } else {
             options = nil
         }
-        session.playback.receive(narrating ? nil : track.flatMap(song), time: position, rate: rate,
+        let current = narrating ? nil : track.flatMap(song)
+        let playbackID = context["playback"] as? String
+        session.playback.receive(current, time: position, rate: rate,
                                  queue: queue.compactMap(song), narrating: narrating,
                                  djActive: context["dj"] as? Bool ?? false, canJumpDJ: context["jump"] as? Bool ?? false,
-                                 playbackID: context["playback"] as? String, hostOptions: options,
+                                 playbackID: playbackID, hostOptions: options,
                                  playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI),
                                  djPromptSession: context["djPromptSession"] as? String)
+        session.autoCapture.receive(song: current, position: position, rate: rate, playbackID: playbackID)
+    }
+
+    @objc(receiveCreatorPlayback:position:rate:playbackID:)
+    static func receiveCreatorPlayback(_ track: [String: Any]?, position: Double, rate: Double, playbackID: String?) {
+        session.autoCapture.receive(song: track.flatMap(song), position: position, rate: rate, playbackID: playbackID)
     }
 
     @objc(openSettings:from:)

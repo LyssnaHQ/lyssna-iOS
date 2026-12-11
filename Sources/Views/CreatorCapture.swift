@@ -48,6 +48,20 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
             return takes(in: folder).map { (song: song, take: $0) }
         }.sorted { $0.take.date > $1.take.date }
     }
+
+    static func save(_ file: URL, for song: Song, offset: TimeInterval) throws -> CreatorTake {
+        let folder = directory(for: song)
+        let manager = FileManager.default
+        try manager.createDirectory(at: folder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(song).write(to: folder.appending(path: "Song.json"), options: .atomic)
+        let start = Int(max(0, min(offset, 604_800)) * 1_000)
+        var clock = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
+        func path() -> URL { folder.appending(path: "\(clock)_\(start).m4a") }
+        while manager.fileExists(atPath: path().path) { clock += 1 }
+        let target = path()
+        try manager.moveItem(at: file, to: target)
+        return CreatorTake(url: target, offset: Double(start) / 1_000)
+    }
 }
 
 @MainActor @Observable final class CreatorCapture {
@@ -98,7 +112,7 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
             }
             guard !discardOnStart, !Task.isCancelled, let offset = position() else {
                 phase = .stopping
-                await stopSystemCapture()
+                await Self.stopSystemCapture()
                 writer.cancel()
                 reset()
                 return
@@ -124,19 +138,11 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
         guard phase == .recording, let writer, let song else { return nil }
         phase = .stopping
         defer { reset() }
-        await stopSystemCapture()
+        await Self.stopSystemCapture()
         let (file, firstSampleClock) = try await writer.finish()
         defer { try? FileManager.default.removeItem(at: file) }
-        let folder = CreatorTake.directory(for: song)
-        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let metadata = try JSONEncoder().encode(song)
-        try metadata.write(to: folder.appending(path: "Song.json"), options: .atomic)
         let firstSampleOffset = startOffset + max(0, firstSampleClock - startClock)
-        let start = Int(max(0, min(firstSampleOffset, 604_800)) * 1_000)
-        let clock = Int64((Date().timeIntervalSince1970 * 1_000).rounded())
-        let target = folder.appending(path: "\(clock)_\(start).m4a")
-        try FileManager.default.moveItem(at: file, to: target)
-        return CreatorTake(url: target, offset: Double(start) / 1_000)
+        return try CreatorTake.save(file, for: song, offset: firstSampleOffset)
     }
 
     func cancel() async {
@@ -147,13 +153,13 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
             return
         case .recording:
             phase = .stopping
-            await stopSystemCapture()
+            await Self.stopSystemCapture()
             writer?.cancel()
             reset()
         }
     }
 
-    private func stopSystemCapture() async {
+    static func stopSystemCapture() async {
         await withCheckedContinuation { (stopped: CheckedContinuation<Void, Never>) in
             RPScreenRecorder.shared().stopCapture { _ in stopped.resume() }
         }
@@ -167,7 +173,7 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
     }
 }
 
-private final class TakeWriter: @unchecked Sendable {
+final class TakeWriter: @unchecked Sendable {
     // AVAssetWriter and every buffer append are confined to this queue.
     private let queue = DispatchQueue(label: "org.lyssna.creator.audio")
     private let file = URL.temporaryDirectory.appending(path: UUID().uuidString + ".m4a")
@@ -179,20 +185,22 @@ private final class TakeWriter: @unchecked Sendable {
 
     func begin() { queue.sync { accepting = true } }
 
-    func append(_ sample: CMSampleBuffer) {
+    func append(_ sample: CMSampleBuffer, receivedAt: TimeInterval = ProcessInfo.processInfo.systemUptime) {
         queue.sync {
             guard accepting, error == nil, CMSampleBufferDataIsReady(sample) else { return }
             do {
                 if writer == nil { try configure(sample) }
                 if let input, input.isReadyForMoreMediaData {
                     guard input.append(sample) else { throw writer?.error ?? CocoaError(.fileWriteUnknown) }
-                    if firstSampleClock == nil { firstSampleClock = ProcessInfo.processInfo.systemUptime }
+                    if firstSampleClock == nil { firstSampleClock = receivedAt }
                 }
             } catch {
                 self.error = error
             }
         }
     }
+
+    var hasAudio: Bool { queue.sync { firstSampleClock != nil } }
 
     private func configure(_ sample: CMSampleBuffer) throws {
         guard let format = CMSampleBufferGetFormatDescription(sample),

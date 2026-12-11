@@ -212,6 +212,11 @@ struct SettingsScreen: View {
 
     private var advanced: some View {
         LyssnaList {
+            if !session.preview {
+                LyssnaSection("Creator") {
+                    NavigationLink("Auto Record") { CreatorAutoRecordScreen(session: session) }
+                }
+            }
             LyssnaSection("Settings navigation") {
                 Toggle("Remember last settings page", isOn: $preferences.values.rememberSettingsPage)
                     .onChange(of: preferences.values.rememberSettingsPage) { _, enabled in

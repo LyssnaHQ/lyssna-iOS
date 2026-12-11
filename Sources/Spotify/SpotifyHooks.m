@@ -8,6 +8,8 @@
 
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
++ (void)bindCreatorPlaybackRefresh:(void (^)(void))refresh;
++ (void)receiveCreatorPlayback:(NSDictionary *)track position:(double)position rate:(double)rate playbackID:(NSString *)playbackID;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger, BOOL))play;
 + (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
@@ -707,11 +709,14 @@ static BOOL sendPlaybackCommand(NSString *name) {
     return setFlag(controller, selector, NO);
 }
 
+static void refreshCreatorPlayback(void);
+
 static void bindPlayback(void) {
     static dispatch_once_t once;
     dispatch_once(&once, ^{
         [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
+        [LyssnaSpotifyBridge bindCreatorPlaybackRefresh:^{ refreshCreatorPlayback(); }];
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
             return fetchHostContent(uri, completion);
         } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index, BOOL preserveOptions) {
@@ -763,6 +768,28 @@ static BOOL isDJContext(id state) {
         [firstMetadata(fields, @[@"lexicon_set_type"]) isEqualToString:@"your_dj"];
 }
 
+static double playbackStateRate(id state) {
+    BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
+    double speed = readTime(state, NSSelectorFromString(@"playbackSpeed"), 0);
+    BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), !playing && speed <= 0);
+    BOOL loading = readFlag(state, NSSelectorFromString(@"isLoading"), NO);
+    return paused || loading ? 0 : (speed > 0 ? speed : (playing ? 1 : 0));
+}
+
+static void refreshCreatorPlayback(void) {
+    id state = readObject(activePlayer, NSSelectorFromString(@"state"));
+    if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) {
+        [LyssnaSpotifyBridge receiveCreatorPlayback:nil position:0 rate:0 playbackID:nil];
+        return;
+    }
+    id track = readObject(state, NSSelectorFromString(@"track"));
+    NSDictionary *song = isDJNarration(track) ? nil : trackPayload(track, readTime(state, NSSelectorFromString(@"duration"), 0));
+    [LyssnaSpotifyBridge receiveCreatorPlayback:song
+                                       position:readTime(state, NSSelectorFromString(@"position"), NAN)
+                                           rate:playbackStateRate(state)
+                                     playbackID:stringValue(readObject(state, NSSelectorFromString(@"playbackId")))];
+}
+
 static void publishPlayback(id state) {
     if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) return;
     id track = readObject(state, NSSelectorFromString(@"track"));
@@ -771,11 +798,7 @@ static void publishPlayback(id state) {
     narrationURI = narrating ? stringValue(readObject(track, NSSelectorFromString(@"URI"))) : nil;
     currentTrack = narrating ? nil : trackPayload(track, duration);
     double position = readTime(state, NSSelectorFromString(@"position"), NAN);
-    BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
-    double speed = readTime(state, NSSelectorFromString(@"playbackSpeed"), 0);
-    BOOL paused = readFlag(state, NSSelectorFromString(@"isPaused"), !playing && speed <= 0);
-    BOOL loading = readFlag(state, NSSelectorFromString(@"isLoading"), NO);
-    double rate = paused || loading ? 0 : (speed > 0 ? speed : (playing ? 1 : 0));
+    double rate = playbackStateRate(state);
     currentTrackPlaying = rate > 0;
 
     NSMutableArray *queue = [NSMutableArray array];

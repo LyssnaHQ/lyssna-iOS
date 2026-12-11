@@ -8,7 +8,7 @@ struct CreatorScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var audio = EditorAudio()
-    @State private var capture = CreatorCapture()
+    private var capture: CreatorCapture { session.creatorCapture }
     @State private var takes = [CreatorTake]()
     @State private var recordingCoverage: CreatorRecordingCoverage?
     @State private var replayTask: Task<Void, Never>?
@@ -188,6 +188,10 @@ struct CreatorScreen: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear { session.autoCapture.setEditorActive(true) }
+        .onChange(of: session.autoCapture.savedRevision) { _, _ in
+            if let song { takes = CreatorTake.takes(for: song) }
+        }
         .task(id: session.playback.song?.uri) { start() }
         .task(id: coverageRequest) { [request = coverageRequest] in
             recordingCoverage = nil
@@ -256,6 +260,7 @@ struct CreatorScreen: View {
             saveDraft(checkpoint: true)
             replayTask?.cancel()
             audio.close()
+            session.autoCapture.setEditorActive(false)
             if capture.isActive { Task { await capture.cancel() } }
         }
         .task(id: document) {
@@ -736,8 +741,12 @@ struct CreatorScreen: View {
             case .stopping:
                 ProgressView("Saving recording")
             case .idle:
-                Button("Record Spotify audio", systemImage: "record.circle") { startCapture() }
-                    .disabled(!matchesHost || !session.playback.playing || !capture.available || loadingAudio)
+                if session.autoCapture.isActive {
+                    Button("Stop Auto Record", systemImage: "stop.circle") { Task { await session.autoCapture.stop() } }
+                } else {
+                    Button("Record Spotify audio", systemImage: "record.circle") { startCapture() }
+                        .disabled(!matchesHost || !session.playback.playing || !capture.available || loadingAudio)
+                }
             }
         }
         if !takes.isEmpty {
@@ -1656,10 +1665,11 @@ struct CreatorScreen: View {
     }
 
     private func startCapture() {
-        guard let song, matchesHost, session.playback.playing, !capture.isActive else { return }
+        guard let song, matchesHost, session.playback.playing, !capture.isActive, !session.autoCapture.isActive else { return }
         useLocalAudio = false
         audio.pause()
         Task {
+            guard !session.autoCapture.isActive else { return }
             do {
                 try await capture.start(for: song) {
                     matchesHost && session.playback.playing ? session.playback.elapsed : nil

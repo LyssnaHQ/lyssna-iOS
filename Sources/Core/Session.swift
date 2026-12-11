@@ -13,6 +13,8 @@ import OSLog
     let library: LyricLibrary
     let service: LyssnaService
     let diagnostics = LyricDiagnostics()
+    let creatorCapture = CreatorCapture()
+    let autoCapture = CreatorAutoCapture()
     let preview: Bool
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
