@@ -257,7 +257,8 @@ private struct StageView: View {
                 .accessibilityHidden(quickMenu != nil)
                 if settings.snowfall, let song {
                     SeasonalSnowfall(song: song, schedule: session.winterSchedule ?? session.document?.winterSchedule,
-                                     playback: session.playback, document: session.document,
+                                     playback: session.playback, capture: session.autoCapture, library: session.library,
+                                     frameRate: settings.animationFrameRate, document: session.document,
                                      offset: session.offset + (session.document?.offset ?? 0))
                         .ignoresSafeArea()
                         .id(song.uri)

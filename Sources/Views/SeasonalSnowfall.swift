@@ -4,6 +4,9 @@ struct SeasonalSnowfall: View {
     let song: Song
     let schedule: WinterSchedule?
     let playback: Playback
+    let capture: CreatorAutoCapture
+    let library: LyricLibrary
+    let frameRate: Int
     var document: LyricDocument?
     var offset: TimeInterval
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
@@ -12,7 +15,8 @@ struct SeasonalSnowfall: View {
         TimelineView(.periodic(from: .now, by: 15)) { frame in
             let season = WinterSchedule.snowfall(for: song, reported: schedule, now: frame.date)
             if !reduceMotion, season?.localWindow?.contains(frame.date) == true {
-                SnowfallCanvas(playback: playback, cues: cues, offset: offset)
+                SnowfallCanvas(song: song, playback: playback, capture: capture, library: library,
+                               cues: cues, offset: offset, frameRate: frameRate)
             } else {
                 Color.clear
             }
@@ -23,23 +27,28 @@ struct SeasonalSnowfall: View {
 
     private var cues: [TimeInterval] {
         guard let document, document.timing != .text else { return [] }
-        return document.lines.filter { !$0.backing && $0.start.isFinite && $0.end > $0.start }.map(\.start)
+        return document.lines.filter { !$0.backing && $0.start.isFinite && $0.end > $0.start }.map(\.start).sorted()
     }
 
 }
 
 private struct SnowfallCanvas: View {
+    let song: Song
     let playback: Playback
+    let capture: CreatorAutoCapture
+    let library: LyricLibrary
     let cues: [TimeInterval]
     let offset: TimeInterval
-    @State private var started = ProcessInfo.processInfo.systemUptime
+    let frameRate: Int
+    @Environment(\.scenePhase) private var phase
+    @State private var animation = SnowAnimation()
+    @State private var beat: CreatorBeat?
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30)) { _ in
-            let drift = ProcessInfo.processInfo.systemUptime - started
-            let position = playback.elapsed - offset
-            let elapsed = playback.playing ? cues.last(where: { $0 <= position }).map { position - $0 } : nil
-            let pulse = elapsed.map { pow(max(0, 1 - $0 / 0.3), 2) * 0.65 } ?? 0
+        TimelineView(.animation(minimumInterval: 1 / Double(max(1, min(30, frameRate))), paused: phase != .active)) { _ in
+            let now = ProcessInfo.processInfo.systemUptime
+            let target = phase == .active ? pulse(at: playback.time(at: now), now: now) : 0
+            let (drift, pulse) = animation.frame(at: now, target: target)
 
             Canvas { context, size in
                 guard size.width > 0, size.height > 0 else { return }
@@ -58,6 +67,40 @@ private struct SnowfallCanvas: View {
                                style: StrokeStyle(lineWidth: max(0.072, 0.85 / diameter), lineCap: .round, lineJoin: .round))
                 }
             }
+        }
+        .task(id: song.uri) { beat = library.creatorBeat(for: song) }
+        .onAppear { capture.setSpectrumVisible(true) }
+        .onDisappear { capture.setSpectrumVisible(false) }
+    }
+
+    private func pulse(at position: TimeInterval, now: TimeInterval) -> Double {
+        guard playback.playing, playback.song?.uri == song.uri, position >= 0, position.isFinite else { return 0 }
+        if let beat {
+            let elapsed = position - beat.anchor
+            let sinceBeat = elapsed - floor(elapsed / beat.period) * beat.period
+            if position >= sinceBeat { return pow(max(0, 1 - sinceBeat / 0.25), 2) }
+        }
+        if let levels = capture.latestSpectrum(for: song.uri, now: now), !levels.isEmpty {
+            let bass = levels.prefix(8)
+            return Double(bass.reduce(Float.zero) { $0 + min(1, max(0, ($1 + 65) / 51)) }) / Double(bass.count)
+        }
+        let lyricPosition = position - offset
+        guard let cue = cues.last(where: { $0 <= lyricPosition }) else { return 0 }
+        return pow(max(0, 1 - (lyricPosition - cue) / 0.3), 2) * 0.65
+    }
+
+    private final class SnowAnimation {
+        private var stamp: TimeInterval?
+        private var drift: TimeInterval = 0
+        private var pulse = 0.0
+
+        func frame(at now: TimeInterval, target: Double) -> (drift: TimeInterval, pulse: Double) {
+            let delta = min(0.1, max(0, now - (stamp ?? now)))
+            stamp = now
+            drift += delta
+            let response = target > pulse ? 0.18 : 0.42
+            pulse += (target - pulse) * (1 - exp(-delta / response))
+            return (drift, pulse)
         }
     }
 
