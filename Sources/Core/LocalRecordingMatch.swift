@@ -30,8 +30,12 @@ struct LocalRecordingMatch: Sendable {
         }
 
         func sameAlbum(_ track: Candidate) -> Bool {
+            sameAlbum(track.album)
+        }
+
+        func sameAlbum(_ candidate: String?) -> Bool {
             let expected = Self.albumName(album)
-            return !expected.isEmpty && Self.albumName(track.album) == expected
+            return !expected.isEmpty && Self.albumName(candidate) == expected
         }
 
         static func name(_ text: String?) -> String {
@@ -75,10 +79,19 @@ struct LocalRecordingMatch: Sendable {
         guard let identity = Identity(song) else { return nil }
         let value = input.stripped
         let requestedCode = value.normalizedISRC
-        let query: String
         if value.isEmpty {
-            query = "\(identity.title) \(identity.artist)"
-        } else if let requestedCode {
+            let query = "\(identity.title) \(identity.artist)"
+            let matches = (try? await catalogueMatches(query, identity: identity, service: service)) ?? []
+            try Task.checkCancellation()
+            let sameAlbum = matches.filter(identity.sameAlbum)
+            let candidates = sameAlbum.isEmpty ? matches : sameAlbum
+            if candidates.contains(where: { $0.isrcs?.contains { $0.normalizedISRC != nil } == true }) {
+                return uniqueMatch(candidates)
+            }
+            return try await MusicBrainz.shared.match(identity)
+        }
+        let query: String
+        if let requestedCode {
             query = requestedCode
         } else if value.isSpotifyTrackID {
             query = value
@@ -90,17 +103,90 @@ struct LocalRecordingMatch: Sendable {
         guard await service.configuration().lyricsAvailable else {
             throw LyricsServiceError.unavailable("Connect Lyssna to search the recording catalogue.")
         }
+        let candidates = try await catalogueMatches(query, identity: identity, service: service)
+        if let requestedCode {
+            return candidates.first { $0.isrcs?.contains { $0.normalizedISRC == requestedCode } == true }
+                .map { Self(track: $0, code: requestedCode) }
+        }
+        return uniqueMatch(candidates, limit: .max)
+    }
+
+    private static func catalogueMatches(_ query: String, identity: Identity, service: LyssnaService) async throws -> [Candidate] {
         let reply = try await service.lookup("/v1/tracks/resolve", query: [URLQueryItem(name: "q", value: query)])
-        let matches = try reply?.decode(Response.self).tracks?.filter(identity.fits) ?? []
-        let sameAlbum = value.isEmpty ? matches.filter(identity.sameAlbum) : []
-        let candidates = sameAlbum.isEmpty ? matches : sameAlbum
-        if value.isEmpty, candidates.count > 5 { return nil }
+        return try reply?.decode(Response.self).tracks?.filter(identity.fits) ?? []
+    }
+
+    private static func uniqueMatch(_ candidates: [Candidate], limit: Int = 5) -> Self? {
+        guard let track = candidates.first, candidates.count <= limit else { return nil }
         let candidateCodes = candidates.map { ($0.isrcs ?? []).compactMap(\.normalizedISRC) }
         let codes = Set(candidateCodes.joined())
-        let unambiguous = codes.count == 1 && candidateCodes.allSatisfy { !$0.isEmpty }
-        guard let code = requestedCode ?? (unambiguous ? codes.first : nil), codes.contains(code),
-              let track = candidates.first(where: { $0.isrcs?.contains { $0.normalizedISRC == code } == true }) else { return nil }
+        guard codes.count == 1, candidateCodes.allSatisfy({ !$0.isEmpty }), let code = codes.first else { return nil }
         return Self(track: track, code: code)
+    }
+
+    private actor MusicBrainz {
+        static let shared = MusicBrainz()
+        private let http = LyricsHTTP()
+        private let clock = ContinuousClock()
+        private var nextRequest: ContinuousClock.Instant?
+
+        private struct Results: Decodable {
+            struct Recording: Decodable {
+                struct Credit: Decodable {
+                    struct Artist: Decodable { let name: String? }
+                    let name: String?
+                    let artist: Artist?
+                }
+                struct Release: Decodable { let title: String? }
+                let title: String?
+                let length: Double?
+                let isrcs: [String]?
+                let credits: [Credit]?
+                let releases: [Release]?
+
+                enum CodingKeys: String, CodingKey {
+                    case title, length, isrcs, releases
+                    case credits = "artist-credit"
+                }
+            }
+            let count: Int
+            let recordings: [Recording]
+        }
+
+        func match(_ identity: Identity) async throws -> LocalRecordingMatch? {
+            guard identity.title.utf8.count <= 512, identity.artist.utf8.count <= 512 else { return nil }
+            while let nextRequest, clock.now < nextRequest { try await clock.sleep(until: nextRequest) }
+            try Task.checkCancellation()
+            nextRequest = clock.now + .seconds(1)
+
+            func quoted(_ value: String) -> String {
+                let escaped = value.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"")
+                return "\"\(escaped)\""
+            }
+            let artist = quoted(identity.artist)
+            let duration = "\(max(1, identity.milliseconds - 2_000)) TO \(identity.milliseconds + 2_000)"
+            let query = "recording:\(quoted(identity.title)) AND (artist:\(artist) OR artistname:\(artist) OR creditname:\(artist))"
+                + " AND dur:[\(duration)] AND isrc:[* TO *]"
+            let limit = 20
+            let url = LyricsHTTP.url(host: "musicbrainz.org", path: "/ws/2/recording", query: [
+                URLQueryItem(name: "query", value: query),
+                URLQueryItem(name: "fmt", value: "json"),
+                URLQueryItem(name: "limit", value: String(limit))
+            ])
+            let reply = try await http.request(url)
+            guard reply.succeeded else { throw LyricsServiceError.rejected("MusicBrainz", status: reply.status) }
+            let results = try reply.decode(Results.self)
+            guard results.count <= limit, results.recordings.count == results.count else { return nil }
+            let candidates = results.recordings.map { item in
+                let albums = (item.releases ?? []).compactMap(\.title)
+                let artists = item.credits?.flatMap { [$0.name, $0.artist?.name].compactMap { $0 } }
+                return Candidate(title: item.title, artists: artists,
+                                 album: albums.first(where: identity.sameAlbum) ?? albums.first,
+                                 durationMS: item.length, isrcs: item.isrcs)
+            }.filter(identity.fits)
+            let sameAlbum = candidates.filter(identity.sameAlbum)
+            return uniqueMatch(sameAlbum.isEmpty ? candidates : sameAlbum)
+        }
     }
 
     static func savedCode(for song: Song) -> String? {

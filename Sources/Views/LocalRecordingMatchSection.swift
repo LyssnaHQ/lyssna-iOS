@@ -38,6 +38,11 @@ struct LocalRecordingMatchSection: View {
                 Button(input.stripped.isEmpty ? "Suggest recording match" : "Verify recording match",
                        systemImage: "magnifyingglass", action: beginSearch)
                     .disabled(search != nil)
+                if input.stripped.isEmpty {
+                    Text("Searches Lyssna by title and artist, then MusicBrainz with the duration if needed.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                }
                 if search != nil { ProgressView("Searching catalogue") }
                 if let candidate {
                     Text(candidate.track.title ?? song.title).font(.headline)

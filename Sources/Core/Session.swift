@@ -437,7 +437,7 @@ import OSLog
         if let entry = localRecordingCache[song.uri], entry.expires > Date(), entry.identity.matches(identity) {
             return entry.code
         }
-        guard await service.configuration().lyricsAvailable, isCurrent(request) else { return nil }
+        guard isCurrent(request) else { return nil }
         let match = try? await LocalRecordingMatch.find(song, input: "", service: service)
         guard isCurrent(request) else { return nil }
         if localRecordingCache[song.uri] == nil, localRecordingCache.count >= 96,

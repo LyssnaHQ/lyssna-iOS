@@ -462,7 +462,7 @@ struct SettingsScreen: View {
             } header: {
                 Text("Provider options")
             } footer: {
-                Text("Local recording matching sends the song title and artist to Lyssna to find an ISRC.")
+                Text("Local recording matching searches Lyssna by title and artist. MusicBrainz is a fallback and also uses the duration.")
             }
             LyssnaSection("Cache") {
                 Toggle("Show cache action in lyrics menu", isOn: $preferences.values.showLyricCacheButton)
