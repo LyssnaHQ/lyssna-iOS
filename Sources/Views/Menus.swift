@@ -452,13 +452,15 @@ struct SettingsScreen: View {
             } footer: {
                 Text("Sources run in order. Edit to rearrange them.")
             }
-            LyssnaSection("Provider options") {
+            LyssnaSection {
                 Picker("Lyssna and Apple Music", selection: $preferences.values.syncPreference) {
                     ForEach(LyricSyncPreference.allCases) { Text($0.title).tag($0) }
                 }
                 Toggle("Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
                 Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
                 Toggle("Find recording matches for local files", isOn: $preferences.values.autoMatchLocalRecordings)
+            } header: {
+                Text("Provider options")
             } footer: {
                 Text("Local recording matching sends the song title and artist to Lyssna to find an ISRC.")
             }
