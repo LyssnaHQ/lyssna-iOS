@@ -69,6 +69,16 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
         let inserted = Set(difference.insertions.map(offset))
         let matched = zip(ours.indices.filter { !removed.contains($0) }, theirs.indices.filter { !inserted.contains($0) })
         var updated = draft
+        let draftCounts = Dictionary(grouping: ours, by: \.line).mapValues(\.count)
+        let referenceCounts = Dictionary(grouping: theirs, by: \.line).mapValues(\.count)
+        let pairs = Dictionary(grouping: matched, by: { ours[$0.0].line })
+        let mapped = pairs.compactMapValues { matches -> Int? in
+            guard let first = matches.first else { return nil }
+            let row = ours[first.0].line
+            let source = theirs[first.1].line
+            return matches.count == draftCounts[row] && matches.count == referenceCounts[source] &&
+                matches.allSatisfy { theirs[$0.1].line == source } ? source : nil
+        }
         if sections {
             var headings = reference.indices.filter { reference[$0].section != nil }.makeIterator()
             var heading = headings.next()
@@ -85,10 +95,17 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
                 let row = ours[ourIndex].line
                 if applied.insert(row).inserted { updated[row].section = reference[nearest].section }
             }
+            var sectionHasSingers = false
+            let attributed = Set(reference.indices.filter { index in
+                if let section = reference[index].section {
+                    sectionHasSingers = !CreatorLyricText.sectionFields(section).singers.isEmpty
+                }
+                return sectionHasSingers
+            })
+            for (row, source) in mapped where attributed.contains(source) {
+                applyVoices(to: &updated[row], reference: reference[source])
+            }
         } else {
-            let draftCounts = Dictionary(grouping: ours, by: \.line).mapValues(\.count)
-            let referenceCounts = Dictionary(grouping: theirs, by: \.line).mapValues(\.count)
-            let pairs = Dictionary(grouping: matched, by: { ours[$0.0].line })
             for (row, matches) in pairs {
                 guard let first = matches.first else { continue }
                 let source = theirs[first.1].line
@@ -97,8 +114,49 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
                 if matches.count < total { applyWholeWordFixes(to: &updated[row], reference: reference[source]) }
                 applyPunctuation(to: &updated[row], reference: reference[source])
             }
+            let referenceRows = Dictionary(reference.enumerated().map { ($0.element.id, $0.offset) },
+                                           uniquingKeysWith: { first, _ in first })
+            let draftRows = Dictionary(mapped.map { ($0.value, $0.key) }, uniquingKeysWith: { first, _ in first })
+            let existingParents = Set(updated.compactMap(\.backingFor))
+            for (row, source) in mapped where !updated[row].backing && reference[source].backing {
+                guard !existingParents.contains(updated[row].id),
+                      let parent = reference[source].backingFor,
+                      let referenceParent = referenceRows[parent], let draftParent = draftRows[referenceParent],
+                      !updated[draftParent].backing else { continue }
+                updated[row].backing = true
+                updated[row].backingFor = updated[draftParent].id
+            }
         }
         return updated
+    }
+
+    private static func applyVoices(to line: inout LyricLine, reference: LyricLine) {
+        let original = line.singer
+        line.singer = reference.singer
+        let source = reference.words.filter { !$0.text.stripped.isEmpty }
+        let lengths = source.map { $0.text.filter { !$0.isWhitespace }.count }
+        let target = line.words.map { $0.text.filter { !$0.isWhitespace }.count }
+        guard !source.isEmpty, lengths.reduce(0, +) == target.reduce(0, +) else { return }
+        var remaining = lengths[0]
+        var cursor = 0
+        for index in line.words.indices where target[index] > 0 {
+            while remaining == 0, cursor + 1 < source.count {
+                cursor += 1
+                remaining = lengths[cursor]
+            }
+            let voice = source[cursor].singer ?? reference.singer
+            var agrees = true
+            var size = target[index]
+            while size > remaining, cursor + 1 < source.count {
+                size -= remaining
+                cursor += 1
+                remaining = lengths[cursor]
+                agrees = agrees && (source[cursor].singer ?? reference.singer) == voice
+            }
+            remaining = max(0, remaining - size)
+            let selected = agrees ? voice : line.words[index].singer ?? original
+            line.words[index].singer = selected == line.singer ? nil : selected
+        }
     }
 
     private static func applyWholeWordFixes(to line: inout LyricLine, reference: LyricLine) {

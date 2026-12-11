@@ -1693,6 +1693,15 @@ struct CreatorScreen: View {
                                 Text(before.text).foregroundStyle(.secondary)
                                 Text(after.text)
                             }
+                            if before.backing != after.backing {
+                                Text(after.backing ? "Backing vocal" : "Lead vocal").font(.caption).foregroundStyle(.secondary)
+                            }
+                            if before.singer != after.singer {
+                                Text(after.singer.title).font(.caption).foregroundStyle(.secondary)
+                            }
+                            if before.words.map(\.singer) != after.words.map(\.singer) {
+                                Text("Updated syllable voices").font(.caption).foregroundStyle(.secondary)
+                            }
                         }
                     }
                 }
