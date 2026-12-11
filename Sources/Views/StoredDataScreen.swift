@@ -89,7 +89,7 @@ struct StoredDataScreen: View {
             }
         }
         .lyssnaPage("Manage stored data")
-        .task { await refresh() }
+        .task(id: session.autoCapture.savedRevision) { await refresh() }
         .refreshable { await refresh() }
         .lyssnaPrompt(prompt) { prompt = nil }
         .sheet(item: $coverPreview) { preview in
@@ -130,12 +130,7 @@ struct StoredDataScreen: View {
         let title = selected.count > 1 ? "Delete all saved recordings?" : "Delete saved recording?"
         prompt = LyssnaPrompt(title: title, message: byteCount(selected.reduce(0) { $0 + $1.take.size }),
                               button: "Delete", cancel: "Cancel", destructive: true) {
-            var failures = 0
-            for recording in selected {
-                do { try FileManager.default.removeItem(at: recording.take.url) }
-                catch { failures += 1 }
-            }
-            Task { await refresh() }
+            let failures = session.autoCapture.removeSavedTakes(selected.map(\.take)).count
             if failures > 0 {
                 prompt = LyssnaPrompt(title: "Couldn’t delete recordings", message: "\(failures) recordings could not be removed.")
             }

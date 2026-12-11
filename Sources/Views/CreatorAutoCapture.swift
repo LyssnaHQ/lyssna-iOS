@@ -12,6 +12,7 @@ import UIKit
     private(set) var savedRevision = 0
     private(set) var savingCount = 0
     private(set) var notice: String?
+    private(set) var awaitingRestart = false
     var skipComplete = false
     @ObservationIgnored var refreshPlayback: (() -> Void)?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
@@ -27,6 +28,8 @@ import UIKit
     @ObservationIgnored private var completeOnArrival = false
     @ObservationIgnored private var skippedSongs = Set<String>()
     @ObservationIgnored private var skipContext: String?
+    @ObservationIgnored private var deletedPlaythrough: DeletedPlaythrough?
+    @ObservationIgnored private var pendingSaves = [UUID: String]()
 
     private struct CoverageSong: Equatable {
         let uri: String
@@ -40,6 +43,13 @@ import UIKit
         let clock: TimeInterval
         let writer: TakeWriter
         var reportedPosition: TimeInterval
+    }
+
+    private struct DeletedPlaythrough {
+        let uri: String
+        let playbackID: String?
+        var position: TimeInterval
+        var restartDeadline: TimeInterval = 0
     }
 
     var isActive: Bool { phase != .idle }
@@ -127,6 +137,17 @@ import UIKit
     func receive(song: Song?, position: TimeInterval, rate: Double, playbackID: String?) {
         guard phase == .listening else { return }
         let now = ProcessInfo.processInfo.systemUptime
+        if let song, var deleted = deletedPlaythrough {
+            let newPlayback = playbackID != nil && deleted.playbackID != nil && playbackID != deleted.playbackID
+            let rewound = (0..<0.4).contains(position) && (position + 0.065 < deleted.position || now < deleted.restartDeadline)
+            if deleted.uri != song.uri || newPlayback || rewound {
+                clearDeletedPlaythrough()
+            } else {
+                if position.isFinite { deleted.position = position }
+                deletedPlaythrough = deleted
+                return
+            }
+        }
         guard editorCount == 0, let song, abs(rate - 1) < 0.03, position.isFinite, position >= 0,
               song.duration <= 0 || position < song.duration else {
             if pass != nil { rotate(to: nil) }
@@ -152,6 +173,61 @@ import UIKit
         }
     }
 
+    func restartAfterDeletion() {
+        guard let playback, deletedPlaythrough?.uri == playback.song?.uri, awaitingRestart else { return }
+        deletedPlaythrough?.restartDeadline = ProcessInfo.processInfo.systemUptime + 1.5
+        if !playback.seek(0) {
+            deletedPlaythrough?.restartDeadline = 0
+            notice = "Spotify couldn’t restart the song."
+        }
+    }
+
+    func removeSavedTakes(_ takes: [CreatorTake]) -> [Error] {
+        var errors = [Error]()
+        var folders = Set<URL>()
+        for take in takes {
+            do {
+                try FileManager.default.removeItem(at: take.url)
+                folders.insert(take.url.deletingLastPathComponent())
+            } catch {
+                errors.append(error)
+            }
+        }
+        guard !folders.isEmpty else { return errors }
+        savedRevision &+= 1
+
+        let emptied = Set(folders.filter { CreatorTake.takes(in: $0).isEmpty }.map(\.path))
+        pendingSaves = pendingSaves.filter { !emptied.contains($0.value) }
+        guard let playback, let song = playback.song else { return errors }
+        let currentFolder = CreatorTake.directory(for: song).path
+        guard folders.contains(where: { $0.path == currentFolder }) else { return errors }
+        coverageTask?.cancel()
+        coverageTask = nil
+        coverageSong = nil
+        completeOnArrival = false
+        skippedSongs.remove(song.uri)
+        if emptied.contains(currentFolder), phase == .listening || phase == .starting {
+            deletedPlaythrough = DeletedPlaythrough(uri: song.uri, playbackID: playback.hostPlaybackID,
+                                                     position: playback.elapsed)
+            awaitingRestart = true
+            if pass?.song.uri == song.uri { discardPass() }
+        }
+        return errors
+    }
+
+    private func clearDeletedPlaythrough() {
+        deletedPlaythrough = nil
+        awaitingRestart = false
+    }
+
+    private func discardPass() {
+        let writer = pass?.writer
+        pass = nil
+        recordingSong = nil
+        router.replace(nil, at: nil)
+        writer?.cancel()
+    }
+
     private func checkCoverage(for song: Song, target: CoverageSong) {
         coverageTask?.cancel()
         coverageSong = target
@@ -167,11 +243,7 @@ import UIKit
             completeOnArrival = complete
             if complete, pass?.song.uri == target.uri {
                 // This pass began while the saved coverage was loading.
-                let writer = pass?.writer
-                pass = nil
-                recordingSong = nil
-                router.replace(nil, at: nil)
-                writer?.cancel()
+                discardPass()
             } else if !complete {
                 skippedSongs.removeAll()
             }
@@ -197,17 +269,23 @@ import UIKit
         router.replace(next?.writer, at: next?.clock)
         guard let previous else { return }
         guard previous.writer.hasAudio else { previous.writer.cancel(); return }
+        let save = UUID()
+        pendingSaves[save] = CreatorTake.directory(for: previous.song).path
         savingCount += 1
         Task {
-            defer { savingCount -= 1 }
+            defer {
+                pendingSaves.removeValue(forKey: save)
+                savingCount -= 1
+            }
             do {
                 let (file, firstSampleClock) = try await previous.writer.finish()
                 defer { try? FileManager.default.removeItem(at: file) }
+                guard pendingSaves[save] != nil else { return }
                 let offset = previous.position + max(0, firstSampleClock - previous.clock)
                 _ = try CreatorTake.save(file, for: previous.song, offset: offset)
                 savedRevision &+= 1
             } catch {
-                notice = error.localizedDescription
+                if pendingSaves[save] != nil { notice = error.localizedDescription }
             }
         }
     }
@@ -223,6 +301,7 @@ import UIKit
         skipComplete = false
         skippedSongs.removeAll()
         skipContext = nil
+        clearDeletedPlaythrough()
         playback = nil
         phase = .idle
     }
@@ -282,6 +361,8 @@ struct CreatorAutoRecordScreen: View {
     let session: LyssnaSession
     var close: (() -> Void)?
     @State private var coverage: CreatorRecordingCoverage?
+    @State private var savedTakes = [CreatorTake]()
+    @State private var prompt: LyssnaPrompt?
 
     private struct CoverageRequest: Equatable {
         let song: Song?
@@ -312,7 +393,12 @@ struct CreatorAutoRecordScreen: View {
                         get: { capture.skipComplete },
                         set: { capture.skipComplete = $0 }
                     ))
-                    if capture.recordingSong == nil { Text("Waiting for Spotify playback").foregroundStyle(.secondary) }
+                    if capture.awaitingRestart {
+                        Button("Restart song to record again", systemImage: "backward.end") { capture.restartAfterDeletion() }
+                            .disabled(session.playback.seekAction == nil || session.playback.narrating)
+                    } else if capture.recordingSong == nil {
+                        Text("Waiting for Spotify playback").foregroundStyle(.secondary)
+                    }
                 case .stopping:
                     ProgressView("Ending audio capture")
                 }
@@ -332,22 +418,39 @@ struct CreatorAutoRecordScreen: View {
                         }
                         .disabled(session.playback.narrating || session.playback.seekAction == nil)
                     }
+                    if !savedTakes.isEmpty {
+                        Button("Delete current song’s recordings", systemImage: "trash", role: .destructive) {
+                            confirmDelete(savedTakes)
+                        }
+                    }
                 }
             }
         }
         .lyssnaPage("Auto Record", close: close)
+        .lyssnaPrompt(prompt) { prompt = nil }
         .task(id: request) {
             coverage = nil
+            savedTakes = []
             guard let song = request.song else { return }
             let scan = Task.detached(priority: .utility) {
-                CreatorRecordingCoverage(takes: CreatorTake.takes(for: song), duration: song.duration)
+                let takes = CreatorTake.takes(for: song)
+                return (takes, CreatorRecordingCoverage(takes: takes, duration: song.duration))
             }
             let result = await withTaskCancellationHandler {
                 await scan.value
             } onCancel: {
                 scan.cancel()
             }
-            if !Task.isCancelled { coverage = result }
+            if !Task.isCancelled { (savedTakes, coverage) = result }
+        }
+    }
+
+    private func confirmDelete(_ takes: [CreatorTake]) {
+        prompt = LyssnaPrompt(title: "Delete this song’s recordings?", button: "Delete", cancel: "Cancel", destructive: true) {
+            let errors = capture.removeSavedTakes(takes)
+            if let error = errors.first {
+                prompt = LyssnaPrompt(title: "Couldn’t delete recordings", message: error.localizedDescription)
+            }
         }
     }
 }

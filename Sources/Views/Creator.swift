@@ -2836,16 +2836,15 @@ struct CreatorScreen: View {
     }
 
     private func removeTake(_ take: CreatorTake) {
-        do {
-            try FileManager.default.removeItem(at: take.url)
-            takes.removeAll { $0.id == take.id }
-            if activeTake == take {
-                audio.close()
-                activeTake = nil
-                useLocalAudio = false
-            }
-        } catch {
+        if let error = session.autoCapture.removeSavedTakes([take]).first {
             notice = error.localizedDescription
+            return
+        }
+        takes.removeAll { $0.id == take.id }
+        if activeTake == take {
+            audio.close()
+            activeTake = nil
+            useLocalAudio = false
         }
     }
 
