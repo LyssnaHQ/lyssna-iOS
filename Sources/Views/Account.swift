@@ -28,7 +28,7 @@ struct LyssnaAccountScreen: View {
                             .environment(\.lyssnaPageBack, true)
                     }
                     NavigationLink("Sync feedback") {
-                        SubmissionReviewScreen(service: session.service, staff: account.canReview,
+                        SubmissionReviewScreen(service: session.service, staff: account.canReview, owner: account.id,
                                                playback: session.playback, session: session)
                             .environment(\.lyssnaPageBack, true)
                     }

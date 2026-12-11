@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct SubmissionReviewScreen: View {
     let service: LyssnaService
     let staff: Bool
+    let owner: UUID?
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
     @Environment(\.scenePhase) private var scenePhase
@@ -24,6 +25,17 @@ struct SubmissionReviewScreen: View {
     @State private var showIgnored = false
     @State private var hideInstrumentals = true
     @State private var hideSelfApproved = true
+    @State private var selectedID: UUID?
+    @State private var selectedItem: ReviewSubmission?
+    @State private var reopening = false
+    @State private var restoredLocation = false
+
+    private struct Location: Codable {
+        var lane: String
+        var submission: UUID?
+    }
+
+    private var locationKey: String? { owner.map { "Lyssna.review.location.\($0.uuidString)" } }
 
     private var isQueue: Bool { lane == .priority || lane == .backlog }
     private var ignored: [UUID: ReviewIgnoreReason] {
@@ -63,7 +75,8 @@ struct SubmissionReviewScreen: View {
                 }
             }
             LyssnaSection(lane.title) {
-                if busy && items.isEmpty { ProgressView("Loading submissions") }
+                if reopening { ProgressView("Reopening submission") }
+                else if busy && items.isEmpty { ProgressView("Loading submissions") }
                 else if visible.isEmpty {
                     Text(items.isEmpty ? "No submissions" : "No submissions match these filters").foregroundStyle(.secondary)
                 }
@@ -76,6 +89,17 @@ struct SubmissionReviewScreen: View {
             }
         }
         .lyssnaPage("Sync feedback")
+        .navigationDestination(item: $selectedID) { id in
+            if let selectedItem, selectedItem.id == id {
+                SubmissionDetailScreen(service: service, item: selectedItem, reviewing: lane != .mine,
+                                       playback: playback, session: session, onDecided: recordDecision)
+            }
+        }
+        .onChange(of: selectedID) { _, _ in saveLocation() }
+        .onChange(of: lane) { _, _ in
+            if !reopening { saveLocation() }
+        }
+        .task { await restoreLocation() }
         .task(id: lane) {
             let requested = lane
             await load(requested)
@@ -109,9 +133,10 @@ struct SubmissionReviewScreen: View {
     }
 
     private func queueRow(_ item: ReviewSubmission, reason: ReviewIgnoreReason?) -> some View {
-        NavigationLink {
-            SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine,
-                                   playback: playback, session: session, onDecided: recordDecision)
+        Button {
+            reopening = false
+            selectedItem = item
+            selectedID = item.id
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.songTitle).font(.subheadline.weight(.semibold))
@@ -143,7 +168,10 @@ struct SubmissionReviewScreen: View {
                     Label(reason.rawValue, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                 }
             }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
         }
+        .buttonStyle(.plain)
         .contextMenu {
             if isQueue {
                 if reason != nil {
@@ -157,6 +185,37 @@ struct SubmissionReviewScreen: View {
                     }
                 }
             }
+        }
+    }
+
+    private func saveLocation() {
+        guard restoredLocation, let locationKey else { return }
+        let location = Location(lane: lane.rawValue, submission: selectedID)
+        if let data = try? JSONEncoder().encode(location) { UserDefaults.standard.set(data, forKey: locationKey) }
+    }
+
+    private func restoreLocation() async {
+        guard !restoredLocation else { return }
+        restoredLocation = true
+        guard let owner, let locationKey, let data = UserDefaults.standard.data(forKey: locationKey),
+              let location = try? JSONDecoder().decode(Location.self, from: data),
+              let savedLane = SubmissionLane(rawValue: location.lane), staff || savedLane == .mine else { return }
+        reopening = location.submission != nil
+        lane = savedLane
+        guard let id = location.submission else { return }
+        defer { reopening = false }
+        do {
+            let (profile, account) = try await service.reviewIdentity()
+            guard profile.id == owner, savedLane == .mine || profile.canReview else { return }
+            let item = try await service.submission(id: id, account: account)
+            guard !Task.isCancelled, reopening, lane == savedLane, selectedID == nil else { return }
+            if savedLane == .mine, item.submitterID != owner { return }
+            selectedItem = item
+            selectedID = id
+        } catch {
+            guard !Task.isCancelled, reopening, lane == savedLane, selectedID == nil else { return }
+            if case LyricsServiceError.staleConfiguration = error { return }
+            notice = "Couldn’t reopen the last submission."
         }
     }
 

@@ -566,8 +566,10 @@ actor LyssnaService {
         return (submission, try comments.decode([ReviewComment].self), [], revision)
     }
 
-    func submission(id: UUID) async throws -> ReviewSubmission {
+    func submission(id: UUID, account: Int? = nil) async throws -> ReviewSubmission {
+        guard account == nil || account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         let reply = try await accountRequest("/v1/submissions/\(id.uuidString.lowercased())")
+        guard account == nil || account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         try requireSuccess(reply, fallback: "Couldn’t load submission.")
         return try reply.decode(ReviewSubmission.self)
     }
