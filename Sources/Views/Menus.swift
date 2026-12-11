@@ -92,6 +92,11 @@ struct SettingsScreen: View {
                         }
                         .padding(14)
                     }
+                    .background {
+                        if preferences.values.rememberSettingsPage, filter.stripped.isEmpty {
+                            SettingsScrollPosition(page: "Settings home").allowsHitTesting(false)
+                        }
+                    }
                     .lyssnaPage("Settings", close: close)
                     .navigationDestination(for: SettingsPage.self) { page($0) }
                 }
@@ -143,7 +148,17 @@ struct SettingsScreen: View {
         if preferences.values.rememberSettingsPage { lastPage = page?.rawValue ?? "" }
     }
 
-    @ViewBuilder private func page(_ page: SettingsPage) -> some View {
+    private func page(_ page: SettingsPage) -> some View {
+        pageContents(page)
+            .background {
+                if preferences.values.rememberSettingsPage, page != .wrapped {
+                    SettingsScrollPosition(page: page.rawValue).allowsHitTesting(false)
+                }
+            }
+            .id(page)
+    }
+
+    @ViewBuilder private func pageContents(_ page: SettingsPage) -> some View {
         switch page {
         case .appearance: appearance
         case .timing: timing
@@ -226,9 +241,12 @@ struct SettingsScreen: View {
                 }
             }
             LyssnaSection("Settings navigation") {
-                Toggle("Remember last settings page", isOn: $preferences.values.rememberSettingsPage)
+                Toggle("Remember settings location", isOn: $preferences.values.rememberSettingsPage)
                     .onChange(of: preferences.values.rememberSettingsPage) { _, enabled in
-                        if !enabled { lastPage = "" }
+                        if !enabled {
+                            lastPage = ""
+                            UserDefaults.standard.removeObject(forKey: LyssnaPreferences.settingsScrollKey)
+                        }
                     }
                 Toggle("Allow hiding settings pages", isOn: $preferences.values.allowHiddenSettings)
                 if preferences.values.allowHiddenSettings {
