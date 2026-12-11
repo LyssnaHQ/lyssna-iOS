@@ -18,6 +18,7 @@ struct SubmissionReviewScreen: View {
     @State private var more = false
     @State private var busy = false
     @State private var notice: String?
+    @State private var decisionNotice: SubmissionNotice?
     @State private var requestID = UUID()
     @AppStorage("Lyssna.review.ignoredSubmissions") private var ignoredData = Data()
     @State private var showIgnored = false
@@ -103,13 +104,14 @@ struct SubmissionReviewScreen: View {
             }
         }
         .refreshable { await load(lane) }
+        .modifier(SubmissionNoticeModifier(notice: $decisionNotice))
         .lyssnaNotice("Sync feedback", message: $notice)
     }
 
     private func queueRow(_ item: ReviewSubmission, reason: ReviewIgnoreReason?) -> some View {
         NavigationLink {
             SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine,
-                                   playback: playback, session: session)
+                                   playback: playback, session: session, onDecided: recordDecision)
         } label: {
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.songTitle).font(.subheadline.weight(.semibold))
@@ -156,6 +158,17 @@ struct SubmissionReviewScreen: View {
                 }
             }
         }
+    }
+
+    private func recordDecision(_ item: ReviewSubmission, notice: SubmissionNotice) {
+        if isQueue {
+            closedInQueue.insert(item.id)
+            items.removeAll { $0.id == item.id }
+        } else if let index = items.firstIndex(where: { $0.id == item.id }) {
+            items[index] = item
+        }
+        decisionNotice = notice
+        Task { await load(lane, quiet: true) }
     }
 
     private func rowStatus(_ item: ReviewSubmission) -> String {
@@ -245,6 +258,8 @@ struct SubmissionDetailScreen: View {
     let reviewing: Bool
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
+    var onDecided: ((ReviewSubmission, SubmissionNotice) -> Void)?
+    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
@@ -264,6 +279,7 @@ struct SubmissionDetailScreen: View {
     @State private var showingComparison = false
     @State private var importing = false
     @State private var prompt: LyssnaPrompt?
+    @State private var decisionNotice: SubmissionNotice?
     @State private var visible = false
     @State private var seekRequest: SeekRequest?
     @State private var editing: Edit?
@@ -428,6 +444,7 @@ struct SubmissionDetailScreen: View {
             correctionExport = nil
         }
         .lyssnaPrompt(prompt) { prompt = nil }
+        .modifier(SubmissionNoticeModifier(notice: $decisionNotice))
     }
 
     private func conversationRow(_ message: ReviewMessage) -> some View {
@@ -641,8 +658,18 @@ struct SubmissionDetailScreen: View {
                 decisions.append(.init(kind: decided.status, note: note, at: decided.decidedAt))
             }
             lock = nil
+            if decided.status == "approved" { session?.reload(clearSavedLookups: true) }
             await service.releaseReviewLock(for: item, account: revision)
-            guard let edit, let reviewer, let head = decided.headRevision else { return }
+            guard let edit, let reviewer, let head = decided.headRevision else {
+                let message: String
+                switch selected {
+                case .approve: message = "Approved \(decided.songTitle)."
+                case .reject: message = "Rejected \(decided.songTitle)."
+                case .requestChanges: message = "Requested changes to \(decided.songTitle)."
+                }
+                finishDecision(decided, message: message)
+                return
+            }
             let draft = ReviewCorrectionDraft(submissionID: decided.id, head: head, reviewer: reviewer,
                                               ttml: edit.ttml)
             pendingCorrection = draft
@@ -674,8 +701,18 @@ struct SubmissionDetailScreen: View {
         try? sending.remove()
         pendingCorrection = nil
         if result.status == "approved" { session?.reload(clearSavedLookups: true) }
-        prompt = LyssnaPrompt(title: "Submission approved",
-                              message: result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review.")
+        let correction = result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review."
+        finishDecision(approved, message: "Approved \(approved.songTitle). \(correction)")
+    }
+
+    private func finishDecision(_ item: ReviewSubmission, message: String) {
+        let notice = SubmissionNotice(message: message, celebrate: true)
+        if let onDecided {
+            dismiss()
+            onDecided(item, notice)
+        } else {
+            decisionNotice = notice
+        }
     }
 
     private func openCorrection() { openCorrection(usingSongDraft: false) }

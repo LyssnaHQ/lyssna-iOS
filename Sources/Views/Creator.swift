@@ -104,6 +104,7 @@ struct CreatorScreen: View {
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
     @State private var notice: String?
+    @State private var uploadNotice: SubmissionNotice?
     @State private var showSubmit = false
     @State private var submissionDelegation: LyssnaDelegation?
     @State private var submitting = false
@@ -579,6 +580,7 @@ struct CreatorScreen: View {
             }
         }
         .lyssnaPrompt(prompt, dismiss: dismissPrompt)
+        .modifier(SubmissionNoticeModifier(notice: $uploadNotice))
         .firstUploadNotice(firstUpload, presented: $firstUpload.presented)
         .environment(\.lyssnaInterfaceFont, session.preferences.values.effectiveInterfaceFont)
     }
@@ -2994,7 +2996,7 @@ struct CreatorScreen: View {
             do {
                 let response = try await session.service.submit(result, for: song, coverPNG: cover, as: delegation,
                                                                 confirmFirstUpload: { await firstUpload.confirm() })
-                notice = response.message
+                uploadNotice = SubmissionNotice(message: response.message, celebrate: response.approved)
                 if response.approved { session.reload(clearSavedLookups: true) }
             } catch is CancellationError {
                 return
