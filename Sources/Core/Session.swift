@@ -28,7 +28,6 @@ private extension LyricDocument {
     let creatorCapture = CreatorCapture()
     let autoCapture = CreatorAutoCapture()
     let creatorRepeat = CreatorRepeat()
-    @ObservationIgnored var creatorClipboard: (text: String, lines: [LyricLine])?
     let preview: Bool
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
@@ -60,7 +59,6 @@ private extension LyricDocument {
     private(set) var syncVersions: LyricSyncVersions?
     private(set) var revision = 0
     private(set) var playbackGeneration = UUID()
-    private(set) var stageDraft: StageDraft?
     @ObservationIgnored private var reportedPlay: UUID?
 
     @ObservationIgnored private var native = [String: LyricDocument]()
@@ -91,12 +89,6 @@ private extension LyricDocument {
         let appleEnabled: Bool
     }
 
-    struct StageDraft {
-        let songURI: String
-        let document: LyricDocument
-        var showingDraft = true
-        var reviewer: Bool?
-    }
 
     private struct EstimateRequest: Equatable {
         let uri: String
@@ -181,14 +173,6 @@ private extension LyricDocument {
             return ([preferred].compactMap { $0 } + order).filter { excluded.insert($0).inserted }
         }
 
-        func rank(of document: LyricDocument, in sources: [LyricSource]) -> Int? {
-            guard let index = sources.firstIndex(of: document.source) else { return nil }
-            if document.source == .spicy, document.upstreamSource == .apple, preferred != .spicy,
-               let appleIndex = sources.firstIndex(of: .apple) {
-                return max(index, appleIndex)
-            }
-            return index
-        }
     }
 
     init(playback: Playback? = nil, preview: Bool = false) {
@@ -225,9 +209,6 @@ private extension LyricDocument {
     }
 
     func reviewingLyrics(_ settings: LyssnaSettings) -> Bool {
-        if let stageDraft, stageDraft.showingDraft {
-            return stageDraft.reviewer ?? (settings.reviewer != .off)
-        }
         return settings.reviewer == .always ||
             (settings.reviewer == .temporary && playback.song.map { library.isTemporary($0) } == true)
     }
@@ -398,72 +379,7 @@ private extension LyricDocument {
         }
     }
 
-    func timedLyrics(for songURI: String) -> LyricDocument? {
-        guard displayedSong == songURI, playback.song?.uri == songURI,
-              let document, document.timing != .text, !document.instrumental else { return nil }
-        return document
-    }
-
-    func currentCreatorLyrics(for song: Song, estimateWords: Bool) -> LyricDocument? {
-        guard displayedSong == song.uri, playback.song?.uri == song.uri, let source = document,
-              var seed = source.creatorSeed else { return nil }
-        guard estimateWords else { return seed }
-        seed = seed.estimatingWords(duration: song.duration)
-        guard seed.estimated, seed.timing == .word else { return seed }
-        let request = EstimateRequest(uri: song.uri, duration: song.duration, offset: offset + source.offset,
-                                      savedRevision: autoCapture.savedRevision, estimateWords: true)
-        if let refinement = refinedTiming[true], refinement.request == request {
-            for index in seed.lines.indices {
-                let id = seed.lines[index].id
-                refinement.lines[id]?.apply(to: &seed.lines[index])
-            }
-        }
-        seed.splitGeneratedVocals()
-        return seed
-    }
-
-    func creatorSourceLyrics(for song: Song) async throws -> LyricDocument {
-        let settings = preferences.values
-        var lookup = request
-        lookup.preferred = settings.preferredSources[song.uri]
-        let eligible: Set<LyricSource> = [.spotify, .lyssna, .apple, .lrcred, .lrclib]
-        var sources = lookup.sources.filter(eligible.contains)
-        if lookup.preferred == nil, settings.syncPreference == .apple,
-           let community = sources.firstIndex(of: .lyssna), let apple = sources.firstIndex(of: .apple), apple > community {
-            sources.swapAt(community, apple)
-        }
-        var firstError: (any Error)?
-        for source in sources {
-            try Task.checkCancellation()
-            let candidate: LyricDocument?
-            if source == .spotify { candidate = native[song.uri] }
-            else {
-                guard !preview else { continue }
-                do {
-                    candidate = try await remote.fetch(source, for: song, uncurated: lookup.uncurated, modelTiming: lookup.modelTiming)
-                } catch {
-                    try Task.checkCancellation()
-                    if firstError == nil { firstError = error }
-                    continue
-                }
-            }
-            if let seed = candidate?.creatorSeed {
-                return seed.prepared(for: song.duration)
-            }
-        }
-        if let firstError { throw firstError }
-        throw LyricsServiceError.unavailable("No editable source lyrics were found for this track.")
-    }
-
-    func creatorSongwriters(for song: Song) async throws -> [String] {
-        if displayedSong == song.uri, let document, document.source == .apple, !document.writers.isEmpty {
-            return document.writers
-        }
-        guard !preview else { return [] }
-        return try await remote.fetch(.apple, for: song)?.writers ?? []
-    }
-
-    func creatorSpotifyFields(for song: Song) async throws -> [TTMLMetadataField] {
+    func spotifyMetadata(for song: Song) async throws -> [TTMLMetadataField] {
         guard !preview, let id = song.spotifyID,
               let reply = try await service.lookup("/v1/tracks/spotify/\(id)"),
               let fields = try JSONSerialization.jsonObject(with: reply.data) as? [String: Any] else {
@@ -471,6 +387,16 @@ private extension LyricDocument {
         }
         return TTMLMetadataField.spotifyFields(for: song, track: fields)
     }
+
+    func timedLyrics(for songURI: String) -> LyricDocument? {
+        guard displayedSong == songURI, playback.song?.uri == songURI,
+              let document, document.timing != .text, !document.instrumental else { return nil }
+        return document
+    }
+
+
+
+
 
     func lyricImportTrack(for code: String) async -> Song? {
         let rows = await playback.searchLyricTracks("isrc:\(code)")
@@ -581,10 +507,6 @@ private extension LyricDocument {
             document = nil
         }
         displayedSong = song.uri
-        if let stageDraft, stageDraft.songURI == song.uri, stageDraft.showingDraft {
-            install(stageDraft.document, song: song)
-            return
-        }
         if let temporary = library.temporaryDocument(for: song) {
             install(temporary, song: song)
             return
@@ -598,7 +520,6 @@ private extension LyricDocument {
         let sources = request.sources
         var reachedSource = false
         var failure: String?
-        var relayedApple: LyricDocument?
         var fallback: LyricDocument?
         var fallbackRank = -1
         var provisional: Task<Void, Never>?
@@ -615,9 +536,9 @@ private extension LyricDocument {
 
         var tryLocalMatch = !preview && request.autoMatchLocalRecordings &&
             song.recordingCode == nil && song.uri.hasPrefix("spotify:local:")
-        for (index, source) in sources.enumerated() {
+        for source in sources {
             guard isCurrent(request) else { return }
-            if tryLocalMatch, [.lyssna, .spicy, .apple, .unison, .lrcred].contains(source) {
+            if tryLocalMatch, [.lyssna, .apple, .unison, .lrcred].contains(source) {
                 tryLocalMatch = false
                 song.isrc = await automaticLocalRecordingCode(for: song, request: request)
                 guard isCurrent(request) else { return }
@@ -632,15 +553,7 @@ private extension LyricDocument {
                 Self.sourceLog.notice("Provider \(source.rawValue, privacy: .public) failed. \(error.localizedDescription, privacy: .private)")
                 failure = error.localizedDescription
             }
-            if source == .apple, let relayedApple,
-               candidate.map({ !$0.usable || $0.lookupTimingRank < relayedApple.lookupTimingRank }) ?? true {
-                candidate = relayedApple
-            }
             guard let result = candidate, result.usable else { continue }
-            if source == .spicy, let rank = request.rank(of: result, in: sources), rank > index {
-                relayedApple = result
-                continue
-            }
             let rank = result.lookupTimingRank
             if source == request.preferred || (source == .lyssna && result.instrumental) || rank == 3 {
                 fallback = result
@@ -652,16 +565,8 @@ private extension LyricDocument {
             if rank == 2 { showWhileLoading(result, for: song) }
         }
         guard isCurrent(request) else { return }
-        if var selected = fallback {
+        if let selected = fallback {
             showWhileLoading(selected, for: song)
-            // Prefer direct Apple word timing to Spicy's own word timing when
-            // Apple is enabled and the user has not explicitly picked Spicy.
-            if selected.source == .spicy, selected.upstreamSource == nil, selected.lookupTimingRank == 3,
-               request.preferred != .spicy, let index = sources.firstIndex(of: .spicy),
-               sources.dropFirst(index + 1).contains(.apple),
-               let apple = try? await lyrics(from: .apple, for: song, request: request), apple.lookupTimingRank == 3 {
-                selected = apple
-            }
             let (result, versions) = await compareSyncVersions(for: selected, song: song, request: request)
             guard isCurrent(request) else { return }
             install(result, song: song)
@@ -683,7 +588,6 @@ private extension LyricDocument {
             localRecordingCache.removeAll()
         } else if let song = playback.song {
             library.reload(song)
-            stageDraft = nil
             cache = cache.filter { $0.key.uri != song.uri }
             localRecordingCache.removeValue(forKey: song.uri)
         }
@@ -691,44 +595,13 @@ private extension LyricDocument {
     }
 
     func localLyricsChanged() {
-        stageDraft = nil
         invalidateLoad()
     }
 
-    func previewDraft(_ document: LyricDocument, for song: Song) throws {
-        guard document.usable else { throw LyricFileError.noLyrics }
-        stageDraft = StageDraft(songURI: song.uri, document: document)
-        refreshDraftPreview()
-    }
 
-    func showStageDraft(_ showingDraft: Bool) {
-        guard let stageDraft, stageDraft.showingDraft != showingDraft else { return }
-        self.stageDraft?.showingDraft = showingDraft
-        refreshDraftPreview()
-    }
 
-    func dismissStageDraft() {
-        guard let stageDraft else { return }
-        self.stageDraft = nil
-        if stageDraft.showingDraft { refreshDraftPreview() }
-    }
 
-    func toggleStageDraftReviewer() {
-        guard stageDraft?.showingDraft == true else { return }
-        stageDraft?.reviewer = !reviewingLyrics(preferences.values)
-        preparedLyrics.removeAll()
-    }
 
-    private func refreshDraftPreview() {
-        syncVersions = nil
-        if let stageDraft, stageDraft.showingDraft, let song = playback.song, stageDraft.songURI == song.uri {
-            install(stageDraft.document, song: song)
-        } else {
-            document = nil
-            state = playback.song == nil ? .noSong : .loading
-        }
-        invalidateLoad()
-    }
 
     func resetLyricSession() {
         cancelLoad()
@@ -738,7 +611,6 @@ private extension LyricDocument {
         nativePayloads.removeAll()
         readings.removeAll()
         diagnostics.clear()
-        stageDraft = nil
         document = nil
         winterSchedule = nil
         syncVersions = nil
@@ -826,7 +698,7 @@ private extension LyricDocument {
         let currentOrder = current.sources
         guard let song = current.song, song.uri == uri, !library.isTemporary(song),
               let nativeRank = currentOrder.firstIndex(of: .spotify) else { return }
-        let shownRank = self.document.flatMap { current.rank(of: $0, in: currentOrder) } ?? Int.max
+        let shownRank = self.document.flatMap { currentOrder.firstIndex(of: $0.source) } ?? Int.max
         let shownTiming = self.document?.lookupTimingRank ?? -1
         if activeLoad?.request == current || nativeRank <= shownRank || document.lookupTimingRank > shownTiming {
             invalidateLoad()
@@ -898,7 +770,6 @@ private extension LyricDocument {
     private func trackChanged(to song: Song?) {
         cancelLoad()
         playbackGeneration = UUID()
-        stageDraft = nil
         library.trackChanged(to: song)
         displayedSong = song?.uri
         document = nil
@@ -1132,13 +1003,4 @@ extension LyricDocument {
         lines = BracketVocals.placeLinkedVocals(lines)
     }
 
-    var creatorSeed: Self? {
-        guard [.local, .spotify, .lyssna, .apple, .lrcred, .lrclib].contains(source), usable else { return nil }
-        var seed = self
-        if let offset = seed.providerLinkOffset {
-            seed.offset -= offset
-            seed.providerLinkOffset = nil
-        }
-        return seed
-    }
 }

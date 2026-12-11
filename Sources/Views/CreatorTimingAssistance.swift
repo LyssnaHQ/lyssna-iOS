@@ -1,19 +1,6 @@
 import AVFoundation
 import SwiftUI
 
-enum CreatorTimingMode: String, CaseIterable, Identifiable {
-    case off, spectrum, beat
-
-    var id: Self { self }
-
-    var title: String {
-        switch self {
-        case .off: return "Off"
-        case .spectrum: return "Spectrogram assistant"
-        case .beat: return "Snap to beat grid"
-        }
-    }
-}
 
 struct CreatorTimingAssistance {
     var softness = 35.0
@@ -105,87 +92,5 @@ struct CreatorTimingAssistance {
             }
         }
         return bestTime.map { target + ($0 - target) * (1 - softness / 100) }
-    }
-}
-
-struct CreatorTimingPieceLabel: View {
-    let title: String
-    let reading: String?
-    let timing: String
-    let selected: Bool
-    let playing: Bool
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            Text(title).font(.subheadline.weight(.semibold))
-                .foregroundStyle(playing ? LyssnaColor.accent : .primary)
-            if let reading { Text(reading).font(.caption).foregroundStyle(.secondary) }
-            Text(timing).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
-        }
-        .padding(.horizontal, 12)
-        .frame(minHeight: 44)
-        .background(selected ? LyssnaColor.accent.opacity(0.21) : .white.opacity(0.07), in: Capsule())
-        .overlay { if playing { Capsule().strokeBorder(LyssnaColor.accent, lineWidth: 1) } }
-    }
-}
-
-struct CreatorTapOffsetField: View {
-    @Binding var offset: Int
-    @State private var draft = ""
-    @FocusState private var editing: Bool
-
-    var body: some View {
-        LabeledContent("Tap offset (ms)") {
-            TextField("Tap offset in milliseconds", text: $draft)
-                .keyboardType(.numbersAndPunctuation)
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-                .frame(width: 88)
-                .focused($editing)
-                .onSubmit { editing = false }
-                .onChange(of: draft) {
-                    if let value = Int(draft.stripped.replacingOccurrences(of: "−", with: "-")) {
-                        offset = min(2_000, max(-2_000, value))
-                    }
-                }
-                .onChange(of: offset, initial: true) { if !editing { draft = String(offset) } }
-                .onChange(of: editing) { if !editing { draft = String(offset) } }
-        }
-    }
-}
-
-struct CreatorTimingControls: View {
-    let localAudio: Bool
-    let hasBeat: Bool
-    @Binding var mode: CreatorTimingMode
-    @Binding var settings: CreatorTimingAssistance
-    @Binding var predictAfterPause: Bool
-    @Binding var replayOnDoubleTap: Bool
-
-    var body: some View {
-        DisclosureGroup("Timing assistance") {
-            Picker("How to adjust timing marks", selection: $mode) {
-                ForEach(CreatorTimingMode.allCases) { Text($0.title).tag($0) }
-            }
-            if mode == .spectrum {
-                let defaults = CreatorTimingAssistance()
-                if !localAudio {
-                    Text("Open or record audio to use the spectrogram assistant.")
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-                LyssnaRange(title: "Softness", value: $settings.softness, range: 0...100, step: 1, unit: "%",
-                            resetValue: defaults.softness) { "\(Int($0))%" }
-                LyssnaRange(title: "Accuracy", value: $settings.accuracy, range: 0...100, step: 1, unit: "%",
-                            resetValue: defaults.accuracy) { "\(Int($0))%" }
-            }
-            if mode == .beat, !hasBeat {
-                Text("Set a tempo to snap timing marks to the beat grid.")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
-            Toggle("Predict word starts after a pause", isOn: $predictAfterPause)
-            Text("Moves a tapped start up to 50 ms earlier when the same voice has a gap.")
-                .font(.caption).foregroundStyle(.secondary)
-            Toggle("Double-tap a piece to replay", isOn: $replayOnDoubleTap)
-        }
     }
 }

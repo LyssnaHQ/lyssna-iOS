@@ -144,25 +144,6 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
         return spectrum.snapshot(from: startClock, position: startOffset)
     }
 
-    static func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance,
-                             frames: [CreatorLiveSpectrum.Frame]) -> TimeInterval? {
-        guard settings.softness < 100 else { return nil }
-        let nearby = frames.filter { abs($0.time - target) <= 0.16 }
-        let direction = ending ? -1.0 : 1.0
-        let precision = 0.1 + 0.4 * settings.accuracy / 100
-        let strength = 1 - settings.softness / 100
-        func energy(_ frame: CreatorLiveSpectrum.Frame) -> Double {
-            Double(frame.voice.prefix(30).reduce(0, +)) / 30
-        }
-        let edges = zip(nearby, nearby.dropFirst()).compactMap { before, after -> (time: TimeInterval, score: Double)? in
-            guard after.time - before.time <= 0.12 else { return nil }
-            let time = (before.time + after.time) / 2
-            let score = direction * (energy(after) - energy(before)) - abs(time - target) * 120 * precision
-            return score > 2 ? (time, score) : nil
-        }
-        guard let best = edges.max(by: { $0.score < $1.score }) else { return nil }
-        return max(0, target + (best.time - target) * strength)
-    }
 
     func finish() async throws -> CreatorTake? {
         guard phase == .recording, let writer, let song else { return nil }

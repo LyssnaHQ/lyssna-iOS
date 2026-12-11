@@ -153,7 +153,7 @@ struct LyricReader: View {
             switch settings.pinnedCreditMode {
             case .off:
                 LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont, alignment: alignment,
-                             playback: playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: rainbowFrame)
+                             playback: playback, rainbowFrame: rainbowFrame)
             case .contributors:
                 if !document.writers.isEmpty {
                     LyricWriters(names: document.writers, interfaceFont: settings.effectiveInterfaceFont, alignment: alignment, rainbowFrame: rainbowFrame)

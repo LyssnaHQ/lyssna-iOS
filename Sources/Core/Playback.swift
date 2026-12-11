@@ -2,7 +2,7 @@ import Foundation
 import Observation
 
 enum PlaybackCommand: String {
-    case toggle, previous, next, jumpDJ, toggleShuffle, cycleRepeat
+    case toggle, previous, next, toggleShuffle, cycleRepeat
 }
 
 struct HostPlaybackOptions: Equatable {
@@ -25,29 +25,22 @@ struct HostPlaybackOptions: Equatable {
 }
 
 enum HostAction: String {
-    case queue, devices, dj
+    case queue, devices
 }
 
 @MainActor @Observable final class Playback {
     private(set) var song: Song?
     private(set) var queue = [Song]()
     private(set) var rate: Double = 0
-    private(set) var narrating = false
-    private(set) var djActive = false
-    private(set) var canJumpDJ = false
-    private(set) var djPromptSession: String?
     private(set) var hostOptions: HostPlaybackOptions?
     private(set) var playlistURI: String?
     @ObservationIgnored var loadPlaylist: ((String, @escaping ([PlaylistTrack]) -> Void) -> Bool)?
     @ObservationIgnored var loadPlaylistLibrary: ((String, @escaping ([PlaylistLibraryEntry]) -> Void) -> Bool)?
     @ObservationIgnored var searchRecordings: ((String, @escaping ([[String: String]]) -> Void) -> Bool)?
-    @ObservationIgnored var wrappedPlaylistLibrary: ((String, Bool, @escaping (Int) -> Void) -> Bool)?
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int, Bool) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
     @ObservationIgnored var trackLibrary: ((String, NSNumber?, @escaping (NSNumber?) -> Void) -> Bool)?
     @ObservationIgnored var setRepeatMode: ((HostPlaybackOptions.RepeatMode) -> Bool)?
-    @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
-    @ObservationIgnored var startDJPlaylist: ((String) -> Bool)?
     private(set) var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
@@ -98,15 +91,11 @@ enum HostAction: String {
     }
 
     func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
-                 narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil,
-                 hostOptions: HostPlaybackOptions? = nil, playlistURI: String? = nil, djPromptSession: String? = nil) {
+                 playbackID: String? = nil,
+                 hostOptions: HostPlaybackOptions? = nil, playlistURI: String? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
-        if self.narrating != narrating { self.narrating = narrating }
-        if self.djActive != djActive { self.djActive = djActive }
-        if self.canJumpDJ != canJumpDJ { self.canJumpDJ = canJumpDJ }
-        if self.djPromptSession != djPromptSession { self.djPromptSession = djPromptSession }
         if self.hostOptions != hostOptions { self.hostOptions = hostOptions }
         if self.playlistURI != playlistURI { self.playlistURI = playlistURI }
         if changed { hostPlaybackID = playbackID }
@@ -118,14 +107,14 @@ enum HostAction: String {
         if changed { trackChanged?(song) }
         if self.queue != queue { self.queue = queue }
         let reported = time.isFinite && time >= 0 ? limit(time) : (changed ? 0 : current)
-        let nextRate = (song != nil || narrating) && rate.isFinite ? min(8, max(0, rate)) : 0
+        let nextRate = (song != nil) && rate.isFinite ? min(8, max(0, rate)) : 0
         if !changed, let pendingSeek, now - pendingSeek < 0.8, abs(reported - current) > 0.9 {
             position = current
         } else if !changed, nextRate > 0, rate == self.rate, abs(reported - current) < 0.25 {
             position = current + (reported - current) * 0.16
             pendingSeek = nil
         } else {
-            position = song == nil && !narrating ? 0 : reported
+            position = song == nil ? 0 : reported
             pendingSeek = nil
         }
         anchor = now
@@ -135,7 +124,7 @@ enum HostAction: String {
     @discardableResult
     func seek(_ target: TimeInterval) -> Bool {
         let seconds = limit(target)
-        guard !narrating, song != nil, seekAction?(seconds) == true else { return false }
+        guard song != nil, seekAction?(seconds) == true else { return false }
         position = seconds
         anchor = ProcessInfo.processInfo.systemUptime
         pendingSeek = anchor

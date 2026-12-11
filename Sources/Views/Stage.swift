@@ -5,7 +5,7 @@ enum LyssnaScreen {
 }
 
 enum StageSheet: String, Identifiable {
-    case settings, files, creator, track, djPrompt, autoRecord, notifications, spicyPull
+    case settings, files, track, autoRecord, notifications
 
     var id: Self { self }
 }
@@ -22,7 +22,6 @@ struct LyssnaRoot: View {
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
     @State private var notificationBadge: NotificationBadge?
-    @State private var spicyPullAccount: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
@@ -53,9 +52,7 @@ struct LyssnaRoot: View {
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
                         case .files: LyricFilesScreen(session: session)
-                        case .creator: CreatorSheet(session: session)
                         case .track: TrackScreen(session: session, hostActions: hostActions)
-                        case .djPrompt: DJPromptScreen(playback: session.playback)
                         case .autoRecord:
                             NavigationStack { CreatorAutoRecordScreen(session: session, close: { self.sheet = nil }) }
                         case .notifications:
@@ -63,19 +60,6 @@ struct LyssnaRoot: View {
                                 LyssnaNotificationsScreen(service: session.service, staff: notificationBadge?.staff == true,
                                                           playback: session.playback, session: session, close: { self.sheet = nil },
                                                           onUnreadChange: { notificationBadge?.unread = $0 })
-                            }
-                        case .spicyPull:
-                            if let account = spicyPullAccount {
-                                NavigationStack {
-                                    LyssnaList {
-                                        SpicyPullNoticeSection(account: account) { self.sheet = nil }
-                                    }
-                                    .lyssnaPage("Spicy Lyrics syncs", close: {
-                                        SpicyPullNotice.dismiss(for: account)
-                                        self.sheet = nil
-                                    })
-                                }
-                                .interactiveDismissDisabled()
                             }
                         }
                     }
@@ -132,12 +116,6 @@ struct LyssnaRoot: View {
             let unread = try await session.service.unreadNotificationCount(account: account)
             try Task.checkCancellation()
             notificationBadge = NotificationBadge(staff: profile.canReview, unread: unread)
-            if sheet == nil, let id = profile.id,
-               (try? await session.service.shouldShowSpicyPull(for: id, account: account)) == true,
-               !Task.isCancelled, sheet == nil {
-                spicyPullAccount = id
-                sheet = .spicyPull
-            }
         } catch LyricsServiceError.signedOut {
             if !Task.isCancelled { notificationBadge = nil }
         } catch LyricsServiceError.staleConfiguration {
@@ -172,21 +150,6 @@ struct LyssnaRoot: View {
     }
 }
 
-struct CreatorSheet: View {
-    let session: LyssnaSession
-
-    var body: some View {
-        if #available(iOS 18.0, *) {
-            creator.presentationSizing(.page)
-        } else {
-            creator
-        }
-    }
-
-    private var creator: some View {
-        CreatorScreen(session: session).tint(LyssnaColor.accent)
-    }
-}
 
 private struct StageView: View {
     let session: LyssnaSession
@@ -216,7 +179,6 @@ private struct StageView: View {
     @State private var spectrumSurface = LyricSpectrumSurface()
     @State private var keyboardMode: StageMode?
     @State private var leavingFullscreen = false
-    @AppStorage("Lyssna.creator.repeatSong") private var repeatWhileEditing = true
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
@@ -236,8 +198,7 @@ private struct StageView: View {
     private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
     private var reviewRepeatTarget: String? {
         guard case .ready = session.state, let song, canUseShortcuts, !leavingFullscreen else { return nil }
-        let showsDraft = session.stageDraft?.songURI == song.uri && session.stageDraft?.showingDraft == true
-        return session.reviewingLyrics(settings) || (showsDraft && repeatWhileEditing) ? song.uri : nil
+        return session.reviewingLyrics(settings) ? song.uri : nil
     }
     private var displayedLyrics: LyssnaSession.DisplayedLyrics? {
         session.displayedLyrics(settings, useGravityTiming: usesGravity && mode != .floating)
@@ -463,24 +424,12 @@ private struct StageView: View {
             Section {
                 Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
                 Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
-                Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
                 if let unreadNotifications {
                     Button(unreadNotifications > 0 ? "What’s new (\(unreadNotifications))" : "What’s new",
                            systemImage: unreadNotifications > 0 ? "bell.badge" : "bell") { show(.notifications) }
                 }
                 if !session.preview {
                     Button("Auto Record", systemImage: "record.circle") { show(.autoRecord) }
-                }
-                if session.playback.djPromptSession != nil {
-                    Button("Ask DJ", systemImage: "waveform") { show(.djPrompt) }
-                }
-                if session.playback.djActive, let askDJ = hostActions[.dj] {
-                    Button("Ask Spotify DJ", systemImage: "waveform", action: askDJ)
-                }
-                if session.playback.canJumpDJ {
-                    Button("Change DJ mix", systemImage: "shuffle") {
-                        if !session.playback.command(.jumpDJ) { playbackNotice = true }
-                    }
                 }
                 if let options = session.playback.hostOptions, options.canShuffle || options.canRepeat {
                     Menu("Playback options", systemImage: "shuffle") {
@@ -645,7 +594,7 @@ private struct StageView: View {
             lyricColumn
                 .padding(.horizontal, gutter)
                 .frame(maxWidth: 780)
-            if song != nil || session.playback.narrating { transport(compact: height < 540).padding(.horizontal, gutter) }
+            if song != nil { transport(compact: height < 540).padding(.horizontal, gutter) }
         }
         .padding(toolbarPadding, 52)
         .padding(.bottom, 4)
@@ -707,28 +656,10 @@ private struct StageView: View {
                     .buttonStyle(.plain)
             }
             credits
-            draftPreviewControls
             upcoming
         }
     }
 
-    @ViewBuilder private var draftPreviewControls: some View {
-        if let preview = session.stageDraft {
-            HStack(spacing: 2) {
-                Picker("Lyrics version", selection: Binding(get: { preview.showingDraft }, set: session.showStageDraft)) {
-                    Text("Draft").tag(true)
-                    Text("Original").tag(false)
-                }
-                .pickerStyle(.segmented)
-
-                LyricControl(icon: "checkmark.bubble", label: "Reviewer mode", selected: preview.showingDraft && session.reviewingLyrics(settings),
-                             action: session.toggleStageDraftReviewer)
-                    .disabled(!preview.showingDraft)
-                LyricControl(icon: "pencil", label: "Back to Creator") { show(.creator) }
-                LyricControl(icon: "xmark", label: "Close lyrics preview", action: session.dismissStageDraft)
-            }
-        }
-    }
 
     private func transport(compact: Bool) -> some View {
         StageTransport(playback: session.playback, interfaceFont: settings.effectiveInterfaceFont, compact: compact,
@@ -760,15 +691,8 @@ private struct StageView: View {
         }
     }
 
-    @ViewBuilder private var reader: some View {
-        if session.playback.narrating {
-            DJInterlude(playing: session.playback.playing)
-        } else {
-            lyricReader
-        }
-    }
 
-    @ViewBuilder private var lyricReader: some View {
+    @ViewBuilder private var reader: some View {
         switch session.state {
         case .ready:
             if let displayed = displayedLyrics {
@@ -844,7 +768,7 @@ private struct StageView: View {
             LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
                 LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont,
                              showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback,
-                             discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
+                             rainbowFrame: frame)
                     .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
@@ -940,7 +864,6 @@ private struct StageView: View {
                                                     height: min(max(dragOffset.height + value.translation.height, -maxY), maxY))
                             })
                         .accessibilityHidden(true)
-                    draftPreviewControls
                 }
             }
             .frame(width: width)
@@ -1037,7 +960,7 @@ struct LyricPanel<Handle: View>: View {
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
                 LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
                     LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont, showsWriters: false,
-                                 playback: session.playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
+                                 playback: session.playback, rainbowFrame: frame)
                 }
             }
             if showsPlayback, session.playback.song != nil || session.playback.playing {
@@ -1051,15 +974,8 @@ struct LyricPanel<Handle: View>: View {
         .foregroundStyle(LyssnaColor.paper)
     }
 
-    @ViewBuilder private var caption: some View {
-        if session.playback.narrating {
-            DJInterlude(playing: session.playback.playing, compact: true)
-        } else {
-            captionLyrics
-        }
-    }
 
-    @ViewBuilder private var captionLyrics: some View {
+    @ViewBuilder private var caption: some View {
         switch session.state {
         case .loading:
             LoadingLyrics(compact: true)

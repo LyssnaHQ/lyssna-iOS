@@ -15,19 +15,15 @@
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger, BOOL))play;
 + (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
 + (void)showPlaylistListeningNote:(NSString *)note;
-+ (void)bindWrappedPlaylistLibrary:(BOOL (^)(NSString *, BOOL, void (^)(NSInteger)))library;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
 + (void)bindTrackLibrary:(BOOL (^)(NSString *, NSNumber *, void (^)(NSNumber *)))library;
-+ (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send start:(BOOL (^)(NSString *))start;
-+ (BOOL)isDJPlaylistURI:(NSString *)uri;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)receiveArtwork:(UIImage *)image source:(NSString *)source;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
 + (BOOL)openFullscreenFromHardwareKey;
-+ (void)receiveHardwareKeyboardEvent:(UIPressesEvent *)event;
 + (void)openRandomPlaylist:(NSString *)uri inWindow:(UIWindow *)window;
 + (void)openLocalPlaylistTrack:(NSString *)track inPlaylist:(NSString *)playlist;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
@@ -283,7 +279,6 @@ static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
 static NSString *orderedContextURI;
 static NSString *orderedPlaylistURI;
-static NSString *narrationURI;
 static BOOL currentTrackPlaying;
 static IMP originalStateChanged;
 static IMP originalSubscriptionState;
@@ -303,7 +298,7 @@ static id underlyingPlayer(id candidate) {
 static id authorizedController(void) {
     id player = activePlayer;
     id controller = player ? [playbackControllers objectForKey:player] : nil;
-    if ((!currentTrack && !narrationURI) || !controller ||
+    if (!currentTrack || !controller ||
         underlyingPlayer(readObject(controller, NSSelectorFromString(@"player"))) != player) return nil;
     return readFlag(controller, NSSelectorFromString(@"isInAdBreak"), YES) ? nil : controller;
 }
@@ -311,7 +306,7 @@ static id authorizedController(void) {
 static id controlledState(id player) {
     id state = readObject(player, NSSelectorFromString(@"state"));
     NSString *uri = stringValue(readObject(readObject(state, NSSelectorFromString(@"track")), NSSelectorFromString(@"URI")));
-    return ![uri isEqualToString:(narrationURI ?: currentTrack[@"uri"])] || readFlag(state, NSSelectorFromString(@"isLoading"), YES)
+    return ![uri isEqualToString:currentTrack[@"uri"]] || readFlag(state, NSSelectorFromString(@"isLoading"), YES)
         ? nil : state;
 }
 
@@ -459,12 +454,6 @@ static BOOL searchSpotifyRecordings(NSString *query, void (^completion)(NSArray 
     return YES;
 }
 
-typedef NS_ENUM(NSInteger, WrappedPlaylistLibraryState) {
-    WrappedPlaylistUnavailable,
-    WrappedPlaylistAvailable,
-    WrappedPlaylistSaved,
-    WrappedPlaylistSaveFailed,
-};
 
 static BOOL updateTrackLibrary(NSString *uri, NSNumber *wanted, void (^completion)(NSNumber *)) {
     if (!completion || ![uri hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(uri)) return NO;
@@ -536,70 +525,6 @@ static BOOL updateTrackLibrary(NSString *uri, NSNumber *wanted, void (^completio
     return YES;
 }
 
-static BOOL updateWrappedPlaylistLibrary(NSString *uri, BOOL save, void (^completion)(NSInteger)) {
-    if (!validPlaylistURI(uri) || !completion) return NO;
-    id service = playlistLibraryService;
-    id controller = readObject(service, NSSelectorFromString(@"provideCollectionController"));
-    NSURL *playlist = [NSURL URLWithString:uri];
-    SEL contains = NSSelectorFromString(@"collectionContainsContentWithURI:completionHandler:");
-    SEL canAdd = NSSelectorFromString(@"canAddItemToCollectionWithURI:");
-    SEL add = NSSelectorFromString(@"addContentToCollectionWithURI:fromContext:completionHandler:");
-    IMP membership = checkedImplementation(controller, contains, "v@:@@");
-    IMP eligible = checkedImplementation(controller, canAdd, "B@:@");
-    IMP insert = checkedImplementation(controller, add, "v@:@@@");
-    if (!playlist || !membership || !eligible || !insert) return NO;
-    static NSMutableSet<NSString *> *pendingSaves;
-    if (save) {
-        if (!pendingSaves) pendingSaves = [NSMutableSet set];
-        if ([pendingSaves containsObject:uri]) return NO;
-        [pendingSaves addObject:uri];
-    }
-
-    __block BOOL finished = NO;
-    void (^finish)(WrappedPlaylistLibraryState) = ^(WrappedPlaylistLibraryState result) {
-        if (finished) return;
-        finished = YES;
-        if (save) [pendingSaves removeObject:uri];
-        completion(service == playlistLibraryService ? result : WrappedPlaylistUnavailable);
-    };
-    void (^readMembership)(void (^)(BOOL)) = ^(void (^receive)(BOOL)) {
-        ((void (*)(id, SEL, id, id))membership)(controller, contains, playlist, ^(BOOL saved) {
-            dispatch_async(dispatch_get_main_queue(), ^{ if (!finished) receive(saved); });
-        });
-    };
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (save ? 10 : 4) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-        finish(save ? WrappedPlaylistSaveFailed : WrappedPlaylistUnavailable);
-    });
-    readMembership(^(BOOL saved) {
-        if (saved) {
-            finish(WrappedPlaylistSaved);
-        } else if (service != playlistLibraryService ||
-                   !((BOOL (*)(id, SEL, id))eligible)(controller, canAdd, playlist)) {
-            finish(WrappedPlaylistUnavailable);
-        } else if (!save) {
-            finish(WrappedPlaylistAvailable);
-        } else {
-            ((void (*)(id, SEL, id, id, id))insert)(controller, add, playlist, playlist, ^(__unused BOOL accepted) {
-                dispatch_async(dispatch_get_main_queue(), ^{
-                    if (finished) return;
-                    readMembership(^(BOOL confirmed) {
-                        if (confirmed) {
-                            finish(WrappedPlaylistSaved);
-                        } else {
-                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
-                                if (finished) return;
-                                readMembership(^(BOOL retried) {
-                                    finish(retried ? WrappedPlaylistSaved : WrappedPlaylistSaveFailed);
-                                });
-                            });
-                        }
-                    });
-                });
-            });
-        }
-    });
-    return YES;
-}
 
 static BOOL playHostContext(id context, id options) {
     id player = activePlayer;
@@ -676,18 +601,8 @@ static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index, NS
     return YES;
 }
 
-static BOOL startDJPlaylist(NSString *uri) {
-    if (!usesStateRestrictions || ![LyssnaSpotifyBridge isDJPlaylistURI:uri]) return NO;
-    Class contextClass = NSClassFromString(@"SPTPlayerContext");
-    SEL create = NSSelectorFromString(@"contextForURI:");
-    IMP contextForURI = checkedImplementation(contextClass, create, "@@:@");
-    if (!contextForURI) return NO;
-    id context = ((id (*)(id, SEL, id))contextForURI)(contextClass, create, uri);
-    return playHostContext(context, [NSClassFromString(@"SPTPlayOptions") new]);
-}
 
 static BOOL seekPlayback(double seconds) {
-    if (narrationURI) return NO;
     if (usesStateRestrictions) {
         id player = activePlayer;
         id state = controlledState(player);
@@ -714,28 +629,9 @@ static BOOL seekPlayback(double seconds) {
     return YES;
 }
 
-static BOOL isDJContext(id state);
 
-static BOOL advertisesDJSignal(id state, NSString *signal) {
-    if (!state || !isDJContext(state)) return NO;
-    id signals = readObject(state, NSSelectorFromString(@"signals"));
-    return ([signals isKindOfClass:NSArray.class] || [signals isKindOfClass:NSSet.class]) &&
-        [signals containsObject:signal];
-}
 
-static NSString *promptSession(id state) {
-    if (!advertisesDJSignal(state, @"prompt")) return nil;
-    NSString *session = stringValue(readObject(state, NSSelectorFromString(@"sessionID")));
-    return session.length ? session : stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
-}
 
-static BOOL sendDJSignal(id player, NSString *signal, NSString *parameters) {
-    SEL selector = NSSelectorFromString(@"signal:parameters:options:loggingParams:");
-    IMP implementation = checkedImplementation(player, selector, "@@:@@@@");
-    if (!implementation) return NO;
-    ((id (*)(id, SEL, id, id, id, id))implementation)(player, selector, signal, parameters, nil, nil);
-    return YES;
-}
 
 static BOOL canCycleRepeat(id state, id options) {
     return options && [options conformsToProtocol:@protocol(NSCopying)] &&
@@ -779,10 +675,6 @@ static BOOL changePlaybackOption(NSString *command) {
 }
 
 static BOOL sendPlaybackCommand(NSString *name) {
-    if ([name isEqualToString:@"jumpDJ"]) {
-        id player = activePlayer;
-        return advertisesDJSignal(controlledState(player), @"jump") && sendDJSignal(player, @"jump", nil);
-    }
     if ([name isEqualToString:@"toggleShuffle"] || [name isEqualToString:@"cycleRepeat"]) return changePlaybackOption(name);
     if (usesStateRestrictions) {
         id player = activePlayer;
@@ -852,44 +744,11 @@ static void bindPlayback(void) {
             [LyssnaSpotifyBridge bindRecordingSearch:^BOOL(NSString *query, void (^completion)(NSArray *)) {
                 return searchSpotifyRecordings(query, completion);
             }];
-            [LyssnaSpotifyBridge bindWrappedPlaylistLibrary:^BOOL(NSString *uri, BOOL save, void (^completion)(NSInteger)) {
-                return updateWrappedPlaylistLibrary(uri, save, completion);
-            }];
-            [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
-                id player = activePlayer;
-                return session.length && parameters.length && [promptSession(controlledState(player)) isEqualToString:session] &&
-                    sendDJSignal(player, @"prompt", parameters);
-            } start:^BOOL(NSString *uri) {
-                return startDJPlaylist(uri);
-            }];
         }
     });
 }
 
-static BOOL isDJNarration(id track) {
-    if (!track) return NO;
-    if (readFlag(track, NSSelectorFromString(@"spt_isNarration"), NO)) return YES;
-    NSString *provider = stringValue(readObject(track, NSSelectorFromString(@"provider")));
-    if ([provider hasPrefix:@"narration"]) return YES;
-    id fields = readObject(track, NSSelectorFromString(@"metadata"));
-    if (![fields isKindOfClass:NSDictionary.class]) return NO;
-    NSDictionary *metadata = fields;
-    return [firstMetadata(metadata, @[@"is_narration"]).lowercaseString isEqualToString:@"true"] ||
-        firstMetadata(metadata, @[@"narration.intro.ssml", @"narration.jump.ssml"]).length > 0;
-}
 
-static BOOL isDJContext(id state) {
-    NSString *uri = stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
-    if (!uri.length) {
-        id context = readObject(state, NSSelectorFromString(@"context"));
-        uri = stringValue(readObject(context, NSSelectorFromString(@"URI")));
-    }
-    if ([uri isEqualToString:@"spotify:lexicon:your-dj"] || [uri hasPrefix:@"spotify:lexicon:your-dj-"]) return YES;
-    if (uri && [LyssnaSpotifyBridge isDJPlaylistURI:uri]) return YES;
-    id fields = readObject(state, NSSelectorFromString(@"contextMetadata"));
-    return [fields isKindOfClass:NSDictionary.class] &&
-        [firstMetadata(fields, @[@"lexicon_set_type"]) isEqualToString:@"your_dj"];
-}
 
 static double playbackStateRate(id state) {
     BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
@@ -906,7 +765,7 @@ static void refreshCreatorPlayback(void) {
         return;
     }
     id track = readObject(state, NSSelectorFromString(@"track"));
-    NSDictionary *song = isDJNarration(track) ? nil : trackPayload(track, readTime(state, NSSelectorFromString(@"duration"), 0));
+    NSDictionary *song = trackPayload(track, readTime(state, NSSelectorFromString(@"duration"), 0));
     [LyssnaSpotifyBridge receiveCreatorPlayback:song
                                        position:readTime(state, NSSelectorFromString(@"position"), NAN)
                                            rate:playbackStateRate(state)
@@ -917,9 +776,7 @@ static void publishPlayback(id state) {
     if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) return;
     id track = readObject(state, NSSelectorFromString(@"track"));
     double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
-    BOOL narrating = isDJNarration(track);
-    narrationURI = narrating ? stringValue(readObject(track, NSSelectorFromString(@"URI"))) : nil;
-    currentTrack = narrating ? nil : trackPayload(track, duration);
+    currentTrack = trackPayload(track, duration);
     double position = readTime(state, NSSelectorFromString(@"position"), NAN);
     double rate = playbackStateRate(state);
     currentTrackPlaying = rate > 0;
@@ -936,9 +793,7 @@ static void publishPlayback(id state) {
     }
 
     bindPlayback();
-    NSMutableDictionary *context = [@{@"narrating": @(narrating), @"dj": @(narrating || isDJContext(state)),
-                                      @"jump": @(advertisesDJSignal(state, @"jump"))} mutableCopy];
-    if (usesStateRestrictions) setText(context, @"djPromptSession", promptSession(state));
+    NSMutableDictionary *context = [NSMutableDictionary dictionary];
     id options = readObject(state, NSSelectorFromString(@"options"));
     if (currentTrack && options) {
         BOOL repeatTrack = readFlag(options, NSSelectorFromString(@"repeatingTrack"), NO);
@@ -1117,13 +972,11 @@ static void placeFooterEntry(UIViewController *controller) {
     UIButton *button = launcher(controller, NO);
     if (button.hidden) button.hidden = NO;
     BOOL cinema = playbackShortcutEnabled(@"Lyssna.playbar.cinema");
-    BOOL creator = playbackShortcutEnabled(@"Lyssna.playbar.creator") && currentTrack != nil;
-    NSInteger state = 1 + (cinema ? 1 : 0) + (creator ? 2 : 0);
+    NSInteger state = 1 + (cinema ? 1 : 0);
     if (button.tag != state) {
         button.tag = state;
         NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
         if (cinema) [items addObject:playbackShortcut(controller, @"cinema", @"Cinema lyrics", @"rectangle.inset.filled")];
-        if (creator) [items addObject:playbackShortcut(controller, @"creator", @"TTML Creator", @"square.and.pencil")];
         button.menu = items.count ? [UIMenu menuWithChildren:items] : nil;
         button.showsMenuAsPrimaryAction = NO;
     }
@@ -1274,7 +1127,6 @@ static NSString *clutterItem(UICollectionViewCell *cell) {
     dispatch_once(&once, ^{
         home = @[
             @[@"homePromos", @"Discovery_PromoElementImpl", @"Home_PromoElement"],
-            @[@"", @"Discovery_DJElementKit", @"DJMDCView"],
             @[@"homeEpisodeShelves", @"ActionCardCarouselElement"],
             @[@"homePreviews", @"Discovery_PreviewElementImpl", @"MediumCardAnimatingLayout", @"WatchFeedCarouselEntryPointElement"]
         ];
@@ -1988,7 +1840,7 @@ static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id c
     NSDictionary *track = metadata;
     NSString *format = stringValue(formatType) ?: stringValue(track[@"formatListType"]);
     BOOL hasListenFormat = format.length && format.length < 80 &&
-        [format rangeOfString:@"^(wrapped-[0-9]{4}-|all-time-)"
+        [format rangeOfString:@"^all-time-"
                       options:NSRegularExpressionSearch].location != NSNotFound;
     if (![playlist isEqualToString:@"spotify:playlist:37i9dQZF1CKMFBxUbxRIAg"] && !hasListenFormat) return metadataTitle;
 
@@ -2252,7 +2104,7 @@ static void hookRecordingSearch(void) {
     if (!installMethod(cls, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
 }
 
-static void hookWrappedPlaylistLibrary(void) {
+static void hookTrackLibrary(void) {
     Class cls = NSClassFromString(@"_TtC32ExternalIntegration_ServicesImpl53SPTExternalIntegrationCollectionServiceImplementation");
     SEL selector = NSSelectorFromString(@"_injectDependenciesWithProvider:");
     __block IMP original;
@@ -2363,7 +2215,6 @@ static void hookHardwareKeyboard(void) {
     IMP replacement = imp_implementationWithBlock(^(UIApplication *application, UIEvent *event) {
         if ([NSThread isMainThread] && event.type == UIEventTypePresses && [event isKindOfClass:UIPressesEvent.class]) {
             UIPressesEvent *keyboardEvent = (UIPressesEvent *)event;
-            [LyssnaSpotifyBridge receiveHardwareKeyboardEvent:keyboardEvent];
             NSSet<UIPress *> *presses = keyboardEvent.allPresses;
             UIPress *press = presses.count == 1 ? presses.anyObject : nil;
             UIKey *key = press.key;
@@ -2395,7 +2246,7 @@ static void installLyssna(void) {
         if (usesStateRestrictions) hookArtworkColors();
         if (usesStateRestrictions) {
             hookRecordingSearch();
-            hookWrappedPlaylistLibrary();
+            hookTrackLibrary();
             hookRandomPlaylistSort();
             hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
                 [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];

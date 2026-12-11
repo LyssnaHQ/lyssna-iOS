@@ -48,10 +48,6 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.searchRecordings = search
     }
 
-    @objc(bindWrappedPlaylistLibrary:)
-    static func bindWrappedPlaylistLibrary(_ library: @escaping (String, Bool, @escaping (Int) -> Void) -> Bool) {
-        session.playback.wrappedPlaylistLibrary = library
-    }
 
     @objc(installPlaylistPickerShortcuts:)
     static func installPlaylistPickerShortcuts(_ controller: UIViewController) {
@@ -69,19 +65,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.trackLibrary = library
     }
 
-    @objc(bindDJPrompt:start:)
-    static func bindDJPrompt(_ send: @escaping (String, String) -> Bool, start: @escaping (String) -> Bool) {
-        session.playback.promptDJ = send
-        session.playback.startDJPlaylist = start
-    }
 
-    @objc(isDJPlaylistURI:)
-    static func isDJPlaylistURI(_ uri: String) -> Bool { DJPlaylist.contains(uri) }
 
     @objc(receiveTrack:position:rate:queue:context:)
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
                              context: [String: Any]) {
-        let narrating = context["narrating"] as? Bool ?? false
         let options: HostPlaybackOptions?
         if let shuffle = context["shuffle"] as? Bool, let raw = context["repeat"] as? String,
            let mode = HostPlaybackOptions.RepeatMode(rawValue: raw) {
@@ -91,14 +79,12 @@ final class LyssnaSpotifyBridge: NSObject {
         } else {
             options = nil
         }
-        let current = narrating ? nil : track.flatMap(song)
+        let current = track.flatMap(song)
         let playbackID = context["playback"] as? String
         session.playback.receive(current, time: position, rate: rate,
-                                 queue: queue.compactMap(song), narrating: narrating,
-                                 djActive: context["dj"] as? Bool ?? false, canJumpDJ: context["jump"] as? Bool ?? false,
+                                 queue: queue.compactMap(song),
                                  playbackID: playbackID, hostOptions: options,
-                                 playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI),
-                                 djPromptSession: context["djPromptSession"] as? String)
+                                 playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI))
         session.autoCapture.receive(song: current, position: position, rate: rate, playbackID: playbackID)
         session.creatorRepeat.receive(session.playback)
     }
@@ -119,17 +105,10 @@ final class LyssnaSpotifyBridge: NSObject {
         guard let window = source.viewIfLoaded?.window else { return }
         switch shortcut {
         case "cinema": present(settings: false, in: window, origin: source, modeOverride: .cinema)
-        case "creator":
-            guard session.playback.song != nil else { return }
-            present(settings: false, in: window, origin: source, initialSheet: .creator)
         default: return
         }
     }
 
-    @objc(receiveHardwareKeyboardEvent:)
-    static func receiveHardwareKeyboardEvent(_ event: UIPressesEvent) {
-        CreatorKeyClock.receive(event)
-    }
 
     @objc(openFullscreenFromHardwareKey)
     static func openFullscreenFromHardwareKey() -> Bool {
@@ -234,6 +213,10 @@ final class LyssnaSpotifyBridge: NSObject {
               modals.object(forKey: window)?.presentingViewController == nil,
               let presenter = visiblePresenter(in: window),
               !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+        if atBottom, let screen = UserDefaults.standard.string(forKey: LyssnaPreferences.lastOpenedScreenKey) {
+            present(settings: screen == "settings", in: window, origin: source)
+            return
+        }
         let relay = DismissRelay()
         let root = LyssnaEntryMenu(atBottom: atBottom, close: { relay.dismiss() }) { [weak window, weak source] settings in
             relay.dismiss {
@@ -253,11 +236,12 @@ final class LyssnaSpotifyBridge: NSObject {
     }
 
     private static func present(settings: Bool, in window: UIWindow, origin: UIViewController? = nil,
-                                modeOverride: StageMode? = nil, initialSheet: StageSheet? = nil) {
+                                modeOverride: StageMode? = nil) {
         guard window.windowScene?.activationState == .foregroundActive,
               modals.object(forKey: window)?.presentingViewController == nil,
               let presenter = visiblePresenter(in: window),
               !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+        UserDefaults.standard.set(settings ? "settings" : "lyrics", forKey: LyssnaPreferences.lastOpenedScreenKey)
 
         let relay = DismissRelay()
         let float: () -> Void = { [weak window] in
@@ -271,7 +255,7 @@ final class LyssnaSpotifyBridge: NSObject {
         let hostActions = settings ? [:] : nativeActions(in: window, origin: origin, presenter: presenter, relay: relay)
         let root = LyssnaRoot(session: session, initialScreen: settings ? .settings : .lyrics,
                               onClose: { relay.dismiss() }, onFloat: float, modeOverride: modeOverride,
-                              hostActions: hostActions, initialSheet: initialSheet)
+                              hostActions: hostActions)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller
         controller.view.backgroundColor = .black
@@ -428,13 +412,6 @@ final class LyssnaSpotifyBridge: NSObject {
         }
         if actions[.devices] == nil, !ambiguousHolder, let (control, event) = holderControl {
             actions[.devices] = action(for: control, event: event)
-        }
-        actions[.dj] = { [weak window, weak relay] in
-            relay?.dismiss {
-                guard let window, window.windowScene?.activationState == .foregroundActive,
-                      session.playback.djActive, let url = URL(string: "spotify:internal:aidj:interactivity-container") else { return }
-                UIApplication.shared.open(url)
-            }
         }
         return actions
     }

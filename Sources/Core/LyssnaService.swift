@@ -5,7 +5,6 @@ import Security
 struct LyssnaConfiguration: Codable, Equatable, Sendable {
     var projectKey = ""
     var clientID = ""
-    var spicyKey = ""
     var allowAppleArtwork = false
 
     var lyricsAvailable: Bool { !projectKey.isEmpty }
@@ -22,8 +21,6 @@ struct LyssnaConfiguration: Codable, Equatable, Sendable {
         return LyssnaConfiguration(
             projectKey: projectKey,
             clientID: Bundle.main.object(forInfoDictionaryKey: "LyssnaClientID") as? String ?? "",
-            spicyKey: Bundle.main.object(forInfoDictionaryKey: "LyssnaSpicyKey") as? String
-                ?? "sl_pk_2bickG_gRxepd6CvYUPwUpsMcLWaOE9zJ3mdk9fEF8Y",
             allowAppleArtwork: true
         )
     }
@@ -31,13 +28,9 @@ struct LyssnaConfiguration: Codable, Equatable, Sendable {
     func validated() throws -> Self {
         var value = self
         value.projectKey = value.projectKey.stripped
-        value.spicyKey = value.spicyKey.stripped
         value.clientID = value.clientID.stripped
         guard value.projectKey.isEmpty || Self.isPublicKey(value.projectKey, prefix: "lk_pub_") else {
             throw LyricsServiceError.unavailable("Enter a Lyssna publishable project key beginning with lk_pub_.")
-        }
-        guard value.spicyKey.isEmpty || Self.isPublicKey(value.spicyKey, prefix: "sl_pk_") else {
-            throw LyricsServiceError.unavailable("Enter a Spicy Lyrics publishable key beginning with sl_pk_.")
         }
         guard value.clientID.isEmpty || UUID(uuidString: value.clientID) != nil else {
             throw LyricsServiceError.unavailable("Enter the registered Lyssna client ID.")
@@ -91,7 +84,6 @@ actor LyssnaService {
     private var credentials: Credentials?
     private var projectRevision = 0
     private var accountRevision = 0
-    private var spicyPullStatus: (revision: Int, affected: Bool)?
     private var pendingSignIn: String?
     private var exchangingCode: String?
     private var installationTask: Task<String, Error>?
@@ -113,7 +105,6 @@ actor LyssnaService {
         if resolved.projectKey.stripped.isEmpty || savedKeyDigest == "db6ec14532f8e56cee38f104e64e5a8fdd1ab45fda00c730428b8551e385bb9b" {
             resolved.projectKey = bundled.projectKey
         }
-        if resolved.spicyKey.stripped.isEmpty { resolved.spicyKey = bundled.spicyKey }
         config = resolved
     }
 
@@ -152,10 +143,9 @@ actor LyssnaService {
 
     func configure(_ value: LyssnaConfiguration) throws {
         var updated = try value.validated()
-        if updated.projectKey.isEmpty || updated.spicyKey.isEmpty {
+        if updated.projectKey.isEmpty {
             let bundled = try LyssnaConfiguration.bundled().validated()
             if updated.projectKey.isEmpty { updated.projectKey = bundled.projectKey }
-            if updated.spicyKey.isEmpty { updated.spicyKey = bundled.spicyKey }
         }
         let encoded = try JSONEncoder().encode(updated)
 
@@ -428,50 +418,6 @@ actor LyssnaService {
         return try reply.decode([LyssnaNotification].self).filter { !$0.read }.count
     }
 
-    func shouldShowSpicyPull(for id: UUID, account revision: Int, from notifications: [LyssnaNotification] = []) async throws -> Bool {
-        struct Contribution: Decodable {
-            struct Pull: Decodable {
-                let id: UUID?
-                let author: UUID?
-                enum CodingKeys: String, CodingKey {
-                    case id = "pull_id", author = "author_id"
-                }
-            }
-
-            let pull: Pull?
-        }
-
-        guard revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) else { return false }
-        if notifications.contains(where: \.isSpicyPull) {
-            spicyPullStatus = (revision, true)
-            return true
-        }
-        if let status = spicyPullStatus, status.revision == revision { return status.affected }
-
-        let limit = 200
-        var offset = 0
-        while revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) {
-            try Task.checkCancellation()
-            let reply = try await accountRequest("/v1/users/\(id.uuidString.lowercased())/contributions", query: [
-                .init(name: "limit", value: String(limit)), .init(name: "offset", value: String(offset))
-            ])
-            try Task.checkCancellation()
-            guard revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) else { return false }
-            try requireSuccess(reply, fallback: "Couldn’t check contributions.")
-            let page = try reply.decode([Contribution].self)
-            if page.contains(where: { $0.pull?.id == SpicyPullNotice.id && $0.pull?.author == id }) {
-                spicyPullStatus = (revision, true)
-                return true
-            }
-            if let status = spicyPullStatus, status.revision == revision { return status.affected }
-            if page.count < limit {
-                spicyPullStatus = (revision, false)
-                return false
-            }
-            offset += limit
-        }
-        return false
-    }
 
     func reviewIdentity() async throws -> (LyssnaProfile, Int) {
         let revision = accountRevision

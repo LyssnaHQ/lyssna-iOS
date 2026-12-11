@@ -4,7 +4,7 @@
 
 # Lyssna for iOS
 
-**Word-synced lyrics, a TTML editor, and a quieter Now Playing for Spotify.**
+**Word-synced lyrics and a quieter Now Playing for Spotify.**
 
 For iPhone and iPad · iOS 17 and later
 
@@ -22,10 +22,9 @@ For iPhone and iPad · iOS 17 and later
 
 - **Follow every word.** Read word- and line-synced lyrics in Now Playing, fullscreen, Cinema, the iPad sidebar, or floating captions. Tap a line to seek. Read translations, romanization, and credits alongside duets and backing vocals.
 - **Make the stage yours.** Pin effects, animator presets, and font or word-filter controls. Show translations and romanization inline or in place of the original lyrics. Tune artwork, motion, typography, and per-song timing. Supported tracks can show Spotify Canvas or Apple Music motion covers.
-- **Create and review a sync.** Time lines, words, and syllables in TTML Creator. Use a local audio file or record app audio where ReplayKit permits it. Review with a waveform or spectrogram, save drafts, and export TTML. Signed-in contributors can submit syncs and follow feedback from their Lyssna account.
+- **Review submitted lyrics.** Preview submitted revisions and review them from a Lyssna account with review access. The TTML editor lives on the `ttml-editor` branch.
 - **Bring your own lyrics.** Import TTML, XML, LRC, and compatible Lyssna for Windows JSON. Keep a file for one load, one session, or future playback. Bulk import files and transfer compatible settings and saved lyrics from desktop builds.
 - **Clear the clutter.** Hide selected promos, episode shelves, and Now Playing cards. Copy clean links, track IDs, or embed code from Spotify share sheets. Customize your Spotify Connect device name or add its picker to the lyrics stage.
-- **Read Wrapped recaps.** Open a Lyssna Wrapped JSON file to view stories, tracks, artist cards, and quizzes in Settings.
 
 Open **Lyrics** from Now Playing. Open **Lyssna** from Spotify’s profile or settings pages to manage effects, sources, and declutter options. Spotify handles playback, accounts, and subscriptions.
 
@@ -69,11 +68,11 @@ Sign and install the resulting IPA with your sideloading setup. The IPA targets 
 
 ## Lyric sources
 
-Automatic selection starts with Lyssna community lyrics. Apple Music word sync takes priority over Spicy Lyrics community syncs. When Lyssna’s Apple Music lookup gives no result, Spicy Lyrics can supply an Apple Music fallback. Unison supplies community syncs with curator credits. Reorder providers, compare eligible Lyssna and Apple Music versions, and choose whether to allow uncurated or model-timed lyrics under **Lyssna settings › Sources**.
+Automatic selection starts with Lyssna community lyrics. Unison supplies community syncs with curator credits. Reorder providers, compare eligible Lyssna and Apple Music versions, and choose whether to allow uncurated or model-timed lyrics under **Lyssna settings › Sources**.
 
 Spotify lyrics become available when Spotify loads them. LRCLIB accepts song metadata, lrc.red looks up recordings by ISRC, and the opt-in Netease source uses a third-party proxy. [LRCLIB API](https://lrclib.net/docs)
 
-Lyssna and Spicy Lyrics use bundled publishable keys. Set a different key under **Account and providers**. Lyssna sign-in and Creator submissions require a registered OAuth client with the `https://lyssna.org/connect/code` callback. [Spicy Lyrics key documentation](https://developers.spicylyrics.org/docs/keys)
+Lyssna uses a bundled publishable key. Set a different key under **Account and providers**. Lyssna sign-in requires a registered OAuth client with the `https://lyssna.org/connect/code` callback.
 
 ## Credits
 

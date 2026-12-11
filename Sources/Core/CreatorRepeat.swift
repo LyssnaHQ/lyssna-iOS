@@ -30,7 +30,7 @@ import Observation
             attemptedSong = nil
             unavailable = false
         }
-        guard let song = playback.song, !playback.narrating, let options = playback.hostOptions else { return }
+        guard let song = playback.song, let options = playback.hostOptions else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if !recoveryChecked {
             recoveryChecked = true

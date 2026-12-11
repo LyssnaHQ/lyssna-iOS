@@ -317,9 +317,9 @@ struct LyricContributor: Codable, Equatable, Sendable {
 }
 
 enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
-    case local, lyssna, apple, spicy, spotify, lrcred, lrclib, netease, unison
+    case local, lyssna, apple, spotify, lrcred, lrclib, netease, unison
 
-    static let defaultOrder: [Self] = [.lyssna, .spicy, .apple, .unison, .local, .spotify, .lrcred, .lrclib, .netease]
+    static let defaultOrder: [Self] = [.lyssna, .apple, .unison, .local, .spotify, .lrcred, .lrclib, .netease]
 
     var id: Self { self }
 
@@ -328,7 +328,6 @@ enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
         case .local: return "Imported lyrics"
         case .lyssna: return "Lyssna Lyrics"
         case .apple: return "Apple Music"
-        case .spicy: return "Spicy Lyrics"
         case .spotify: return "Spotify"
         case .lrcred: return "lrc.red"
         case .lrclib: return "LRCLIB"
@@ -342,7 +341,6 @@ enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
         case .local: return "Files on this device"
         case .lyssna: return "Approved community syncs · sends Spotify ID or ISRC"
         case .apple: return "Apple Music syncs · sends ISRC or song metadata"
-        case .spicy: return "Community syncs · sends Spotify ID"
         case .spotify: return "Lyrics Spotify loads in this session"
         case .lrcred: return "Word sync · sends ISRC"
         case .lrclib: return "Line sync · sends title, artist, album and duration"

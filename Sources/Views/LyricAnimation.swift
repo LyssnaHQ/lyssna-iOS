@@ -1,4 +1,5 @@
 import SwiftUI
+import UIKit
 
 struct OffscreenAnimationVisibility: ViewModifier {
     @Binding var visible: Bool
@@ -19,18 +20,18 @@ struct LyricPlaybackTimeline<Content: View>: View {
     var animatesWhilePaused = false
     @ViewBuilder let content: (TimeInterval) -> Content
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var phase
     @State private var settling = false
-    @State private var visible = true
+    @State private var clock = LyricFrameClock()
 
     var body: some View {
         let fps = reduceMotion ? 15 : min(60, max(15, framesPerSecond))
-        let paused = phase != .active || !visible || (!playing && !settling && (!animatesWhilePaused || reduceMotion))
-        TimelineView(.animation(minimumInterval: 1 / Double(fps),
-                                paused: paused)) { _ in
-            content(ProcessInfo.processInfo.systemUptime)
+        let paused = !playing && !settling && (!animatesWhilePaused || reduceMotion)
+        content(paused ? ProcessInfo.processInfo.systemUptime : clock.uptime)
+        .background {
+            LyricDisplayLink(clock: clock, framesPerSecond: fps, paused: paused)
+                .frame(width: 0, height: 0)
+                .accessibilityHidden(true)
         }
-        .modifier(OffscreenAnimationVisibility(visible: $visible))
         .task(id: playing) {
             if playing {
                 settling = !reduceMotion
@@ -38,6 +39,60 @@ struct LyricPlaybackTimeline<Content: View>: View {
                 try? await Task.sleep(for: .seconds(1.2))
                 if !Task.isCancelled { settling = false }
             }
+        }
+    }
+}
+
+@MainActor @Observable private final class LyricFrameClock {
+    var uptime = ProcessInfo.processInfo.systemUptime
+}
+
+private struct LyricDisplayLink: UIViewRepresentable {
+    let clock: LyricFrameClock
+    let framesPerSecond: Int
+    let paused: Bool
+
+    func makeUIView(context: Context) -> ClockView { ClockView() }
+
+    func updateUIView(_ view: ClockView, context: Context) {
+        view.configure(clock: clock, framesPerSecond: framesPerSecond, paused: paused)
+    }
+
+    static func dismantleUIView(_ view: ClockView, coordinator: ()) { view.stop() }
+
+    final class ClockView: UIView {
+        private weak var clock: LyricFrameClock?
+        private var displayLink: CADisplayLink?
+        private var framesPerSecond = 60
+        private var paused = true
+
+        func configure(clock: LyricFrameClock, framesPerSecond: Int, paused: Bool) {
+            self.clock = clock
+            self.framesPerSecond = framesPerSecond
+            self.paused = paused
+            updateLink()
+        }
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            updateLink()
+        }
+
+        private func updateLink() {
+            guard window != nil, !paused else { stop(); return }
+            if displayLink == nil {
+                let link = CADisplayLink(target: self, selector: #selector(tick))
+                link.add(to: .main, forMode: .common)
+                displayLink = link
+            }
+            displayLink?.preferredFramesPerSecond = framesPerSecond
+        }
+
+        @objc private func tick() { clock?.uptime = ProcessInfo.processInfo.systemUptime }
+
+        func stop() {
+            displayLink?.invalidate()
+            displayLink = nil
         }
     }
 }

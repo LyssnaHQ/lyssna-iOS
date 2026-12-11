@@ -95,7 +95,6 @@ struct LyssnaSettings: Codable, Equatable {
     var pinnedPickers = Set<LyricQuickPicker>()
     var romanizationBelow = true
     var romajiAsWritten = true
-    var discordCreditUsernames = false
     var translationBelow = true
     var onlineLyricTranslations = false
     var sourceOrder = LyricSource.defaultOrder
@@ -250,13 +249,12 @@ struct LyssnaSettings: Codable, Equatable {
         pinnedPickers = value(.pinnedPickers, pinnedPickers)
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
         romajiAsWritten = value(.romajiAsWritten, romajiAsWritten)
-        discordCreditUsernames = value(.discordCreditUsernames, discordCreditUsernames)
         translationBelow = value(.translationBelow, translationBelow)
         onlineLyricTranslations = value(.onlineLyricTranslations, onlineLyricTranslations)
-        sourceOrder = value(.sourceOrder, sourceOrder)
+        sourceOrder = value(.sourceOrder, sourceOrder.map(\.rawValue)).compactMap(LyricSource.init(rawValue:))
         if sourceOrder == LyricSource.allCases.filter({ $0 != .unison }) { sourceOrder = LyricSource.defaultOrder }
-        disabledSources = value(.disabledSources, disabledSources)
-        preferredSources = value(.preferredSources, preferredSources)
+        disabledSources = Set(value(.disabledSources, disabledSources.map(\.rawValue)).compactMap(LyricSource.init(rawValue:)))
+        preferredSources = value(.preferredSources, preferredSources.mapValues(\.rawValue)).compactMapValues(LyricSource.init(rawValue:))
         displayUncuratedLyrics = value(.displayUncuratedLyrics, displayUncuratedLyrics)
         autoMatchLocalRecordings = value(.autoMatchLocalRecordings, autoMatchLocalRecordings)
         allowLrcRedModelTiming = value(.allowLrcRedModelTiming, allowLrcRedModelTiming)
@@ -343,7 +341,7 @@ final class LyssnaPreferences: ObservableObject {
     static let fullscreenModeKey = "Lyssna.stage.lastFullscreenMode"
     static let playbackLyricsButtonKey = "Lyssna.playbar.lyrics"
     static let playbackCinemaKey = "Lyssna.playbar.cinema"
-    static let playbackCreatorKey = "Lyssna.playbar.creator"
+    static let lastOpenedScreenKey = "Lyssna.lastOpenedScreen"
     static let pauseCoverArtKey = "Lyssna.performance.pauseCoverArt"
     static let pauseOffscreenKey = "Lyssna.performance.pauseOffscreen"
     private let defaults: UserDefaults
@@ -370,7 +368,8 @@ final class LyssnaPreferences: ObservableObject {
         var fresh = LyssnaSettings()
         if keepingPresets { fresh.motionPresets = values.motionPresets }
         values = fresh
-        for key in [Self.settingsPageKey, Self.settingsScrollKey, Self.fullscreenModeKey, Self.playbackLyricsButtonKey, Self.playbackCinemaKey, Self.playbackCreatorKey,
+        for key in [Self.settingsPageKey, Self.settingsScrollKey, Self.fullscreenModeKey,
+                    Self.playbackLyricsButtonKey, Self.playbackCinemaKey, Self.lastOpenedScreenKey,
                     ConnectPreferences.nameKey, ConnectPreferences.airPlayKey, ConnectPreferences.pickerKey] {
             defaults.removeObject(forKey: key)
         }
@@ -494,7 +493,6 @@ enum DesktopPreferences {
             "lyrics_apple_sync_preference": settings.syncPreference.rawValue,
             "romanization_below": settings.romanizationBelow,
             "romaji_as_written": settings.romajiAsWritten,
-            "lyrics_discord_usernames": settings.discordCreditUsernames,
             "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
             "lyrics_early_scroll_ms": settings.followLead * 1_000,
@@ -581,7 +579,6 @@ enum DesktopPreferences {
         }
         if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
         if let written = values["romaji_as_written"] as? Bool { settings.romajiAsWritten = written }
-        if let usernames = values["lyrics_discord_usernames"] as? Bool { settings.discordCreditUsernames = usernames }
         if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {
             settings.followLead = 0

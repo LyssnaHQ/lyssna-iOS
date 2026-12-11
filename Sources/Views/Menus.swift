@@ -35,7 +35,6 @@ struct SettingsScreen: View {
     @AppStorage(LyssnaPreferences.settingsPageKey) private var lastPage = ""
     @AppStorage(LyssnaPreferences.playbackLyricsButtonKey) private var playbackLyricsButton = true
     @AppStorage(LyssnaPreferences.playbackCinemaKey) private var playbackCinema = true
-    @AppStorage(LyssnaPreferences.playbackCreatorKey) private var playbackCreator = true
     @State private var selection = SettingsPage.appearance
     @State private var compactPath = [SettingsPage]()
     @State private var filter = ""
@@ -152,7 +151,7 @@ struct SettingsScreen: View {
     private func page(_ page: SettingsPage) -> some View {
         pageContents(page)
             .background {
-                if preferences.values.rememberSettingsPage, page != .wrapped {
+                if preferences.values.rememberSettingsPage {
                     SettingsScrollPosition(page: page.rawValue).allowsHitTesting(false)
                 }
             }
@@ -172,7 +171,6 @@ struct SettingsScreen: View {
         case .connect: ConnectSettingsScreen()
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
-        case .wrapped: WrappedScreen(session: session)
         case .playlists: PlaylistOrderScreen(session: session)
         case .advanced: advanced
         }
@@ -185,7 +183,6 @@ struct SettingsScreen: View {
         case diagnostics = "Diagnostics"
         case connect = "Spotify Connect"
         case account = "Account and providers", transfer = "Settings transfer"
-        case wrapped = "Wrapped"
         case playlists = "Playlist order"
         case advanced = "Advanced"
         var id: Self { self }
@@ -210,7 +207,6 @@ struct SettingsScreen: View {
             case .connect: return "hifispeaker"
             case .account: return "person.crop.circle"
             case .transfer: return "arrow.left.arrow.right"
-            case .wrapped: return "sparkles.tv"
             case .playlists: return "shuffle"
             case .advanced: return "gearshape.2"
             }
@@ -228,7 +224,6 @@ struct SettingsScreen: View {
             case .account: return rawValue + " sign in keys submissions feedback review"
             case .diagnostics: return rawValue + " logs activity"
             case .transfer: return rawValue + " backup export import desktop"
-            case .wrapped: return rawValue + " recap stories"
             case .playlists: return rawValue + " shuffle random sort tracks music"
             case .advanced: return rawValue + " reset defaults hidden remember navigation"
             }
@@ -238,7 +233,7 @@ struct SettingsScreen: View {
     private var advanced: some View {
         LyssnaList {
             if !session.preview {
-                LyssnaSection("Creator") {
+                LyssnaSection("Recording") {
                     NavigationLink("Auto Record") { CreatorAutoRecordScreen(session: session) }
                 }
             }
@@ -308,7 +303,7 @@ struct SettingsScreen: View {
     private func confirmReset(data: Bool) {
         settingsPrompt = LyssnaPrompt(
             title: data ? "Reset settings and lyrics data?" : "Restore default settings?",
-            message: data ? "Deletes saved lyric files, Creator drafts, recordings, animated covers, Wrapped recaps, and animator presets from this device."
+            message: data ? "Deletes saved lyric files, recordings, animated covers, and animator presets from this device."
                           : "Restores Lyssna preferences and Spotify controls. Saved lyrics, drafts, and presets stay available.",
             button: "Reset", cancel: "Cancel", destructive: data
         ) {
@@ -444,7 +439,6 @@ struct SettingsScreen: View {
                     }
                 }
                 settingToggle("lyrics_credits_follow", "Credits follow lyric alignment", isOn: $preferences.values.creditsFollowLyrics)
-                settingToggle("lyrics_discord_usernames", "Discord usernames in Spicy Lyrics credits", isOn: $preferences.values.discordCreditUsernames)
                 settingToggle("lyrics_line_hover", "Highlight lyrics on pointer hover", isOn: $preferences.values.showLyricHover)
                 settingToggle("lyrics_skeleton", "Show loading animation", isOn: $preferences.values.showLoadingLyrics)
                 settingToggle("lyrics_no_lyrics_notice", "Show unavailable lyrics notice", isOn: $preferences.values.showUnavailableLyrics)
@@ -692,7 +686,6 @@ struct SettingsScreen: View {
                 Toggle("Show Lyssna microphone in Now Playing", isOn: $playbackLyricsButton)
                 if playbackLyricsButton {
                     Toggle("Cinema shortcut", isOn: $playbackCinema)
-                    Toggle("TTML Creator shortcut", isOn: $playbackCreator)
                 }
             } header: {
                 Text("Playback buttons")
@@ -961,7 +954,7 @@ struct TrackScreen: View {
                 if let document = session.lyricsForDisplay(session.preferences.values) {
                     LyssnaSection("Lyrics credits") {
                         LyricCredits(document: document, interfaceFont: session.preferences.values.effectiveInterfaceFont,
-                                     playback: session.playback, discordUsernames: session.preferences.values.discordCreditUsernames)
+                                     playback: session.playback)
                     }
                 } else if !session.preview, session.state == .unavailable,
                           let song = session.playback.song, song.spotifyID != nil {

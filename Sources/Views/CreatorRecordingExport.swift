@@ -45,7 +45,7 @@ struct CreatorRecordingExport: ViewModifier {
                     let embedded = current.song.flatMap { LocalArtwork.shared.submissionPNG(for: $0) }
                     let fields: [TTMLMetadataField]
                     if let song = current.song {
-                        fields = (try? await session.creatorSpotifyFields(for: song)) ?? TTMLMetadataField.spotifyFields(for: song)
+                        fields = (try? await session.spotifyMetadata(for: song)) ?? TTMLMetadataField.spotifyFields(for: song)
                     } else {
                         fields = []
                     }

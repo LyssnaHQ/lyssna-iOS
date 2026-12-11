@@ -5,7 +5,6 @@ actor RemoteLyrics {
     private let lyssna: LyssnaService
     private let http = LyricsHTTP()
     private var retryAfter = [LyricSource: Date]()
-    private var lastSpicyKey: String?
     private var recordingCodeCache = [String: (codes: [String], expires: Date)]()
     private var communityRequests = [URL: Task<LyricsHTTP.Reply?, any Error>]()
     private var winterCache = [URL: (schedule: WinterSchedule?, expires: Date)]()
@@ -22,7 +21,6 @@ actor RemoteLyrics {
         case .local, .spotify: return nil
         case .lyssna: document = try await community(for: song, uncurated: uncurated)
         case .apple: document = try await apple(for: song)
-        case .spicy: document = try await spicy(for: song)
         case .lrcred: document = try await lrcRed(for: song, modelTiming: modelTiming)
         case .lrclib: document = try await lrcLib(for: song)
         case .netease: document = try await netease(for: song)
@@ -389,61 +387,6 @@ actor RemoteLyrics {
         return document
     }
 
-    private func spicy(for song: Song) async throws -> LyricDocument? {
-        let config = await lyssna.configuration()
-        guard !config.spicyKey.isEmpty, let id = song.spotifyID ?? song.recordingCode else { return nil }
-        if lastSpicyKey != config.spicyKey {
-            lastSpicyKey = config.spicyKey
-            retryAfter[.spicy] = nil
-        }
-        let url = LyricsHTTP.url(host: "api.spicylyrics.org", path: "/v1/lyrics/\(id)")
-        guard let reply = try await request(url, source: .spicy, headers: [
-            "Authorization": "Bearer \(config.spicyKey)", "Accept": "application/json"
-        ]), await lyssna.configuration().spicyKey == config.spicyKey else { return nil }
-        let envelope = try reply.decode(SpicyReply.self)
-        guard let payload = envelope.body, envelope.status == nil || envelope.status == 200,
-              song.spotifyID == nil || payload.id == song.spotifyID else { return nil }
-
-        var document = LyricDocument(source: .spicy)
-        switch payload.source {
-        case "spicy_lyrics":
-            let uploader = payload.attribution?.uploader?.link(role: "Uploader")
-                ?? payload.legacyAttribution?.uploader?.link(role: "Uploader")
-            let maker = payload.attribution?.maker?.link(role: "Maker")
-                ?? payload.legacyAttribution?.maker?.link(role: "Maker")
-            document.credit = "Spicy Lyrics"
-            document.creditLinks = [uploader, maker].compactMap { $0 }
-        case "apple_music":
-            document.upstreamSource = .apple
-            document.credit = "Apple Music (via Spicy Lyrics)"
-        case "spotify":
-            document.upstreamSource = .spotify
-            document.credit = "Spotify via Spicy Lyrics"
-        default: return nil
-        }
-        document.writers = (payload.writers ?? payload.legacyWriters ?? []).compactMap(\.name)
-        if payload.type == "Instrumental" {
-            document.instrumental = true
-            return document
-        }
-        document.timing = payload.type == "Syllable" ? .word : payload.type == "Line" ? .line : .text
-        for entry in payload.content ?? payload.lines ?? [] where entry.type != "Interlude" {
-            let singer: Singer = entry.oppositeAligned == true ? .duet : .lead
-            let lead = (entry.lead ?? entry.vocal).line(singer: singer, backing: false, defaults: entry.vocal)
-            if let lead { document.lines.append(lead) }
-            for vocal in entry.background ?? [] {
-                if var line = vocal.line(singer: singer, backing: true, defaults: entry.vocal) {
-                    line.backingFor = lead?.id
-                    document.lines.append(line)
-                }
-            }
-        }
-        if document.timing == .text, document.lines.isEmpty, let text = payload.text {
-            document.lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-                .prefix(4_000).map { LyricLine(text: String($0)) }
-        }
-        return document.prepared(for: song.duration)
-    }
 
     private func request(
         _ url: URL, source: LyricSource, headers: [String: String] = [:]
@@ -456,9 +399,6 @@ actor RemoteLyrics {
             throw LyricsServiceError.rateLimited
         }
         guard reply.succeeded else {
-            if source == .spicy, [401, 403].contains(reply.status) {
-                retryAfter[source] = reply.retryDate(fallback: 300)
-            }
             throw LyricsServiceError.rejected(source.title, status: reply.status)
         }
         return reply
@@ -591,170 +531,6 @@ private struct NeteaseLyricsReply: Decodable {
     var romalrc: Text?
 }
 
-private struct SpicyReply: Decodable {
-    var body: Payload?
-    var status: Int?
-
-    enum CodingKeys: String, CodingKey { case body = "Body", status = "Status" }
-
-    struct Payload: Decodable {
-        var id: String?
-        var source: String?
-        var type: String?
-        var text: String?
-        var content: [Entry]?
-        var lines: [Entry]?
-        var writers: [Writer]?
-        var legacyWriters: [Writer]?
-        var attribution: Attribution?
-        var legacyAttribution: Attribution?
-
-        enum CodingKeys: String, CodingKey {
-            case id, source, type = "Type", text = "Text", content = "Content", lines = "Lines"
-            case writers = "SongWriters", legacyWriters = "Songwriters"
-            case attribution = "UploadAttribution", legacyAttribution = "TTMLUploadMetadata"
-        }
-    }
-
-    struct Writer: Decodable {
-        var name: String?
-
-        init(from decoder: Decoder) throws {
-            if let text = try? decoder.singleValueContainer().decode(String.self) {
-                name = text
-            } else {
-                name = try decoder.container(keyedBy: CodingKeys.self).decodeIfPresent(String.self, forKey: .name)
-            }
-        }
-
-        enum CodingKeys: String, CodingKey { case name }
-    }
-
-    struct Attribution: Decodable {
-        var uploader: Person?
-        var maker: Person?
-
-        enum CodingKeys: String, CodingKey { case uploader = "Uploader", maker = "Maker" }
-    }
-
-    struct Person: Decodable {
-        var id: String?
-        var username: String?
-        var discord: String?
-        var displayName: String?
-        var url: URL?
-        var avatar: String?
-        var avatarUrl: String?
-        var avatarURL: String?
-
-        enum CodingKeys: String, CodingKey {
-            case id, username, discord, displayName, url, avatar, avatarUrl
-            case avatarURL = "avatar_url"
-        }
-
-        func link(role: String) -> LyricCreditLink? {
-            let label = displayName ?? username ?? id
-            let allowedURL = url.flatMap { url in
-                url.scheme == "https" && url.host?.lowercased() == "spicylyrics.org"
-                    && url.user == nil && url.password == nil && url.port == nil ? url : nil
-            }
-            let profile = allowedURL ?? id.flatMap { id in
-                id.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) != nil
-                    ? LyricsHTTP.url(host: "spicylyrics.org", path: "/uid/\(id)") : nil
-            }
-            guard let label, !label.stripped.isEmpty, let profile else { return nil }
-            let portrait = avatarURL ?? avatarUrl ?? avatar
-            let image = CreditPortrait.url(portrait) ?? discordAvatar(portrait)
-            return LyricCreditLink(name: label.stripped, url: profile, role: role, avatarURL: image,
-                                   discordID: id, discordUsername: discord)
-        }
-
-        private func discordAvatar(_ value: String?) -> URL? {
-            guard let id, id.range(of: #"^[0-9]{1,24}$"#, options: .regularExpression) != nil,
-                  let value, value.range(of: #"^(?:a_)?[a-fA-F0-9]{1,64}$"#, options: .regularExpression) != nil else { return nil }
-            return LyricsHTTP.url(host: "cdn.discordapp.com", path: "/avatars/\(id)/\(value).webp",
-                                  query: [.init(name: "size", value: "64")])
-        }
-    }
-
-    struct Entry: Decodable {
-        var type: String?
-        var oppositeAligned: Bool?
-        var lead: Vocal?
-        var background: [Vocal]?
-        var vocal: Vocal
-
-        init(from decoder: Decoder) throws {
-            if let text = try? decoder.singleValueContainer().decode(String.self) {
-                vocal = Vocal(text: text)
-                return
-            }
-            let fields = try decoder.container(keyedBy: CodingKeys.self)
-            type = try fields.decodeIfPresent(String.self, forKey: .type)
-            oppositeAligned = try fields.decodeIfPresent(Bool.self, forKey: .oppositeAligned)
-            lead = try fields.decodeIfPresent(Vocal.self, forKey: .lead)
-            background = try fields.decodeIfPresent([Vocal].self, forKey: .background)
-            vocal = try Vocal(from: decoder)
-        }
-
-        enum CodingKeys: String, CodingKey {
-            case type = "Type", oppositeAligned = "OppositeAligned", lead = "Lead", background = "Background"
-        }
-    }
-
-    struct Vocal: Decodable {
-        var text: String?
-        var start: Double?
-        var end: Double?
-        var translation: String?
-        var romanization: String?
-        var syllables: [Syllable]?
-
-        enum CodingKeys: String, CodingKey {
-            case text = "Text", start = "StartTime", end = "EndTime", translation = "TranslatedText"
-            case romanization = "TransliteratedText", syllables = "Syllables"
-        }
-
-        func line(singer: Singer, backing: Bool, defaults: Vocal) -> LyricLine? {
-            let start = max(self.start ?? defaults.start ?? 0, 0)
-            let end = max(self.end ?? defaults.end ?? start, start)
-            let parts = (syllables ?? []).filter { !($0.text ?? "").stripped.isEmpty }
-            let words = parts.enumerated().map { index, part in
-                let beginsWord = index > 0 && parts[index - 1].joinsForward != true
-                let text = (beginsWord ? " " : "") + (part.text ?? "")
-                let wordStart = max(part.start ?? start, 0)
-                return LyricWord(text: text, start: wordStart, end: max(part.end ?? end, wordStart))
-            }
-            let joined = words.map(\.text).joined()
-            let text = joined.isEmpty ? (self.text ?? (backing ? nil : defaults.text) ?? "") : joined
-            guard !text.stripped.isEmpty else { return nil }
-            let reading = parts.enumerated().map { index, part in
-                let previous = index > 0 ? parts[index - 1] : nil
-                let separator = previous != nil && (previous?.readingJoinsForward ?? previous?.joinsForward) != true ? " " : ""
-                return separator + (part.reading ?? "")
-            }.joined().stripped
-            return LyricLine(
-                text: text, start: words.first?.start ?? start, end: words.last?.end ?? end, words: words,
-                translation: translation ?? "", romanization: romanization ?? reading,
-                singer: singer, backing: backing
-            )
-        }
-    }
-
-    struct Syllable: Decodable {
-        var text: String?
-        var start: Double?
-        var end: Double?
-        var joinsForward: Bool?
-        var reading: String?
-        var readingJoinsForward: Bool?
-
-        enum CodingKeys: String, CodingKey {
-            case text = "Text", start = "StartTime", end = "EndTime", joinsForward = "IsPartOfWord"
-            case reading = "TransliteratedText", readingJoinsForward = "TransliteratedIsPartOfWord"
-        }
-    }
-}
 
 private struct UnisonReply: Decodable {
     var success: Bool?

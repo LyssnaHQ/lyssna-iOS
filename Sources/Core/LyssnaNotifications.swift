@@ -47,8 +47,7 @@ struct LyssnaNotification: Decodable, Identifiable, Sendable {
         case "link_proposal.rejected": return "Link proposal rejected"
         case "submission.pending", "submission.created": return "Sync awaiting review"
         case "tier.changed": return "Tier changed"
-        case "lyrics.pulled": return isSpicyPull ? "Request a copy of your Spicy Lyrics sync" : "Sync removed"
-        case "spicy.pull.available": return "Spicy Lyrics sync available"
+        case "lyrics.pulled": return "Sync removed"
         default: return "Lyssna activity"
         }
     }
@@ -85,7 +84,6 @@ struct LyssnaNotification: Decodable, Identifiable, Sendable {
     }
 
     var siteURL: URL? {
-        if isSpicyPull { return SpicyPullNotice.requestURL }
         if let id = payload?.submissionID {
             return LyricsHTTP.url(host: "lyssna.org", path: "/submission",
                                   query: [.init(name: "id", value: id.uuidString.lowercased())])
@@ -94,31 +92,8 @@ struct LyssnaNotification: Decodable, Identifiable, Sendable {
         return nil
     }
 
-    var isSpicyPull: Bool { kind == "lyrics.pulled" && payload?.pullID == SpicyPullNotice.id }
 }
 
-enum SpicyPullNotice {
-    static let id = UUID(uuidString: "01a251fa-638f-7758-a7c5-f61436211478")!
-    static let requestURL = LyricsHTTP.url(host: "lyssna.org", path: "/spicy-email-request-generate")
-    static let title = "Request copies of your Spicy Lyrics syncs"
-    static let message = "Some TTML syncs on your Lyssna profile were pulled at the request of Spicy Lyrics. Open the request form to prepare an email asking for copies of your syncs."
-
-    static func profileURL(for account: UUID) -> URL {
-        LyricsHTTP.url(host: "lyssna.org", path: "/u/\(account.uuidString.lowercased())")
-    }
-
-    private static func dismissalKey(for account: UUID) -> String {
-        "Lyssna.spicyPull.\(id.uuidString.lowercased()).\(account.uuidString.lowercased())"
-    }
-
-    static func wasDismissed(for account: UUID) -> Bool {
-        UserDefaults.standard.bool(forKey: dismissalKey(for: account))
-    }
-
-    static func dismiss(for account: UUID) {
-        UserDefaults.standard.set(true, forKey: dismissalKey(for: account))
-    }
-}
 
 struct LyssnaNotificationPage: Sendable {
     let entries: [LyssnaNotification]

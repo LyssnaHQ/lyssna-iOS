@@ -273,7 +273,7 @@ import UIKit
 
     private func skipSavedSong(_ song: Song, playbackID: String?) {
         guard editorCount == 0, skipComplete, let playback, playback.song?.uri == song.uri,
-              playback.playing, !playback.narrating,
+              playback.playing,
               playback.hostOptions?.repeatMode != .track,
               playbackID == nil || playback.hostPlaybackID == nil || playback.hostPlaybackID == playbackID else { return }
         if skipContext != playback.playlistURI {
@@ -423,7 +423,7 @@ struct CreatorAutoRecordScreen: View {
                     ))
                     if capture.awaitingRestart {
                         Button("Restart song to record again", systemImage: "backward.end") { capture.restartAfterDeletion() }
-                            .disabled(session.playback.seekAction == nil || session.playback.narrating)
+                            .disabled(session.playback.seekAction == nil)
                     } else if capture.recordingSong == nil {
                         Text("Waiting for Spotify playback").foregroundStyle(.secondary)
                     }
@@ -445,7 +445,7 @@ struct CreatorAutoRecordScreen: View {
                                 _ = session.playback.seek(target)
                             }
                         }
-                        .disabled(session.playback.narrating || session.playback.seekAction == nil)
+                        .disabled(session.playback.seekAction == nil)
                     }
                     if !savedTakes.isEmpty {
                         Button("Delete current song’s recordings", systemImage: "trash", role: .destructive) {

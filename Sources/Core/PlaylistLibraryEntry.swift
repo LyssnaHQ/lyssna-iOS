@@ -17,12 +17,32 @@ struct PlaylistLibraryEntry: Identifiable {
         guard folder || PlaylistTrack.playlistURI(uri) != nil else { return nil }
         self.uri = uri
         self.title = title
-        artwork = WrappedRecap.media(row["image"])
+        artwork = Self.media(row["image"])
         isFolder = folder
     }
 
     static func isFolderURI(_ uri: String) -> Bool {
         uri.utf8.count <= 256 && uri.wholeMatch(of: #/spotify:user:[^:\s]+:folder:[a-zA-Z0-9_-]+/#) != nil
+    }
+
+    private static func media(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 500 else { return nil }
+        if value.hasPrefix("spotify:image:") {
+            let image = value.dropFirst("spotify:image:".count)
+            guard image.wholeMatch(of: #/[A-Fa-f0-9]+/#) != nil else { return nil }
+            return LyricsHTTP.url(host: "i.scdn.co", path: "/image/\(image)")
+        }
+        if value.hasPrefix("spotify:mosaic:") {
+            let image = value.dropFirst("spotify:mosaic:".count).replacingOccurrences(of: ":", with: "")
+            guard image.wholeMatch(of: #/[A-Fa-f0-9]{160}/#) != nil else { return nil }
+            return LyricsHTTP.url(host: "mosaic.scdn.co", path: "/640/\(image)")
+        }
+        guard let url = URL(string: value), url.scheme == "https", let host = url.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        if host == "scdn.co" || host.hasSuffix(".scdn.co") ||
+            host == "spotifycdn.com" || host.hasSuffix(".spotifycdn.com") ||
+            host == "spotify.com" || host.hasSuffix(".spotify.com") { return url }
+        return nil
     }
 }
 

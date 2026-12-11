@@ -370,7 +370,6 @@ struct SubmissionDetailScreen: View {
     @State private var decisionNotice: SubmissionNotice?
     @State private var visible = false
     @State private var seekRequest: SeekRequest?
-    @State private var editing: Edit?
     @State private var correction: SubmissionLyricDraft?
     @State private var pendingCorrection: ReviewCorrectionDraft?
     @State private var correctionExport: LyssnaFile?
@@ -378,14 +377,6 @@ struct SubmissionDetailScreen: View {
     @State private var quotedDraft: ReviewQuoteDestination?
     @FocusState private var focusedDraft: ReviewQuoteDestination?
 
-    private struct Edit: Identifiable {
-        let id = UUID()
-        let song: Song
-        let head: UUID
-        let original: LyricDocument
-        let source: Data
-        let document: LyricDocument
-    }
 
     private struct SeekRequest: Equatable {
         let id = UUID()
@@ -446,19 +437,15 @@ struct SubmissionDetailScreen: View {
                     .disabled(account == nil)
                 }
                 if !reviewing, submission.canResubmit, account != nil {
-                    if session != nil {
-                        Button(correction == nil ? "Revise in TTML Creator" : "Continue editing revision",
-                               systemImage: "square.and.pencil", action: openCorrection)
-                    }
                     if let correction, let head = submission.headRevision {
-                        Button("Resubmit Creator edit", systemImage: "paperplane") {
+                        Button("Resubmit saved edit", systemImage: "paperplane") {
                             confirmResubmission(correction.ttml, head: head)
                         }
-                        Button("Export Creator edit", systemImage: "square.and.arrow.up") {
+                        Button("Export saved edit", systemImage: "square.and.arrow.up") {
                             correctionExport = LyssnaFile(Data(correction.ttml.utf8))
                             exportingCorrection = true
                         }
-                        Button("Discard Creator edit", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
+                        Button("Discard saved edit", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
                     }
                     Button("Resubmit TTML", systemImage: "arrow.up.doc") { importing = true }
                 }
@@ -542,26 +529,6 @@ struct SubmissionDetailScreen: View {
                 }
                 .modifier(previewRepeat(for: comparisonDocument))
                 .task(id: submission.id) { await resolvePreviewTrack(for: comparisonDocument) }
-            }
-        }
-        .sheet(item: $editing) { draft in
-            if let session {
-                CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document, submitted: draft.original) { document in
-                    guard submission.headRevision == draft.head else {
-                        show(LyricsServiceError.unavailable("The submitted revision changed while Creator was open."))
-                        return
-                    }
-                    let baseline = draft.original.prepared(for: draft.song.duration)
-                    let unchanged = document.lines == baseline.lines && document.offset == baseline.offset &&
-                        document.title == baseline.title && document.artist == baseline.artist && document.album == baseline.album &&
-                        document.writers == baseline.writers && document.contributors == baseline.contributors &&
-                        document.ttmlMetadata == baseline.ttmlMetadata
-                    if unchanged { saveCorrection(nil) }
-                    else {
-                        let ttml = LyricFiles.reviewTTML(document, original: baseline, source: draft.source)
-                        saveCorrection(SubmissionLyricDraft(document: document, reviewedTTML: ttml))
-                    }
-                })
             }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, UTType(filenameExtension: "ttml") ?? .xml]) { result in
@@ -666,15 +633,6 @@ struct SubmissionDetailScreen: View {
         LyssnaSection("Review") {
             if let lockUpdate { Text(lockUpdate).font(.footnote).foregroundStyle(.secondary) }
             if lock?.ours == true {
-                if session != nil, submission.songID != nil, submission.headRevision != nil, submission.instrumental != true {
-                    Button(correction == nil ? "Edit in TTML Creator" : "Edit correction", systemImage: "square.and.pencil",
-                           action: openCorrection)
-                    if correction != nil {
-                        Button("Discard correction", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
-                    } else {
-                        Button("Use saved song draft", systemImage: "clock.arrow.circlepath") { openCorrection(usingSongDraft: true) }
-                    }
-                }
                 Picker("Decision", selection: decisionBinding(\.decision)) {
                     ForEach(SubmissionDecision.allCases) { Text($0.title).tag($0) }
                 }
@@ -871,39 +829,7 @@ struct SubmissionDetailScreen: View {
         }
     }
 
-    private func openCorrection() { openCorrection(usingSongDraft: false) }
 
-    private func openCorrection(usingSongDraft: Bool) {
-        guard (reviewing ? lock?.ours == true : submission.canResubmit),
-              let head = submission.headRevision else { return }
-        run { revision in
-            let item = submission
-            let source = try await service.revisionTTML(head, account: revision)
-            let original = try LyricFiles.parse(source)
-            let title = original.title ?? item.songTitle
-            let track: String?
-            if let sourceURI = original.spotifyURI { track = sourceURI }
-            else if usingSongDraft { track = try await service.reviewTrackURI(for: item, account: revision) }
-            else { track = try? await service.reviewTrackURI(for: item, account: revision) }
-            let uri = track ?? "lyssna:submission:\(item.id.uuidString)"
-            let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
-                Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
-            guard visible, submission.headRevision == head, !reviewing || lock?.ours == true else { return }
-            let document: LyricDocument
-            if usingSongDraft {
-                guard track != nil, let saved = session?.library.drafts(for: song).first else {
-                    throw LyricsServiceError.unavailable("No saved Creator draft was found for this Spotify track.")
-                }
-                guard let merged = ReviewSongDraft.merge(saved.document, into: original) else {
-                    throw LyricsServiceError.unavailable("The saved draft’s lyrics don’t match this revision closely enough to reuse its timing.")
-                }
-                document = merged
-            } else {
-                document = correction?.document ?? original
-            }
-            editing = Edit(song: song, head: head, original: original, source: source, document: document)
-        }
-    }
 
     private func playSubmission() {
         guard let playback else { return }

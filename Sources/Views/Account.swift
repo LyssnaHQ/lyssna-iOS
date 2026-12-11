@@ -73,7 +73,6 @@ struct LyssnaAccountScreen: View {
             LyssnaSection {
                 publicField("Lyssna publishable key", text: $configuration.projectKey)
                 publicField("Lyssna client ID", text: $configuration.clientID)
-                publicField("Spicy Lyrics publishable key", text: $configuration.spicyKey)
                 Toggle("Look up Apple Music motion covers", isOn: $configuration.allowAppleArtwork)
                 Button("Save provider settings") {
                     perform {
@@ -91,7 +90,7 @@ struct LyssnaAccountScreen: View {
             } header: {
                 Text("Provider access")
             } footer: {
-                Text("Lyssna includes publishable keys for Lyssna and Spicy Lyrics. To use a different Spicy Lyrics key, enable native access for it. Motion cover lookup sends the album UPC to Apple.")
+                Text("Lyssna includes a publishable project key. Motion cover lookup sends the album UPC to Apple.")
             }
             if !session.preview {
                 LyssnaSection {

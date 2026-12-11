@@ -198,8 +198,6 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
                             del info[key]
                     info.update(branding)
                     info.setdefault("NSMotionUsageDescription", "Lyssna uses device motion to move the words in Space Gravity.")
-                    info.setdefault("NSMicrophoneUsageDescription", "Lyssna uses your microphone when you speak a request to Spotify DJ.")
-                    info.setdefault("NSSpeechRecognitionUsageDescription", "Lyssna transcribes voice requests to Spotify DJ on this device.")
                     info.setdefault("NSLocalNetworkUsageDescription", "Lyssna looks up the model of the AirPlay receiver you selected.")
                     services = info.setdefault("NSBonjourServices", [])
                     if "_airplay._tcp" not in services:

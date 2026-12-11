@@ -235,8 +235,6 @@ struct SpotifyLyricsSurface: View {
         Group {
             if !replacing {
                 Color.clear.accessibilityHidden(true)
-            } else if session.playback.narrating {
-                DJInterlude(playing: session.playback.playing, compact: compact)
             } else if compact {
                 if let lyrics, lyrics.timing != .text, !lyrics.instrumental {
                     LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,

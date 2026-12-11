@@ -14,13 +14,9 @@ struct LyssnaNotificationsScreen: View {
     @State private var accountRevision: Int?
     @State private var busy = false
     @State private var notice: String?
-    @State private var spicyPullAccount: UUID?
 
     var body: some View {
         LyssnaList {
-            if delegation == nil, let account = spicyPullAccount, !SpicyPullNotice.wasDismissed(for: account) {
-                SpicyPullNoticeSection(account: account) { spicyPullAccount = nil }
-            }
             LyssnaSection(unread > 0 ? "Notifications · \(unread) unread" : "Notifications") {
                 if let delegation { Text("Viewing \(delegation.account.username)’s notifications").font(.caption) }
                 if busy, entries.isEmpty {
@@ -77,7 +73,7 @@ struct LyssnaNotificationsScreen: View {
                     NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification,
                                            playback: playback, session: session, acknowledge: ids.isEmpty ? nil : { await acknowledge(ids) })
                 } label: { label(entry) }
-            } else if let url = entry.siteURL, delegation == nil || !entry.isSpicyPull {
+            } else if let url = entry.siteURL {
                 Link(destination: url) { label(entry) }
             } else {
                 label(entry)
@@ -127,15 +123,6 @@ struct LyssnaNotificationsScreen: View {
             unread = page.unread ?? entries.filter { !$0.read }.count
             cursor = unread > entries.filter({ !$0.read }).count ? page.nextUnreadPage : nil
             accountRevision = page.accountRevision
-            if delegation == nil {
-                spicyPullAccount = nil
-                if let (profile, account) = try? await service.reviewIdentity(), account == page.accountRevision,
-                   let id = profile.id,
-                   (try? await service.shouldShowSpicyPull(for: id, account: account, from: entries)) == true,
-                   !Task.isCancelled {
-                    spicyPullAccount = id
-                }
-            }
         } catch is CancellationError {
             return
         } catch {
@@ -178,31 +165,6 @@ struct LyssnaNotificationsScreen: View {
     }
 }
 
-struct SpicyPullNoticeSection: View {
-    let account: UUID
-    let close: () -> Void
-    @Environment(\.openURL) private var openURL
-
-    var body: some View {
-        LyssnaSection(SpicyPullNotice.title) {
-            Text(SpicyPullNotice.message)
-            Button("Open request form", systemImage: "envelope") {
-                openURL(SpicyPullNotice.requestURL)
-                dismiss()
-            }
-            .buttonStyle(LyssnaButtonStyle(primary: true))
-            Link(destination: SpicyPullNotice.profileURL(for: account)) {
-                Label("Download your Lyssna data from your profile", systemImage: "arrow.down.to.line")
-            }
-            Button("Dismiss", role: .cancel, action: dismiss)
-        }
-    }
-
-    private func dismiss() {
-        SpicyPullNotice.dismiss(for: account)
-        close()
-    }
-}
 
 private struct NotificationSubmission: View {
     let service: LyssnaService

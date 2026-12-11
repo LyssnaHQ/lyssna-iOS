@@ -152,7 +152,7 @@ struct FloatingPlaybackControls: View {
                         HStack(spacing: 6) {
                             Text(clockText(elapsed))
                             StageSeekBar(value: elapsed, duration: duration,
-                                         enabled: playback.seekAction != nil && !playback.narrating) {
+                                         enabled: playback.seekAction != nil) {
                                 scrub = $0
                             } commit: {
                                 failure = playback.seek($0) ? nil : "Spotify couldn’t seek in this track."
