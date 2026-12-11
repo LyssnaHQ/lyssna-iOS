@@ -561,6 +561,11 @@ private struct LyricRow: View, Equatable {
     private var font: Font { (reviewing ? .inter : settings.effectiveLyricFont).sized(points, weight: line.backing ? .semibold : .bold) }
 
     private var accent: Color { reviewing || settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white }
+    private var voiceTint: LyricVoiceTint? {
+        guard timed, reviewing || settings.showSingerColors, let time else { return nil }
+        return LyricVoiceTint(line: line, end: end, position: time.position, reduceMotion: style.reduceMotion,
+                              showsGlow: !style.simple && !style.reduceMotion && !settings.effects.contains(.rainbow))
+    }
     private var reading: String { line.romanization }
     private var style: LyricAnimatorStyle {
         LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,
@@ -597,13 +602,15 @@ private struct LyricRow: View, Equatable {
                 TimedLine(words: marker ? HighlighterTiming.words(for: line, endingAt: end) : line.words,
                           time: time, font: font, em: points, accent: accent, alignment: alignment, highlight: marker,
                           style: style, estimated: estimated, sung: past,
-                          markerRGB: settings.markerRGB, nextMarkerStart: nextMarkerStart, sungOpacity: sung, unsungOpacity: unsung)
+                          markerRGB: settings.markerRGB, nextMarkerStart: nextMarkerStart,
+                          sungOpacity: sung, unsungOpacity: unsung, voiceTint: marker ? nil : voiceTint)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end
                 ) : nil
                 LyricLineFill(text: line.text, font: font, color: .white, progress: progress,
-                              sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung, feather: style.feather)
+                              sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung,
+                              feather: style.feather, voiceTint: voiceTint)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {

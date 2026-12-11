@@ -1094,6 +1094,10 @@ struct LyricPanel<Handle: View>: View {
         let font = choice.sized(captionSize, weight: .bold)
         let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white
         let end = line.vocalEnd
+        let voiceTint = timed && settings.showSingerColors
+            ? LyricVoiceTint(line: line, end: end, position: time.position, reduceMotion: reduceMotion,
+                             showsGlow: !settings.simpleLyrics && !reduceMotion && !settings.effects.contains(.rainbow))
+            : nil
         let past = time.position >= end
         let live = line.start <= time.position && time.position < end + 1.2
         let style = LyricAnimatorStyle(values: settings.activeMotion, legacy: settings.animatorPreset == .legacy,
@@ -1108,18 +1112,19 @@ struct LyricPanel<Handle: View>: View {
                         TimedLine(words: line.words, time: live ? time : nil, font: font, em: captionSize, accent: tint,
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
                                   style: style, estimated: estimated, sung: past,
-                                  markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung, lineLimit: 3)
+                                  markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung, lineLimit: 3,
+                                  voiceTint: settings.effects.contains(.highlighter) ? nil : voiceTint)
                     }
                         .accessibilityElement()
                         .accessibilityLabel(text)
                 } else {
-                    Text(text).font(font).foregroundStyle(tint).lineLimit(3)
+                    Text(text).font(font).foregroundStyle(voiceTint?.ink() ?? .white).lineLimit(3)
                 }
             } else {
                 let progress = timed && !style.simple && !past
                     ? LyricMotionCue.progress(time.position, start: line.start, end: end) : nil
-                LyricLineFill(text: text, font: font, color: tint, progress: progress,
-                              sungOpacity: sung, unsungOpacity: unsung, feather: style.feather).lineLimit(3)
+                LyricLineFill(text: text, font: font, color: timed ? .white : tint, progress: progress,
+                              sungOpacity: sung, unsungOpacity: unsung, feather: style.feather, voiceTint: voiceTint).lineLimit(3)
             }
             if settings.effects.contains(.romanization), !line.romanization.isEmpty {
                 Text(line.romanization).font(.caption).foregroundStyle(tint.opacity(0.76)).lineLimit(1)

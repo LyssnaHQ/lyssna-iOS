@@ -42,6 +42,37 @@ struct LyricPlaybackTimeline<Content: View>: View {
     }
 }
 
+struct LyricVoiceTint {
+    private static let palette = Dictionary(uniqueKeysWithValues: Singer.allCases.compactMap { singer in
+        LyssnaColor.rgb(of: LyssnaColor.singer(singer)).map { (singer, $0) }
+    })
+    private let singer: Singer
+    private let presence: Double
+    private let showsGlow: Bool
+
+    init?(line: LyricLine, end: TimeInterval, position: TimeInterval, reduceMotion: Bool, showsGlow: Bool) {
+        guard position >= line.start else { return nil }
+        let presence = position < end ? 1 : reduceMotion ? 0 : 1 - (position - end) / 0.5
+        guard presence > 0 else { return nil }
+        self.singer = line.singer
+        self.presence = presence
+        self.showsGlow = showsGlow
+    }
+
+    func ink(for wordSinger: Singer? = nil, strength: Double = 1) -> Color {
+        guard let rgb = Self.palette[wordSinger ?? singer] else { return .white }
+        let amount = presence * strength * 0.25
+        func channel(_ shift: Int) -> Double { 1 - (1 - Double((rgb >> shift) & 255) / 255) * amount }
+        return Color(red: channel(16), green: channel(8), blue: channel(0))
+    }
+
+    func glow(for wordSinger: Singer? = nil, edge: Double = 1) -> Color? {
+        let strength = min(1, max(0, (edge + 0.15) / 0.55))
+        guard showsGlow, strength > 0 else { return nil }
+        return LyssnaColor.singer(wordSinger ?? singer).opacity(presence * strength * 0.52)
+    }
+}
+
 struct LyricLineFill: View {
     let text: String
     let font: Font
@@ -50,20 +81,25 @@ struct LyricLineFill: View {
     let sungOpacity: Double
     let unsungOpacity: Double
     var feather = 0.2
+    var voiceTint: LyricVoiceTint?
 
     var body: some View {
         let lyrics = Text(text).font(font)
-        if let progress {
-            let edge = (1 + feather) * progress - feather
-            let stops = [0, max(0, edge), min(1, edge + feather), 1].map { location in
-                let blend = min(1, max(0, (location - edge) / feather))
-                let opacity = sungOpacity + (unsungOpacity - sungOpacity) * blend
-                return Gradient.Stop(color: color.opacity(opacity), location: location)
+        Group {
+            if let progress {
+                let edge = (1 + feather) * progress - feather
+                let stops = [0, max(0, edge), min(1, edge + feather), 1].map { location in
+                    let blend = min(1, max(0, (location - edge) / feather))
+                    let opacity = sungOpacity + (unsungOpacity - sungOpacity) * blend
+                    let ink = voiceTint?.ink(strength: 1 - blend) ?? color
+                    return Gradient.Stop(color: ink.opacity(opacity), location: location)
+                }
+                lyrics.foregroundStyle(LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom))
+            } else {
+                lyrics.foregroundStyle((voiceTint?.ink() ?? color).opacity(sungOpacity))
             }
-            lyrics.foregroundStyle(LinearGradient(stops: stops, startPoint: .top, endPoint: .bottom))
-        } else {
-            lyrics.foregroundStyle(color.opacity(sungOpacity))
         }
+        .shadow(color: voiceTint?.glow(edge: progress ?? 1) ?? .clear, radius: 11)
     }
 }
 
@@ -83,6 +119,7 @@ struct TimedLine: View {
     var sungOpacity = 0.85
     var unsungOpacity = 0.5
     var lineLimit: Int?
+    var voiceTint: LyricVoiceTint?
     @State private var layout = TimedLineLayout()
 
     var body: some View {
@@ -97,7 +134,7 @@ struct TimedLine: View {
                                             highlight: highlight, markerRGB: markerRGB, sungOpacity: sungOpacity,
                                             unsungOpacity: unsungOpacity, trailing: alignment == .trailing,
                                             markerWords: words, nextMarkerStart: nextMarkerStart,
-                                            pen: layout.markerPen, frame: time?.frame))
+                                            pen: layout.markerPen, frame: time?.frame, voiceTint: voiceTint))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 WordWrap(alignment: alignment) {
@@ -123,12 +160,12 @@ struct TimedLine: View {
         return HStack(spacing: 0) {
             if !syllable.prefix.isEmpty { Text(verbatim: syllable.prefix).fixedSize() }
             if syllable.letters.isEmpty {
-                fallbackPiece(syllable.text, motion: motion, marker: marker, letter: false)
+                fallbackPiece(syllable.text, motion: motion, marker: marker, singer: syllable.singer, letter: false)
             } else {
                 HStack(spacing: 0) {
                     ForEach(syllable.letters.indices, id: \.self) { index in
                         let letter = frame?.letters[index] ?? LyricMotionState(edge: motion.edge)
-                        fallbackPiece(syllable.letters[index], motion: letter, marker: marker, letter: true)
+                        fallbackPiece(syllable.letters[index], motion: letter, marker: marker, singer: syllable.singer, letter: true)
                     }
                 }
                 .scaleEffect(syllable.scales ? motion.scale : 1, anchor: .init(x: 0.5, y: 0.75))
@@ -138,13 +175,14 @@ struct TimedLine: View {
         }
     }
 
-    private func fallbackPiece(_ value: String, motion: LyricMotionState, marker: Color, letter: Bool) -> some View {
+    private func fallbackPiece(_ value: String, motion: LyricMotionState, marker: Color, singer: Singer?, letter: Bool) -> some View {
         let text = Text(verbatim: value).fixedSize()
         let edge = motion.edge
         let strength = style.appleStyle ? motion.glow : motion.glow * (letter ? 1.85 : 0.35)
         let blur = style.appleStyle ? em * 0.14 : 4 + motion.glow * (letter ? 12 : 2)
         let width = min(1, max(0, edge + style.feather))
-        return text.foregroundStyle(LyssnaColor.paper.opacity(edge >= 1 ? sungOpacity : unsungOpacity))
+        let ink = voiceTint?.ink(for: singer) ?? .white
+        return text.foregroundStyle(edge >= 1 ? ink.opacity(sungOpacity) : Color.white.opacity(unsungOpacity))
             .overlay {
                 if edge > -style.feather, edge < 1 || highlight {
                     GeometryReader { bounds in
@@ -156,7 +194,7 @@ struct TimedLine: View {
                         } else {
                             let stops = [0, max(0, edge), width, 1].map { point in
                                 let alpha = 1 - min(1, max(0, (point - edge) / style.feather))
-                                return Gradient.Stop(color: .white.opacity(alpha), location: point)
+                                return Gradient.Stop(color: ink.opacity(alpha), location: point)
                             }
                             LinearGradient(stops: stops, startPoint: .leading, endPoint: .trailing)
                                 .mask { text }
@@ -165,6 +203,7 @@ struct TimedLine: View {
                     }
                 }
             }
+            .shadow(color: highlight ? .clear : voiceTint?.glow(for: singer, edge: edge) ?? .clear, radius: 11)
             .shadow(color: .white.opacity(min(1, max(0, strength))), radius: strength > 0.005 ? blur : 0)
             .scaleEffect(motion.scale, anchor: .init(x: 0.5, y: 0.75))
             .offset(y: motion.lift * em)
@@ -316,6 +355,7 @@ private struct WordSweep: TextRenderer {
     let nextMarkerStart: TimeInterval?
     let pen: HighlighterPen
     let frame: TimeInterval?
+    let voiceTint: LyricVoiceTint?
 
     var displayPadding: EdgeInsets {
         let glow = max(21, em * 0.85)
@@ -541,13 +581,18 @@ private struct WordSweep: TextRenderer {
             if syllable.scales { scale(&transformed, around: bounds.midX, bounds: bounds, amount: motion.scale) }
         }
 
-        let ink = LyssnaColor.paper
         let edge = motion.edge
         let full = edge >= 1
         let incoming = edge <= -feather
+        let ink = voiceTint?.ink(for: syllable.singer) ?? .white
+        if let glow = voiceTint?.glow(for: syllable.singer, edge: edge) {
+            var halo = transformed
+            halo.addFilter(.shadow(color: glow, radius: 11, options: .shadowOnly))
+            halo.draw(run)
+        }
         if incoming || full || width <= 0 {
             transformed.opacity *= full ? sungOpacity : unsungOpacity
-            drawInk(run, ink: ink, motion: motion, letter: cue.letter != nil, in: transformed)
+            drawInk(run, ink: full ? ink : .white, motion: motion, letter: cue.letter != nil, in: transformed)
         } else {
             let bleed = em * 0.35
             let fix = (max(0, edge - 0.95) - max(0, -0.15 - edge)) * 20 * (bleed + width * 0.2)
@@ -559,7 +604,7 @@ private struct WordSweep: TextRenderer {
             }
             transformed.clipToLayer { mask in mask.draw(run) }
             transformed.fill(Path(bounds.insetBy(dx: -bleed, dy: -em * 0.5)),
-                             with: .linearGradient(Gradient(colors: [ink.opacity(sungOpacity), ink.opacity(unsungOpacity)]),
+                             with: .linearGradient(Gradient(colors: [ink.opacity(sungOpacity), .white.opacity(unsungOpacity)]),
                                                    startPoint: CGPoint(x: base + (rtl ? -from : from), y: bounds.midY),
                                                    endPoint: CGPoint(x: base + (rtl ? -to : to), y: bounds.midY)))
         }
