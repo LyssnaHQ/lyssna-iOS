@@ -359,6 +359,11 @@ enum LyricFiles {
         """
     }
 
+    static func reviewTTML(_ edited: LyricDocument, original: LyricDocument, source: Data) -> String {
+        let rewritten = ttml(edited)
+        return TTML.review(source, original: original, edited: edited, rewritten: rewritten)
+    }
+
     private static func timestamp(_ seconds: TimeInterval) -> String {
         let milliseconds = Int((seconds.isFinite ? min(max(0, seconds), 604_800) * 1_000 : 0).rounded())
         return String(format: "%d:%02d.%03d", milliseconds / 60_000, (milliseconds / 1_000) % 60, milliseconds % 1_000)
@@ -424,14 +429,92 @@ private struct TTML {
     private let agentNames: [String: String]
 
     static func read(_ data: Data, duration: TimeInterval, source: LyricSource) throws -> LyricDocument {
+        guard let (root, body) = tree(data) else { throw LyricFileError.invalidTTML }
+        let reader = TTML(root: root, body: body)
+        return reader.document(root: root, body: body, duration: duration, source: source)
+    }
+
+    private static func tree(_ data: Data) -> (XMLNode, XMLNode)? {
+        guard data.count <= LyricFiles.byteLimit else { return nil }
         let tree = TTMLTree()
         let parser = XMLParser(data: data)
         parser.shouldResolveExternalEntities = false
         parser.delegate = tree
         guard parser.parse(), let root = tree.root, root.name == "tt",
-              let body = root.children.first(where: { $0.name == "body" }) else { throw LyricFileError.invalidTTML }
+              let body = root.children.first(where: { $0.name == "body" }) else { return nil }
+        return (root, body)
+    }
+
+    private struct WordKey: Hashable {
+        let begin: Int
+        let end: Int
+        let text: String
+    }
+
+    static func review(_ source: Data, original: LyricDocument, edited: LyricDocument, rewritten: String) -> String {
+        guard let (root, body) = tree(source) else { return rewritten }
         let reader = TTML(root: root, body: body)
-        return reader.document(root: root, body: body, duration: duration, source: source)
+        if reader.absolute, let edits = textEdits(from: original, to: edited), !edits.isEmpty {
+            let spans = body.lyricSpans()
+            let indexed = Dictionary(grouping: spans.compactMap { span -> (WordKey, XMLNode)? in
+                guard let begin = reader.timestamp(span.attribute("begin")),
+                      let end = reader.timestamp(span.attribute("end")) else { return nil }
+                return (WordKey(begin: milliseconds(begin), end: milliseconds(end), text: span.text.stripped), span)
+            }, by: \.0)
+            var found = [(XMLNode, String)]()
+            var used = Set<ObjectIdentifier>()
+            for (key, replacement) in edits {
+                guard let matches = indexed[key], matches.count == 1, let span = matches.first?.1,
+                      used.insert(ObjectIdentifier(span)).inserted else { break }
+                found.append((span, replacement))
+            }
+            if found.count == edits.count {
+                for (span, replacement) in found {
+                    let original = span.text
+                    let leading = original.prefix(while: \.isWhitespace)
+                    let trailing = original.reversed().prefix(while: \.isWhitespace).reversed()
+                    span.contents = [.text(String(leading) + replacement + String(trailing))]
+                }
+                return root.serializedDocument
+            }
+        }
+        guard let rawDuration = body.attributes["dur"], let sourceDuration = reader.timestamp(rawDuration),
+              edited.lines.allSatisfy({ $0.end <= sourceDuration }),
+              let (updatedRoot, updatedBody) = tree(Data(rewritten.utf8)) else { return rewritten }
+        let updatedReader = TTML(root: updatedRoot, body: updatedBody)
+        let ends = updatedBody.descendants(named: "p").map { updatedReader.timestamp($0.attribute("end")) }
+        guard !ends.isEmpty, ends.allSatisfy({ $0.map { $0 <= sourceDuration } == true }) else { return rewritten }
+        updatedBody.attributes["dur"] = updatedReader.timestamp(rawDuration) == sourceDuration
+            ? rawDuration : "\(milliseconds(sourceDuration))ms"
+        return updatedRoot.serializedDocument
+    }
+
+    private static func milliseconds(_ seconds: TimeInterval) -> Int {
+        Int((max(0, min(604_800, seconds)) * 1_000).rounded())
+    }
+
+    private static func textEdits(from original: LyricDocument, to edited: LyricDocument) -> [(WordKey, String)]? {
+        guard original.timing == .word, edited.timing == .word, original.offset == edited.offset,
+              original.lines.count == edited.lines.count else { return nil }
+        var edits = [(WordKey, String)]()
+        for (line, updated) in zip(original.lines, edited.lines) {
+            var comparison = updated
+            comparison.text = line.text
+            comparison.words = line.words
+            guard comparison == line, line.words.count == updated.words.count else { return nil }
+            for (before, after) in zip(line.words, updated.words) where before != after {
+                let old = before.text.stripped
+                let new = after.text.stripped
+                guard before.start == after.start, before.end == after.end, before.singer == after.singer,
+                      before.hasTiming, !old.isEmpty, !new.isEmpty,
+                      !old.contains(where: \.isWhitespace), !new.contains(where: \.isWhitespace),
+                      before.text.prefix(while: \.isWhitespace) == after.text.prefix(while: \.isWhitespace),
+                      before.text.reversed().prefix(while: \.isWhitespace).elementsEqual(after.text.reversed().prefix(while: \.isWhitespace))
+                else { return nil }
+                edits.append((WordKey(begin: milliseconds(before.start), end: milliseconds(before.end), text: old), new))
+            }
+        }
+        return edits
     }
 
     private init(root: XMLNode, body: XMLNode) {
@@ -802,12 +885,49 @@ private final class XMLNode {
     }
 
     let name: String
-    let attributes: [String: String]
+    let qualifiedName: String
+    var attributes: [String: String]
     var contents = [Content]()
 
     init(_ name: String, attributes: [String: String]) {
         self.name = String(name.split(separator: ":").last ?? "")
+        qualifiedName = name
         self.attributes = attributes
+    }
+
+    var serializedDocument: String {
+        var xml = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+        serialize(into: &xml)
+        return xml
+    }
+
+    private func serialize(into xml: inout String) {
+        xml += "<\(qualifiedName)"
+        for (key, value) in attributes.sorted(by: { $0.key < $1.key }) {
+            xml += " \(key)=\"\(escaped(value, attribute: true))\""
+        }
+        if contents.isEmpty { xml += "/>"; return }
+        xml += ">"
+        for item in contents {
+            switch item {
+            case .text(let value): xml += escaped(value)
+            case .node(let child): child.serialize(into: &xml)
+            }
+        }
+        xml += "</\(qualifiedName)>"
+    }
+
+    private func escaped(_ value: String, attribute: Bool = false) -> String {
+        var text = value.replacingOccurrences(of: "&", with: "&amp;")
+            .replacingOccurrences(of: "<", with: "&lt;")
+            .replacingOccurrences(of: ">", with: "&gt;")
+            .replacingOccurrences(of: "\r", with: "&#13;")
+        if attribute {
+            text = text.replacingOccurrences(of: "\"", with: "&quot;")
+                .replacingOccurrences(of: "\n", with: "&#10;")
+                .replacingOccurrences(of: "\t", with: "&#9;")
+        }
+        return text
     }
 
     var children: [XMLNode] {
@@ -850,6 +970,18 @@ private final class XMLNode {
                 if child.name == name { found.append(child) }
                 walk(child)
             }
+        }
+        walk(self)
+        return found
+    }
+
+    func lyricSpans() -> [XMLNode] {
+        var found = [XMLNode]()
+        func walk(_ node: XMLNode) {
+            guard !node.isRomanized, !node.isTranslation, node.name != "metadata" else { return }
+            let children = node.children
+            if node.name == "span", children.isEmpty { found.append(node) }
+            else { children.forEach(walk) }
         }
         walk(self)
         return found

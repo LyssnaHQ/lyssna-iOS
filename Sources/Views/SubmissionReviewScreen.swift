@@ -267,7 +267,7 @@ struct SubmissionDetailScreen: View {
     @State private var visible = false
     @State private var seekRequest: SeekRequest?
     @State private var editing: Edit?
-    @State private var correction: LyricDocument?
+    @State private var correction: SubmissionLyricDraft?
     @State private var pendingCorrection: ReviewCorrectionDraft?
     @State private var correctionExport: LyssnaFile?
     @State private var exportingCorrection = false
@@ -277,6 +277,7 @@ struct SubmissionDetailScreen: View {
         let song: Song
         let head: UUID
         let original: LyricDocument
+        let source: Data
         let document: LyricDocument
     }
 
@@ -312,10 +313,10 @@ struct SubmissionDetailScreen: View {
                     }
                     if let correction, let head = submission.headRevision {
                         Button("Resubmit Creator edit", systemImage: "paperplane") {
-                            confirmResubmission(LyricFiles.ttml(correction), head: head)
+                            confirmResubmission(correction.ttml, head: head)
                         }
                         Button("Export Creator edit", systemImage: "square.and.arrow.up") {
-                            correctionExport = LyssnaFile(Data(LyricFiles.ttml(correction).utf8))
+                            correctionExport = LyssnaFile(Data(correction.ttml.utf8))
                             exportingCorrection = true
                         }
                         Button("Discard Creator edit", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
@@ -422,7 +423,11 @@ struct SubmissionDetailScreen: View {
                     }
                     let baseline = draft.original.prepared(for: draft.song.duration)
                     let unchanged = document.lines == baseline.lines && document.offset == baseline.offset
-                    saveCorrection(unchanged ? nil : document)
+                    if unchanged { saveCorrection(nil) }
+                    else {
+                        let ttml = LyricFiles.reviewTTML(document, original: baseline, source: draft.source)
+                        saveCorrection(SubmissionLyricDraft(document: document, reviewedTTML: ttml))
+                    }
                 })
             }
         }
@@ -571,7 +576,7 @@ struct SubmissionDetailScreen: View {
                     decisionDraft = SubmissionDrafts.load(SubmissionDecisionDraft.self, from: local.decision) ?? .init()
                 }
                 if reviewing ? item.awaitingReview : item.canResubmit {
-                    correction = SubmissionDrafts.load(LyricDocument.self, from: local.lyrics)
+                    correction = SubmissionLyricDraft.load(from: local.lyrics)
                 }
             }
             if reviewing, item.status == "approved", let profile, profile.canReview {
@@ -595,10 +600,10 @@ struct SubmissionDetailScreen: View {
         })
     }
 
-    private func saveCorrection(_ document: LyricDocument?) {
-        correction = document
+    private func saveCorrection(_ draft: SubmissionLyricDraft?) {
+        correction = draft
         guard let drafts else { return }
-        do { try SubmissionDrafts.save(document, to: drafts.lyrics) }
+        do { try SubmissionDrafts.save(draft, to: drafts.lyrics) }
         catch { show(error) }
     }
 
@@ -649,7 +654,7 @@ struct SubmissionDetailScreen: View {
             await service.releaseReviewLock(for: item, account: revision)
             guard let edit, let reviewer, let head = decided.headRevision else { return }
             let draft = ReviewCorrectionDraft(submissionID: decided.id, head: head, reviewer: reviewer,
-                                              ttml: LyricFiles.ttml(edit))
+                                              ttml: edit.ttml)
             pendingCorrection = draft
             await uploadCorrection(draft, approved: decided, account: revision)
         }
@@ -687,12 +692,13 @@ struct SubmissionDetailScreen: View {
         guard (reviewing ? lock?.ours == true : submission.canResubmit),
               let head = submission.headRevision else { return }
         run { revision in
-            let original = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+            let source = try await service.revisionTTML(head, account: revision)
+            let original = try LyricFiles.parse(source)
             let title = original.title ?? submission.songTitle
             let uri = original.spotifyURI ?? "lyssna:submission:\(submission.id.uuidString)"
             let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
                 Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
-            editing = Edit(song: song, head: head, original: original, document: correction ?? original)
+            editing = Edit(song: song, head: head, original: original, source: source, document: correction?.document ?? original)
         }
     }
 

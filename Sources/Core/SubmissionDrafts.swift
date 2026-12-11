@@ -7,6 +7,23 @@ struct SubmissionDecisionDraft: Codable, Equatable {
     var decision = SubmissionDecision.approve
 }
 
+struct SubmissionLyricDraft: Codable {
+    let document: LyricDocument
+    private let reviewedTTML: String?
+
+    init(document: LyricDocument, reviewedTTML: String? = nil) {
+        self.document = document
+        self.reviewedTTML = reviewedTTML
+    }
+
+    var ttml: String { reviewedTTML ?? LyricFiles.ttml(document) }
+
+    static func load(from file: URL) -> Self? {
+        if let draft = SubmissionDrafts.load(Self.self, from: file) { return draft }
+        return SubmissionDrafts.load(LyricDocument.self, from: file).map { Self(document: $0) }
+    }
+}
+
 struct SubmissionDrafts {
     let account: UUID
     let submission: ReviewSubmission
