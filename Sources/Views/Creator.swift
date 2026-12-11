@@ -47,6 +47,7 @@ struct CreatorScreen: View {
     @State private var resetWordsLine: UUID?
     @State private var editingPiece: CreatorPieceEditor.Target?
     @State private var editingReading: CreatorPieceEditor.Target?
+    @State private var movingWord: CreatorPieceEditor.Target?
     @State private var useLocalAudio = false
     @AppStorage("Lyssna.creator.savedAudioGain") private var savedAudioGain = 0.0
     @State private var audioSeekRevision = 0
@@ -587,6 +588,15 @@ struct CreatorScreen: View {
         }
         .sheet(item: $editingReading) { target in
             CreatorPieceEditor(target: target, reading: true) { splitReading(target, pieces: $0, allMatches: $1) }
+        }
+        .sheet(item: $movingWord) { selection in
+            if let line = document.lines.first(where: { $0.id == selection.line }),
+               line.words.indices.contains(selection.index) {
+                let range = wordRange(at: selection.index, in: line.words)
+                CreatorWordMoveScreen(lines: document.lines, source: line.id, range: range) { target, before in
+                    moveTimedWord(from: line, range: range, to: target, before: before)
+                }
+            }
         }
         .sheet(isPresented: $calibratingTapOffset) {
             CreatorTapCalibration(offset: $tapOffset) {
@@ -1223,6 +1233,11 @@ struct CreatorScreen: View {
                         Button("Move this and following pieces to a new line", systemImage: "text.insert") {
                             splitTimedLine(line.id, at: index, onlyPiece: false)
                         }
+                    }
+                }
+                if document.lines.count > 1 || wordRange(at: index, in: line.words).count < line.words.count {
+                    Button("Move word…", systemImage: "arrow.turn.down.right") {
+                        movingWord = .init(line: line.id, index: index, original: word.text)
                     }
                 }
             }
@@ -2577,6 +2592,149 @@ struct CreatorScreen: View {
         notice = count == 1 ? "Updated 1 split." : "Updated \(count) splits."
     }
 
+    private func wordRange(at index: Int, in words: [LyricWord]) -> Range<Int> {
+        var start = index
+        var end = index + 1
+        while start > 0, pieceSpacing(in: words, before: start) == false { start -= 1 }
+        while end < words.count, pieceSpacing(in: words, before: end) == false { end += 1 }
+        return start..<end
+    }
+
+    private func moveTimedWord(from source: LyricLine, range: Range<Int>, to target: LyricLine, before index: Int) -> String? {
+        var lines = document.lines
+        guard let from = lines.firstIndex(where: { $0.id == source.id }), lines[from] == source,
+              let to = lines.firstIndex(where: { $0.id == target.id }), lines[to] == target,
+              !range.isEmpty, range.lowerBound >= 0, range.upperBound <= source.words.count else {
+            return "The lyrics changed. Open Move Word again."
+        }
+        let sameLine = from == to
+        let targetWords = CreatorWordMove.pieces(in: target)
+        guard (0...targetWords.count).contains(index),
+              !sameLine || !(range.lowerBound...range.upperBound).contains(index) else {
+            return "Choose a different insertion point."
+        }
+
+        var kept = source.words
+        var moving = Array(kept[range])
+        kept.removeSubrange(range)
+        var placed = sameLine ? kept : targetWords
+        let insertion = sameLine && index > range.lowerBound ? index - range.count : index
+        let joins = insertion < placed.count && pieceSpacing(in: placed, before: insertion) == false
+        let needsSpace = insertion > 0 && !joins && placed[insertion - 1].text.last?.isWhitespace != true
+        moving[0].text = (needsSpace ? " " : "") + moving[0].text.drop(while: \.isWhitespace)
+        if !joins, insertion < placed.count, placed[insertion].text.first?.isWhitespace == false,
+           moving[moving.count - 1].text.last?.isWhitespace != true {
+            placed[insertion].text = " " + placed[insertion].text
+        }
+        if source.singer != target.singer {
+            for piece in moving.indices where moving[piece].singer == nil { moving[piece].singer = source.singer }
+        }
+        placed.insert(contentsOf: moving, at: insertion)
+        placed[0].text = String(placed[0].text.drop(while: \.isWhitespace))
+
+        var remaining = source
+        var destination = target
+        for (words, text) in annotationFields {
+            let wholeText = range.count == source.words.count ? remaining[keyPath: text] : ""
+            let transfer = removeAnnotations(from: &remaining, words: words, text: text, moving: range, original: source.words)
+            if !wholeText.isEmpty {
+                remaining[keyPath: text] = ""
+                let current = destination[keyPath: text]
+                if wholeText.stripped != transfer.map(\.text).joined().stripped || !current.isEmpty && transfer.isEmpty {
+                    destination[keyPath: text] = (insertion == 0 ? [wholeText, current] : [current, wholeText])
+                        .map(\.stripped).filter { !$0.isEmpty }.joined(separator: " ")
+                }
+            }
+            guard !transfer.isEmpty else { continue }
+            var annotations = (sameLine ? remaining[keyPath: words] : destination[keyPath: words]) ?? []
+            let current = sameLine ? remaining[keyPath: text] : destination[keyPath: text]
+            let canUpdateText = current.isEmpty || current.stripped == annotations.map(\.text).joined().stripped
+            let position: Int
+            if annotations.count == placed.count - moving.count {
+                position = insertion
+            } else if index < targetWords.count, targetWords[index].hasOnset {
+                let start = targetWords[index].start
+                position = annotations.firstIndex { $0.hasTiming && $0.end > start } ?? annotations.count
+            } else {
+                position = insertion == 0 ? 0 : annotations.count
+            }
+            var incoming = transfer
+            if position > 0, annotations[position - 1].text.last?.isWhitespace != true,
+               incoming[0].text.first?.isWhitespace == false { incoming[0].text = " " + incoming[0].text }
+            if position < annotations.count, annotations[position].text.first?.isWhitespace == false,
+               incoming.last?.text.last?.isWhitespace != true { annotations[position].text = " " + annotations[position].text }
+            annotations.insert(contentsOf: incoming, at: position)
+            destination[keyPath: words] = annotations
+            destination[keyPath: text] = canUpdateText ? annotations.map(\.text).joined().stripped : current
+        }
+
+        let capitalized = source.text.stripped.first?.isUppercase == true
+        let nextPieces = sameLine ? placed : cleanedLinePieces(placed, capitalize: target.text.stripped.first?.isUppercase == true)
+        guard !nextPieces.isEmpty else { return "Choose a word with lyric text." }
+        assignLinePieces(nextPieces, to: &destination)
+        lines[to] = destination
+        if !sameLine {
+            let pieces = cleanedLinePieces(kept, capitalize: capitalized)
+            assignLinePieces(pieces, to: &remaining)
+            if pieces.isEmpty, remaining.translation.isEmpty, remaining.romanization.isEmpty {
+                if let heading = remaining.section, lines.indices.contains(from + 1), lines[from + 1].section == nil {
+                    lines[from + 1].section = heading
+                }
+                lines.remove(at: from)
+                for row in lines.indices where lines[row].backingFor == source.id {
+                    lines[row].backingFor = destination.backing ? nil : destination.id
+                }
+            } else {
+                lines[from] = remaining
+            }
+        }
+        applyLineEdits(lines)
+        select(lines.first { $0.id == destination.id })
+        selectedWord = min(insertion, nextPieces.count - 1)
+        return nil
+    }
+
+    private var annotationFields: [(WritableKeyPath<LyricLine, [LyricWord]?>, WritableKeyPath<LyricLine, String>)] {
+        [(\.romanizedWords, \.romanization), (\.translationWords, \.translation)]
+    }
+
+    private func assignLinePieces(_ pieces: [LyricWord], to line: inout LyricLine) {
+        line.words = pieces
+        line.text = pieces.map(\.text).joined()
+        line.displayTranslationWords = nil
+        if let start = pieces.lazy.filter(\.hasOnset).map(\.start).min() {
+            line.start = start
+            line.end = pieces.lazy.filter(\.hasTiming).map(\.end).max() ?? start
+        }
+    }
+
+    private func removeAnnotations(from line: inout LyricLine, words: WritableKeyPath<LyricLine, [LyricWord]?>,
+                                   text: WritableKeyPath<LyricLine, String>, moving range: Range<Int>,
+                                   original: [LyricWord]) -> [LyricWord] {
+        guard let pieces = line[keyPath: words] else { return [] }
+        var kept = [LyricWord]()
+        var moved = [LyricWord]()
+        for (index, piece) in pieces.enumerated() {
+            let nearest = piece.hasTiming ? original.enumerated().lazy.filter { $0.element.hasTiming }
+                .map { entry in
+                    (entry.offset, max(0, min(entry.element.end, piece.end) - max(entry.element.start, piece.start)))
+                }.max { $0.1 < $1.1 } : nil
+            let transfer = if let nearest, nearest.1 > 0 {
+                range.contains(nearest.0)
+            } else {
+                pieces.count == original.count && range.contains(index)
+            }
+            if transfer { moved.append(piece) } else { kept.append(piece) }
+        }
+        guard !moved.isEmpty else { return [] }
+        let current = line[keyPath: text]
+        if current.isEmpty || current.stripped == pieces.map(\.text).joined().stripped {
+            line[keyPath: text] = kept.map(\.text).joined().stripped
+        }
+        line[keyPath: words] = kept.isEmpty ? nil : kept
+        return moved
+    }
+
     private func splitTimedLine(_ id: UUID, at index: Int, onlyPiece: Bool) {
         guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
         guard document.lines.count < 2_000 else { notice = "Creator can hold up to 2,000 lines."; return }
@@ -2594,49 +2752,15 @@ struct CreatorScreen: View {
         guard !retained.isEmpty, !movedPieces.isEmpty else { return }
 
         var newLine = LyricLine(text: "", singer: original.singer, backing: original.backing, backingFor: original.backingFor)
-        func assign(_ pieces: [LyricWord], to line: inout LyricLine) {
-            line.words = pieces
-            line.text = pieces.map(\.text).joined()
-            let starts = pieces.lazy.filter(\.hasOnset).map(\.start)
-            if let start = starts.min() {
-                line.start = start
-                line.end = pieces.lazy.filter(\.hasTiming).map(\.end).max() ?? start
+        assignLinePieces(retained, to: &original)
+        assignLinePieces(movedPieces, to: &newLine)
+        for (words, text) in annotationFields {
+            let transfer = removeAnnotations(from: &original, words: words, text: text, moving: movedRange, original: allPieces)
+            if !transfer.isEmpty {
+                newLine[keyPath: words] = transfer
+                newLine[keyPath: text] = transfer.map(\.text).joined().stripped
             }
         }
-        assign(retained, to: &original)
-        assign(movedPieces, to: &newLine)
-
-        func moveAnnotations(_ words: WritableKeyPath<LyricLine, [LyricWord]?>,
-                             text: WritableKeyPath<LyricLine, String>) {
-            guard let pieces = original[keyPath: words] else { return }
-            let movedIndexes = pieces.indices.filter { position in
-                let piece = pieces[position]
-                if piece.hasTiming {
-                    func overlap(_ group: [LyricWord]) -> TimeInterval {
-                        group.lazy.filter(\.hasTiming)
-                            .map { max(0, min($0.end, piece.end) - max($0.start, piece.start)) }.max() ?? 0
-                    }
-                    let moving = overlap(moved)
-                    let remaining = overlap(staying)
-                    if moving > 0 || remaining > 0 { return moving > remaining }
-                }
-                return pieces.count == allPieces.count && movedRange.contains(position)
-            }
-            guard !movedIndexes.isEmpty else { return }
-            let movedSet = Set(movedIndexes)
-            let kept = pieces.indices.filter { !movedSet.contains($0) }.map { pieces[$0] }
-            let annotations = movedIndexes.map { pieces[$0] }
-            let originalText = original[keyPath: text]
-            if originalText.isEmpty || originalText.stripped == pieces.map(\.text).joined().stripped {
-                original[keyPath: text] = kept.map(\.text).joined().stripped
-            }
-            original[keyPath: words] = kept.isEmpty ? nil : kept
-            newLine[keyPath: words] = annotations
-            newLine[keyPath: text] = annotations.map(\.text).joined().stripped
-        }
-        moveAnnotations(\.romanizedWords, text: \.romanization)
-        moveAnnotations(\.translationWords, text: \.translation)
-        original.displayTranslationWords = nil
 
         if index == 0 {
             newLine.section = original.section
