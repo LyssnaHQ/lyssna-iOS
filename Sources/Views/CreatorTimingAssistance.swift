@@ -114,11 +114,12 @@ struct CreatorTimingPieceLabel: View {
     let timing: String
     let selected: Bool
     let playing: Bool
+    let voiceColor: Color?
 
     var body: some View {
         VStack(alignment: .leading, spacing: 4) {
             Text(title).font(.subheadline.weight(.semibold))
-                .foregroundStyle(playing ? LyssnaColor.accent : .primary)
+                .foregroundStyle(playing ? LyssnaColor.accent : voiceColor ?? .primary)
             if let reading { Text(reading).font(.caption).foregroundStyle(.secondary) }
             Text(timing).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
         }

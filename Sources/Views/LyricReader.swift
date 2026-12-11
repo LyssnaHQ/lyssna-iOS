@@ -539,21 +539,21 @@ private func lyricTrails(singer: Singer, duet: Bool, settings: LyssnaSettings) -
     }
 }
 
-private struct LyricSectionHeading: View {
+struct LyricSectionHeading: View {
     let title: String
     let font: StageFont
     let trailing: Bool
     let names: [LyricSectionVoices.Name]?
 
     var body: some View {
-        Text(styledTitle)
+        Text(Self.styledTitle(title, names: names))
             .font(font.styled(.caption, size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
             .multilineTextAlignment(trailing ? .trailing : .leading)
             .accessibilityAddTraits(.isHeader)
     }
 
-    private var styledTitle: AttributedString {
+    static func styledTitle(_ title: String, names: [LyricSectionVoices.Name]?) -> AttributedString {
         guard let names, !names.isEmpty else { return AttributedString(title) }
         var heading = AttributedString(CreatorLyricText.sectionFields(title).name + " · ")
         for name in names {

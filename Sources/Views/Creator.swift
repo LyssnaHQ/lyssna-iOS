@@ -857,12 +857,14 @@ struct CreatorScreen: View {
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             if let section = line.section, !section.isEmpty {
-                                Text(section).font(.caption.weight(.semibold)).foregroundStyle(LyssnaColor.accent)
+                                Text(LyricSectionHeading.styledTitle(section, names: timingLanes.voices.rows[line.id]?.heading))
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(LyssnaColor.accent)
                             }
                             let reading = visibleReadings[line.id]?.line
                             if !CreatorLineMove.isHeadingOnly(line) {
-                                Text((romanizationMode == .replace ? reading : nil) ?? (line.text.isEmpty ? "Untitled line" : line.text))
-                                    .lineLimit(2).foregroundStyle(.primary)
+                                creatorLineLabel(line, replacement: romanizationMode == .replace ? reading : nil)
+                                    .lineLimit(2)
                             }
                             if romanizationMode == .inline, let reading {
                                 Text(reading).lineLimit(2).font(.caption).foregroundStyle(.secondary)
@@ -1159,9 +1161,34 @@ struct CreatorScreen: View {
         }
     }
 
+    private func creatorVoiceColor(_ line: LyricLine, singer: Singer? = nil) -> Color? {
+        if let rgb = timingLanes.voices.rows[line.id]?.color(for: singer) { return LyssnaColor.rgb(rgb) }
+        let voice = singer ?? line.singer
+        return singer != nil || voice != .lead ? LyssnaColor.singer(voice) : nil
+    }
+
+    private func creatorLineLabel(_ line: LyricLine, replacement: String?) -> Text {
+        let text = replacement ?? (line.text.isEmpty ? "Untitled line" : line.text)
+        guard replacement == nil, !line.words.isEmpty,
+              line.words.map(\.text).joined().stripped == line.text.stripped else {
+            return Text(text).foregroundColor(creatorVoiceColor(line))
+        }
+        var styled = AttributedString()
+        for piece in line.words {
+            var text = AttributedString(piece.text)
+            text.foregroundColor = creatorVoiceColor(line, singer: piece.singer)
+            styled += text
+        }
+        return Text(styled)
+    }
+
+    private func creatorVoiceLabel(_ singer: Singer, line: LyricLine) -> String {
+        timingLanes.voices.rows[line.id]?.name(for: singer) ?? singer.title
+    }
+
     @ViewBuilder private func lineDetails(_ line: LyricLine) -> some View {
         Picker("Voice", selection: lineField(line, \.singer)) {
-            ForEach(availableVoices) { Text($0.title).tag($0) }
+            ForEach(availableVoices) { Text(creatorVoiceLabel($0, line: line)).tag($0) }
         }
         Toggle("Backing vocal", isOn: lineField(line, \.backing))
         Button {
@@ -1333,7 +1360,8 @@ struct CreatorScreen: View {
                         let playing = playingWord == index
                         Button { pickTimingSegment(target) } label: {
                             CreatorTimingPieceLabel(title: title, reading: romanizationMode == .inline ? reading : nil,
-                                                    timing: word.timingDescription, selected: active, playing: playing)
+                                                    timing: word.timingDescription, selected: active, playing: playing,
+                                                    voiceColor: creatorVoiceColor(line, singer: word.singer))
                         }
                         .buttonStyle(.plain)
                         .highPriorityGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
@@ -1410,7 +1438,7 @@ struct CreatorScreen: View {
             Menu("Edit piece", systemImage: "ellipsis.circle") {
                 Picker("Piece voice", selection: pieceVoice(line.id, index: index)) {
                     Text("Same as line").tag(nil as Singer?)
-                    ForEach(availableVoices) { Text($0.title).tag(Optional($0)) }
+                    ForEach(availableVoices) { Text(creatorVoiceLabel($0, line: line)).tag(Optional($0)) }
                 }
                 Button("Replace or split", systemImage: "scissors") {
                     editingPiece = .init(line: line.id, index: index, original: word.text)

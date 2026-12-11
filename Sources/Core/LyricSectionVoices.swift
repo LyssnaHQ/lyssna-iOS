@@ -1,20 +1,24 @@
 import Foundation
 
-struct LyricSectionVoices {
-    struct Name: Equatable {
+struct LyricSectionVoices: Sendable {
+    struct Name: Equatable, Sendable {
         let separator: String
         let text: String
         let rgb: Int
     }
 
-    struct Row: Equatable {
+    struct Row: Equatable, Sendable {
         let heading: [Name]
-        let colors: [Int]
+        let voices: [Name]
         let singer: Singer
 
         func color(for wordSinger: Singer? = nil) -> Int? {
             let index = (wordSinger ?? singer).index
-            return colors.indices.contains(index) ? colors[index] : colors.first
+            return voices.indices.contains(index) ? voices[index].rgb : voices.first?.rgb
+        }
+
+        func name(for singer: Singer) -> String? {
+            voices.indices.contains(singer.index) ? voices[singer.index].text : nil
         }
     }
 
@@ -22,7 +26,7 @@ struct LyricSectionVoices {
 
     init(_ lines: [LyricLine]) {
         var palette = Palette()
-        var current = [Int]()
+        var current = [Name]()
         for line in lines {
             var heading = [Name]()
             if let section = line.section {
@@ -30,9 +34,9 @@ struct LyricSectionVoices {
                 heading = Self.names(in: text).map { separator, name in
                     Name(separator: separator, text: name, rgb: palette.color(for: name))
                 }
-                current = heading.map(\.rgb)
+                current = heading
             }
-            if !current.isEmpty { rows[line.id] = Row(heading: heading, colors: current, singer: line.singer) }
+            if !current.isEmpty { rows[line.id] = Row(heading: heading, voices: current, singer: line.singer) }
         }
     }
 

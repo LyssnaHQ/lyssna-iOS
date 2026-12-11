@@ -28,8 +28,10 @@ struct CreatorTimingLanes: Sendable {
     }
 
     let segments: [Segment]
+    let voices: LyricSectionVoices
 
     init(lines: [LyricLine] = []) {
+        voices = LyricSectionVoices(lines)
         let rows: [Row] = lines.compactMap { line in
             let words = line.words.enumerated().compactMap { index, word -> Segment? in
                 guard word.hasTiming else { return nil }
@@ -139,7 +141,8 @@ struct CreatorTimingLaneView: View {
                     let y = CGFloat(min(4, segment.lane - firstLane)) * rowHeight
                     let area = CGRect(x: x, y: y + 1, width: max(0, right - x), height: rowHeight - 3)
                     guard area.width > 0 else { continue }
-                    let tint = LyssnaColor.singer(segment.singer)
+                    let tint = lanes.voices.rows[segment.selection.line]?.color(for: segment.singer).map(LyssnaColor.rgb)
+                        ?? LyssnaColor.singer(segment.singer)
                     let shape = Path(roundedRect: area, cornerRadius: 4)
                     context.fill(shape, with: .color(tint.opacity(active ? 0.8 : segment.backing ? 0.18 : 0.32)))
                     if active { context.stroke(shape, with: .color(tint), lineWidth: 1) }
