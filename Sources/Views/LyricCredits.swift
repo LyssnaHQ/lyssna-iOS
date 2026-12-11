@@ -100,7 +100,8 @@ struct LyricCredits: View {
     }
 
     private var providerLine: some View {
-        let suffix = document.estimated ? " (+ \(document.timingTitle.lowercased()))" : ""
+        let suffix = document.estimated ? " (+ \(document.timingTitle.lowercased()))"
+            : document.splitProviderWords == true ? " (+ extra splits)" : ""
         if document.source == .lrcred {
             var link = AttributedString(provider)
             link.link = URL(string: "https://lrc.red/")

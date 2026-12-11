@@ -158,6 +158,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var ttmlMetadata: [TTMLMetadataField]?
     var includeSpotifyMetadata: Bool?
     var estimated = false
+    var splitProviderWords: Bool?
     var appleOriginal: AppleOriginal?
     var appleTrackID: String?
     var winterSchedule: WinterSchedule?

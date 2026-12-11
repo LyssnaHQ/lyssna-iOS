@@ -55,7 +55,7 @@ import OSLog
     @ObservationIgnored private var activeLoad: Load?
     @ObservationIgnored private var preparedLyrics: (Presentation, LyricDocument)?
     @ObservationIgnored private var romanizationTask: Task<Void, Never>?
-    private var romanized: (asWritten: Bool, readings: [LyricRomanizer.Reading?]?)?
+    private var romanized: (asWritten: Bool, repairedApple: Bool, readings: [LyricRomanizer.Reading?]?)?
     @ObservationIgnored private var onlineTranslationTask: Task<Void, Never>?
     private var onlineReadings: (language: String, lines: [String: String])?
     @ObservationIgnored private var estimateTask: Task<Void, Never>?
@@ -75,6 +75,8 @@ import OSLog
         var estimateWords: Bool
         var estimateRequest: EstimateRequest?
         var onlineLanguage: String?
+        var repairApple: Bool
+        var splitBrackets: Bool
         var wording: LyricWording
     }
 
@@ -188,6 +190,8 @@ import OSLog
         let reviewing = reviewingLyrics(settings)
         let translateOnline = settings.onlineLyricTranslations && settings.translationMode != .off && !reviewing
         let estimateWords = !reviewing && settings.estimateWords
+        let repairApple = !reviewing && document.timing == .word &&
+            (document.source == .apple || document.upstreamSource == .apple)
         let timingRequest = estimateWords && !preview && document.timing != .word && !document.instrumental
             ? playback.song.map { EstimateRequest(uri: $0.uri, duration: $0.duration, offset: offset + document.offset,
                                                  savedRevision: autoCapture.savedRevision) }
@@ -196,11 +200,13 @@ import OSLog
                                         estimateLines: !reviewing && settings.estimatePlainLines,
                                         estimateWords: estimateWords, estimateRequest: timingRequest,
                                         onlineLanguage: translateOnline ? OnlineLyricTranslation.language : nil,
+                                        repairApple: repairApple,
+                                        splitBrackets: !reviewing && (repairApple || estimateWords || document.source == .lrcred),
                                         wording: LyricWording(filter: reviewing ? .original : settings.wordCase,
                                                               romanization: settings.romanizationMode,
                                                               translation: settings.translationMode,
                                                               romajiAsWritten: settings.romajiAsWritten))
-        let engineReadings = displayReadings(for: document, settings: settings)
+        let cachedReadings = romanized
         let translations = onlineTranslations(for: document, language: presentation.onlineLanguage)
         let refined = refinedTiming.flatMap { $0.request == timingRequest ? $0.words : nil }
         if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
@@ -225,19 +231,24 @@ import OSLog
             document = document.estimatingLines(duration: presentation.duration)
         }
         let originalLines = self.document?.lines ?? []
-        var readingsByID = [UUID: LyricRomanizer.Reading?]()
-        if let engineReadings {
-            for (line, reading) in zip(originalLines, engineReadings) {
-                readingsByID.updateValue(reading, forKey: line.id)
-            }
-        }
         let generatedWords = document.estimated && presentation.estimateWords
-        let providerBrackets = document.source == .apple || document.source == .lrcred
-        if !reviewing, document.timing == .word, generatedWords || providerBrackets {
-            let originalTexts = Dictionary(originalLines.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+        if presentation.splitBrackets, document.timing == .word,
+           generatedWords || repairApple || document.source == .lrcred {
             document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred && !generatedWords)
-            for line in document.lines where originalTexts[line.id] != line.text {
-                readingsByID.removeValue(forKey: line.id)
+        }
+        if repairApple, AppleWordTiming.split(&document.lines) { document.splitProviderWords = true }
+
+        var readingsByID = [UUID: LyricRomanizer.Reading?]()
+        let readingLines = repairApple ? document.lines : originalLines
+        if settings.romanizationMode != .off, !document.instrumental {
+            if let cachedReadings, cachedReadings.asWritten == settings.romajiAsWritten,
+               cachedReadings.repairedApple == repairApple {
+                let displayTexts = Dictionary(document.lines.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+                for (line, reading) in zip(readingLines, cachedReadings.readings ?? []) where displayTexts[line.id] == line.text {
+                    readingsByID.updateValue(reading, forKey: line.id)
+                }
+            } else if romanizationTask == nil {
+                generateDisplayReadings(readingLines, asWritten: settings.romajiAsWritten, repairedApple: repairApple)
             }
         }
         presentation.wording.apply(to: &document, engineReadings: readingsByID)
@@ -280,22 +291,15 @@ import OSLog
         return [:]
     }
 
-    private func displayReadings(for document: LyricDocument, settings: LyssnaSettings) -> [LyricRomanizer.Reading?]? {
-        guard settings.romanizationMode != .off, !document.instrumental else { return nil }
-        if let romanized, romanized.asWritten == settings.romajiAsWritten { return romanized.readings }
-        if romanizationTask == nil {
-            let lines = document.lines
-            let asWritten = settings.romajiAsWritten
-            romanizationTask = Task {
-                let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(lines, asWritten: asWritten) }
-                let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
-                guard !Task.isCancelled else { return }
-                romanizationTask = nil
-                preparedLyrics = nil
-                romanized = (asWritten, readings)
-            }
+    private func generateDisplayReadings(_ lines: [LyricLine], asWritten: Bool, repairedApple: Bool) {
+        romanizationTask = Task {
+            let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(lines, asWritten: asWritten) }
+            let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            romanizationTask = nil
+            preparedLyrics = nil
+            romanized = (asWritten, repairedApple, readings)
         }
-        return nil
     }
 
     func timedLyrics(for songURI: String) -> LyricDocument? {
