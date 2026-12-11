@@ -211,6 +211,31 @@ struct LocalRecordingMatch: Sendable {
         return Self(track: track, code: code)
     }
 
+    static func playlistCopy(of track: PlaylistTrack, from localFiles: [PlaylistTrack], service: LyssnaService) async throws -> PlaylistTrack? {
+        guard track.uri.spotifyCatalogLink(kind: "track") != nil else { return nil }
+        let trackID = String(track.uri.dropFirst("spotify:track:".count))
+        let title = Identity.name(track.title)
+        guard !title.isEmpty else { return nil }
+        var seen = Set<String>()
+        let copies = localFiles.compactMap { row -> (PlaylistTrack, Identity, String)? in
+            guard seen.insert(row.uri).inserted else { return nil }
+            let song = Song(uri: row.uri, title: row.title, artist: row.artist)
+            guard let identity = Identity(song), Identity.name(identity.title) == title,
+                  let code = savedCode(for: song) else { return nil }
+            return (row, identity, code)
+        }
+        guard !copies.isEmpty else { return nil }
+        let reply = try await service.lookup("/v1/tracks/resolve", query: [URLQueryItem(name: "q", value: trackID)])
+        let recordings = try reply?.decode(Response.self).tracks ?? []
+        let matching = copies.filter { copy in
+            let candidates = recordings.filter(copy.1.fits)
+            return uniqueMatch(candidates)?.code == copy.2
+        }
+        guard matching.count == 1 else { return nil }
+        let verified = matching[0].0
+        return PlaylistTrack(["uri": verified.uri, "title": verified.title, "artist": verified.artist])
+    }
+
     private actor MusicBrainz {
         static let shared = MusicBrainz()
         private let http = LyricsHTTP()

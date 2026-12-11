@@ -321,7 +321,8 @@ typedef id (*PlaylistSkipInitializer)(__attribute__((ns_consumed)) id, SEL, id) 
 static BOOL fetchHostContent(NSString *uri, void (^completion)(NSArray *)) {
     BOOL library = [uri isEqualToString:@"spotify:collection:playlists"] || validPlaylistFolderURI(uri);
     BOOL album = usesStateRestrictions && validAlbumURI(uri);
-    if ((!library && !album && !validPlaylistURI(uri)) || !completion) return NO;
+    BOOL localFiles = usesStateRestrictions && [uri isEqualToString:@"spotify:local-files"];
+    if ((!library && !album && !localFiles && !validPlaylistURI(uri)) || !completion) return NO;
     id controller = readObject(playlistContentService, NSSelectorFromString(@"provideContentController"));
     SEL resolve = NSSelectorFromString(@"resolveChildContentOfParentWithURI:options:requestOrigin:withCompletionHandler:");
     IMP resolveMethod = checkedImplementation(controller, resolve, "v@:@@@@");
@@ -339,20 +340,22 @@ static BOOL fetchHostContent(NSString *uri, void (^completion)(NSArray *)) {
         finished = YES;
         completion(rows);
     };
-    if (album) {
+    if (album || localFiles) {
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(@[]); });
     }
     void (^receive)(id, id) = ^(id response, id error) {
         id items = [response isKindOfClass:NSArray.class] ? response : readObject(response, NSSelectorFromString(@"items"));
         NSMutableArray *rows = [NSMutableArray array];
-        if ([items isKindOfClass:NSArray.class] && (!album || (!error && [items count] < limit))) {
+        BOOL complete = !album && !localFiles;
+        if ([items isKindOfClass:NSArray.class] && (complete || (!error && [items count] < limit))) {
             NSUInteger count = MIN([items count], limit);
             for (NSUInteger i = 0; i < count; i++) {
                 id item = items[i];
                 NSString *itemURI = stringValue(readObject(item, NSSelectorFromString(@"URI")));
                 if (library) {
                     if (!validPlaylistURI(itemURI) && !validPlaylistFolderURI(itemURI)) continue;
-                } else if ((album && ![itemURI hasPrefix:@"spotify:track:"]) || !validPlaylistTrackURI(itemURI) ||
+                } else if ((album && ![itemURI hasPrefix:@"spotify:track:"]) ||
+                           (localFiles && ![itemURI hasPrefix:@"spotify:local:"]) || !validPlaylistTrackURI(itemURI) ||
                            readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
                            readFlag(item, NSSelectorFromString(@"is19PlusContent"), NO)) {
                     continue;

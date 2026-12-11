@@ -108,7 +108,7 @@ final class LyssnaSpotifyBridge: NSObject {
               let presenter = visiblePresenter(in: window),
               !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
         let relay = DismissRelay()
-        let root = PlaylistOrderScreen(playback: session.playback, initialPlaylist: playlist, onClose: { relay.dismiss() })
+        let root = PlaylistOrderScreen(session: session, initialPlaylist: playlist, onClose: { relay.dismiss() })
             .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller

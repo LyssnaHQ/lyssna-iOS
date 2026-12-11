@@ -156,7 +156,7 @@ struct SettingsScreen: View {
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
         case .wrapped: WrappedScreen(session: session)
-        case .playlists: PlaylistOrderScreen(playback: session.playback)
+        case .playlists: PlaylistOrderScreen(session: session)
         case .advanced: advanced
         }
     }
@@ -680,7 +680,7 @@ struct TrackScreen: View {
                             Button("Open Spotify queue", systemImage: "list.bullet", action: action)
                         }
                         if session.playback.playlistURI != nil {
-                            NavigationLink("Random playlist order") { PlaylistOrderScreen(playback: session.playback) }
+                            NavigationLink("Random playlist order") { PlaylistOrderScreen(session: session) }
                         }
                     }
                 }

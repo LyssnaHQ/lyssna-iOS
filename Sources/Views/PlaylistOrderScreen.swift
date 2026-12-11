@@ -1,7 +1,7 @@
 import SwiftUI
 
 struct PlaylistOrderScreen: View {
-    let playback: Playback
+    let session: LyssnaSession
     var initialPlaylist: String? = nil
     var onClose: (() -> Void)? = nil
     @State private var address = ""
@@ -12,6 +12,15 @@ struct PlaylistOrderScreen: View {
     @State private var notice: String?
     @State private var browsingLibrary = false
     @State private var askingDJ = false
+    @State private var localCopy: CopyRequest?
+
+    private var playback: Playback { session.playback }
+
+    private struct CopyRequest: Equatable {
+        let playlist: String
+        let index: Int
+        let order: [PlaylistTrack]
+    }
 
     private var djPlaylist: String? {
         PlaylistTrack.playlistURI(address).flatMap { DJPlaylist.contains($0) ? $0 : nil }
@@ -44,6 +53,7 @@ struct PlaylistOrderScreen: View {
                     Button("Restore original order", systemImage: "arrow.counterclockwise") { ordered = original }
                         .disabled(ordered == original)
                     Button("Play this order", systemImage: "play.fill") { play(from: 0) }
+                    if localCopy != nil { ProgressView("Checking for a local copy") }
                 }
                 LyssnaSection("Tracks") {
                     ForEach(ordered.indices, id: \.self) { index in
@@ -57,6 +67,11 @@ struct PlaylistOrderScreen: View {
                         .contextMenu {
                             let song = Song(uri: track.uri, title: track.title, artist: track.artist)
                             if let url = song.link {
+                                Button("Play local copy in this order", systemImage: "iphone") {
+                                    guard let source, ordered.indices.contains(index), ordered[index] == track else { return }
+                                    localCopy = CopyRequest(playlist: source, index: index, order: ordered)
+                                }
+                                .disabled(localCopy != nil || loadID != nil)
                                 ShareLink(item: url, subject: Text(song.displayName)) {
                                     Label("Share clean link", systemImage: "square.and.arrow.up")
                                 }
@@ -100,12 +115,18 @@ struct PlaylistOrderScreen: View {
             loadID = nil
             notice = "Spotify didn’t finish loading this playlist."
         }
+        .task(id: localCopy) {
+            guard let request = localCopy else { return }
+            defer { if localCopy == request { localCopy = nil } }
+            await playLocalCopy(request)
+        }
         .lyssnaNotice("Playlist order", message: $notice)
     }
 
     private func load(_ value: String) {
         guard loadID == nil, let uri = PlaylistTrack.playlistURI(value) else { return }
         let request = UUID()
+        localCopy = nil
         loadID = request
         if playback.loadPlaylist?(uri, { tracks in
             guard loadID == request else { return }
@@ -126,8 +147,39 @@ struct PlaylistOrderScreen: View {
 
     private func play(from index: Int) {
         guard let source, ordered.indices.contains(index) else { return }
+        localCopy = nil
         if playback.playPlaylist?(source, ordered, index) != true {
             notice = "Spotify couldn’t start playback in this order."
+        }
+    }
+
+    private func playLocalCopy(_ request: CopyRequest) async {
+        guard let read = playback.loadPlaylist else { return }
+        let files: [PlaylistTrack] = await withCheckedContinuation { continuation in
+            if !read("spotify:local-files", { continuation.resume(returning: $0) }) {
+                continuation.resume(returning: [])
+            }
+        }
+        guard !Task.isCancelled, localCopy == request else { return }
+        guard !files.isEmpty else {
+            notice = "Spotify didn’t return any Local Files."
+            return
+        }
+        do {
+            let track = request.order[request.index]
+            let copy = try await LocalRecordingMatch.playlistCopy(of: track, from: files, service: session.service)
+            guard !Task.isCancelled, localCopy == request, source == request.playlist, ordered == request.order else { return }
+            guard let copy else {
+                notice = "No single local copy with a confirmed recording match was found."
+                return
+            }
+            var order = request.order
+            order[request.index] = copy
+            if playback.playPlaylist?(request.playlist, order, request.index) != true {
+                notice = "Spotify couldn’t start this order with the local copy."
+            }
+        } catch {
+            if !Task.isCancelled, localCopy == request { notice = error.localizedDescription }
         }
     }
 }
