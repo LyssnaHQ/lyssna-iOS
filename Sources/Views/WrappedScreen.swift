@@ -322,7 +322,8 @@ struct WrappedScreen: View {
                 .buttonStyle(.borderedProminent)
             }
             if let save = story.save, let link = save.uri.spotifyCatalogLink(kind: "playlist") {
-                Link(destination: link) { Label(save.name ?? "Open playlist in Spotify", systemImage: "music.note.list") }
+                WrappedPlaylistSave(playlist: save, link: link, playback: playback)
+                    .id(save.uri)
             }
         }
         .frame(maxWidth: 560, alignment: .leading)
@@ -659,6 +660,66 @@ private struct WrappedSoundtrackCaptions: View {
             }
             if settings.effects.contains(.translations), !line.translation.isEmpty {
                 Text(line.translation).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+            }
+        }
+    }
+}
+
+private struct WrappedPlaylistSave: View {
+    let playlist: WrappedRecap.Playlist
+    let link: URL
+    let playback: Playback
+    @Environment(\.scenePhase) private var phase
+    @State private var state = LibraryState.checking
+    @State private var saving = false
+
+    private enum LibraryState: Int {
+        case unavailable, available, saved, failed, checking
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Link(destination: link) {
+                Label(playlist.name ?? "Open playlist in Spotify", systemImage: "music.note.list")
+            }
+            switch state {
+            case .checking:
+                if playback.wrappedPlaylistLibrary != nil { ProgressView("Checking your library") }
+            case .available, .failed:
+                Button(playlist.label ?? "Add to Your Library", systemImage: "plus") { saving = true }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(saving)
+                if saving { ProgressView("Saving playlist") }
+                if state == .failed, !saving {
+                    Text("Spotify couldn’t confirm the save.").font(.footnote).foregroundStyle(.secondary)
+                }
+            case .saved:
+                Label("Saved to Your Library", systemImage: "checkmark")
+            case .unavailable:
+                EmptyView()
+            }
+        }
+        .task(id: phase) {
+            guard phase == .active, !saving else { return }
+            let result = await updateLibrary(save: false)
+            guard !Task.isCancelled, !saving else { return }
+            state = result
+        }
+        .task(id: saving) {
+            guard saving else { return }
+            let result = await updateLibrary(save: true)
+            guard !Task.isCancelled else { return }
+            state = result == .unavailable ? .failed : result
+            saving = false
+        }
+    }
+
+    @MainActor
+    private func updateLibrary(save: Bool) async -> LibraryState {
+        guard let library = playback.wrappedPlaylistLibrary else { return .unavailable }
+        return await withCheckedContinuation { continuation in
+            if !library(playlist.uri, save, { continuation.resume(returning: LibraryState(rawValue: $0) ?? .unavailable) }) {
+                continuation.resume(returning: .unavailable)
             }
         }
     }

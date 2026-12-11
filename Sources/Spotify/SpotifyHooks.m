@@ -11,6 +11,7 @@
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
 + (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
++ (void)bindWrappedPlaylistLibrary:(BOOL (^)(NSString *, BOOL, void (^)(NSInteger)))library;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
 + (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send start:(BOOL (^)(NSString *))start;
@@ -252,6 +253,7 @@ static NSDictionary *trackPayload(id track, double duration) {
 static __weak id activePlayer;
 static __weak id playlistContentService;
 static __weak id recordingSearchService;
+static __weak id playlistLibraryService;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
 static NSString *narrationURI;
@@ -407,6 +409,78 @@ static BOOL searchSpotifyRecordings(NSString *query, void (^completion)(NSArray 
         dispatch_async(dispatch_get_main_queue(), ^{ finish(rows); });
     };
     ((void (*)(id, SEL, id, NSUInteger, NSUInteger, id))search)(controller, selector, query, 10, 0, receive);
+    return YES;
+}
+
+typedef NS_ENUM(NSInteger, WrappedPlaylistLibraryState) {
+    WrappedPlaylistUnavailable,
+    WrappedPlaylistAvailable,
+    WrappedPlaylistSaved,
+    WrappedPlaylistSaveFailed,
+};
+
+static BOOL updateWrappedPlaylistLibrary(NSString *uri, BOOL save, void (^completion)(NSInteger)) {
+    if (!validPlaylistURI(uri) || !completion) return NO;
+    id service = playlistLibraryService;
+    id controller = readObject(service, NSSelectorFromString(@"provideCollectionController"));
+    NSURL *playlist = [NSURL URLWithString:uri];
+    SEL contains = NSSelectorFromString(@"collectionContainsContentWithURI:completionHandler:");
+    SEL canAdd = NSSelectorFromString(@"canAddItemToCollectionWithURI:");
+    SEL add = NSSelectorFromString(@"addContentToCollectionWithURI:fromContext:completionHandler:");
+    IMP membership = checkedImplementation(controller, contains, "v@:@@");
+    IMP eligible = checkedImplementation(controller, canAdd, "B@:@");
+    IMP insert = checkedImplementation(controller, add, "v@:@@@");
+    if (!playlist || !membership || !eligible || !insert) return NO;
+    static NSMutableSet<NSString *> *pendingSaves;
+    if (save) {
+        if (!pendingSaves) pendingSaves = [NSMutableSet set];
+        if ([pendingSaves containsObject:uri]) return NO;
+        [pendingSaves addObject:uri];
+    }
+
+    __block BOOL finished = NO;
+    void (^finish)(WrappedPlaylistLibraryState) = ^(WrappedPlaylistLibraryState result) {
+        if (finished) return;
+        finished = YES;
+        if (save) [pendingSaves removeObject:uri];
+        completion(service == playlistLibraryService ? result : WrappedPlaylistUnavailable);
+    };
+    void (^readMembership)(void (^)(BOOL)) = ^(void (^receive)(BOOL)) {
+        ((void (*)(id, SEL, id, id))membership)(controller, contains, playlist, ^(BOOL saved) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (!finished) receive(saved); });
+        });
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (save ? 10 : 4) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        finish(save ? WrappedPlaylistSaveFailed : WrappedPlaylistUnavailable);
+    });
+    readMembership(^(BOOL saved) {
+        if (saved) {
+            finish(WrappedPlaylistSaved);
+        } else if (service != playlistLibraryService ||
+                   !((BOOL (*)(id, SEL, id))eligible)(controller, canAdd, playlist)) {
+            finish(WrappedPlaylistUnavailable);
+        } else if (!save) {
+            finish(WrappedPlaylistAvailable);
+        } else {
+            ((void (*)(id, SEL, id, id, id))insert)(controller, add, playlist, playlist, ^(__unused BOOL accepted) {
+                dispatch_async(dispatch_get_main_queue(), ^{
+                    if (finished) return;
+                    readMembership(^(BOOL confirmed) {
+                        if (confirmed) {
+                            finish(WrappedPlaylistSaved);
+                        } else {
+                            dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                                if (finished) return;
+                                readMembership(^(BOOL retried) {
+                                    finish(retried ? WrappedPlaylistSaved : WrappedPlaylistSaveFailed);
+                                });
+                            });
+                        }
+                    });
+                });
+            });
+        }
+    });
     return YES;
 }
 
@@ -620,6 +694,9 @@ static void bindPlayback(void) {
         if (usesStateRestrictions) {
             [LyssnaSpotifyBridge bindRecordingSearch:^BOOL(NSString *query, void (^completion)(NSArray *)) {
                 return searchSpotifyRecordings(query, completion);
+            }];
+            [LyssnaSpotifyBridge bindWrappedPlaylistLibrary:^BOOL(NSString *uri, BOOL save, void (^completion)(NSInteger)) {
+                return updateWrappedPlaylistLibrary(uri, save, completion);
             }];
             [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
                 id player = activePlayer;
@@ -1902,6 +1979,17 @@ static void hookRecordingSearch(void) {
     if (!installMethod(cls, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
 }
 
+static void hookWrappedPlaylistLibrary(void) {
+    Class cls = NSClassFromString(@"_TtC32ExternalIntegration_ServicesImpl53SPTExternalIntegrationCollectionServiceImplementation");
+    SEL selector = NSSelectorFromString(@"_injectDependenciesWithProvider:");
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(id object, id provider) {
+        ((void (*)(id, SEL, id))original)(object, selector, provider);
+        playlistLibraryService = object;
+    });
+    if (!installMethod(cls, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
+}
+
 @interface LyssnaRandomSortRule : NSObject
 @property (nonatomic, copy) NSString *playlistURI;
 @end
@@ -2013,6 +2101,7 @@ static void installLyssna(void) {
         if (usesStateRestrictions) hookArtworkColors();
         if (usesStateRestrictions) {
             hookRecordingSearch();
+            hookWrappedPlaylistLibrary();
             hookRandomPlaylistSort();
             hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
                 [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];

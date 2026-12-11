@@ -36,6 +36,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.searchRecordings = search
     }
 
+    @objc(bindWrappedPlaylistLibrary:)
+    static func bindWrappedPlaylistLibrary(_ library: @escaping (String, Bool, @escaping (Int) -> Void) -> Bool) {
+        session.playback.wrappedPlaylistLibrary = library
+    }
+
     @objc(installPlaylistPickerShortcuts:)
     static func installPlaylistPickerShortcuts(_ controller: UIViewController) {
         guard let read = session.playback.loadPlaylistLibrary else { return }
