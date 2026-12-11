@@ -102,6 +102,7 @@ actor LyssnaService {
     private var projectUnavailable = false
     private var submitting = false
     private var appleSyncCredits = [UUID: Bool]()
+    private var songWriterCredits = [UUID: (names: [String], expires: Date)]()
 
     init() {
         let stored = UserDefaults.standard.data(forKey: Self.configurationKey)
@@ -174,6 +175,7 @@ actor LyssnaService {
             retryAfter = .distantPast
             appleRetryAfter = .distantPast
             projectUnavailable = false
+            songWriterCredits.removeAll()
         }
         config = updated
         UserDefaults.standard.set(encoded, forKey: Self.configurationKey)
@@ -939,6 +941,36 @@ actor LyssnaService {
         if reply.status == 404 { return includingMiss ? reply : nil }
         try requireSuccess(reply, fallback: "Couldn’t load lyrics from Lyssna.")
         return reply
+    }
+
+    func songwriterCredits(for song: UUID) async -> [String] {
+        let configuration = config
+        guard configuration.lyricsAvailable else { return [] }
+        if let cached = songWriterCredits[song], cached.expires > Date() { return cached.names }
+        let path = "/v1/songs/\(song.uuidString.lowercased())"
+        guard let reply = try? await lookup(path), let payload = try? reply.decode(SongCredits.self),
+              config == configuration, !Task.isCancelled else { return [] }
+        var seen = Set<String>()
+        let names = (payload.credits ?? []).prefix(250).compactMap { credit -> String? in
+            guard let role = credit.role?.stripped.lowercased(), ["writer", "composer", "lyricist"].contains(role),
+                  let name = credit.name?.stripped, !name.isEmpty, seen.insert(name).inserted else { return nil }
+            return name
+        }
+        if songWriterCredits[song] == nil, songWriterCredits.count >= 96,
+           let oldest = songWriterCredits.min(by: { $0.value.expires < $1.value.expires })?.key {
+            songWriterCredits.removeValue(forKey: oldest)
+        }
+        songWriterCredits[song] = (names, Date().addingTimeInterval(60))
+        return names
+    }
+
+    private struct SongCredits: Decodable {
+        struct Credit: Decodable {
+            var role: String?
+            var name: String?
+        }
+
+        var credits: [Credit]?
     }
 
     func creditsAppleSync(_ attribution: LyssnaAttribution) async -> Bool {

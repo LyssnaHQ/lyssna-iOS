@@ -33,6 +33,10 @@ import OSLog
             estimateTask = nil
             estimateRequest = nil
             refinedTiming = nil
+            writerTask?.cancel()
+            writerTask = nil
+            writerRequest = nil
+            supplementalWriters = nil
         }
     }
     private(set) var state: LyricsState = .noSong
@@ -60,6 +64,15 @@ import OSLog
     @ObservationIgnored private var estimateTask: Task<Void, Never>?
     @ObservationIgnored private var estimateRequest: EstimateRequest?
     private var refinedTiming: (request: EstimateRequest, words: [UUID: [LyricWord]])?
+    @ObservationIgnored private var writerTask: Task<Void, Never>?
+    @ObservationIgnored private var writerRequest: WriterRequest?
+    private var supplementalWriters: (request: WriterRequest, names: [String])?
+
+    private struct WriterRequest: Equatable {
+        let uri: String
+        let songID: UUID?
+        let appleEnabled: Bool
+    }
 
     private struct EstimateRequest: Equatable {
         let uri: String
@@ -76,6 +89,7 @@ import OSLog
         var onlineLanguage: String?
         var repairApple: Bool
         var splitBrackets: Bool
+        var writerRequest: WriterRequest?
         var wording: LyricWording
     }
 
@@ -195,12 +209,14 @@ import OSLog
             ? playback.song.map { EstimateRequest(uri: $0.uri, duration: $0.duration, offset: offset + document.offset,
                                                  savedRevision: autoCapture.savedRevision) }
             : nil
+        let writerLookup = missingWriterRequest(for: document, settings: settings)
         let presentation = Presentation(duration: playback.song?.duration ?? 0,
                                         estimateLines: !reviewing && settings.estimatePlainLines,
                                         estimateWords: estimateWords, estimateRequest: timingRequest,
                                         onlineLanguage: translateOnline ? OnlineLyricTranslation.language : nil,
                                         repairApple: repairApple,
                                         splitBrackets: !reviewing && (repairApple || estimateWords || document.source == .lrcred),
+                                        writerRequest: writerLookup,
                                         wording: LyricWording(filter: reviewing ? .original : settings.wordCase,
                                                               romanization: settings.romanizationMode,
                                                               translation: settings.translationMode,
@@ -208,7 +224,9 @@ import OSLog
         let cachedReadings = romanized
         let translations = onlineTranslations(for: document, language: presentation.onlineLanguage)
         let refined = refinedTiming.flatMap { $0.request == timingRequest ? $0.words : nil }
+        let writers = displaySongwriters(writerLookup, isrc: document.isrc)
         if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
+        if !writers.isEmpty { document.writers = writers }
         if !translations.isEmpty {
             for index in document.lines.indices where document.lines[index].translation.stripped.isEmpty {
                 let text = OnlineLyricTranslation.normalized(document.lines[index].text)
@@ -253,6 +271,37 @@ import OSLog
         presentation.wording.apply(to: &document, engineReadings: readingsByID)
         preparedLyrics = (presentation, document)
         return document
+    }
+
+    private func missingWriterRequest(for document: LyricDocument, settings: LyssnaSettings) -> WriterRequest? {
+        guard !preview, document.writers.isEmpty, !document.instrumental, !document.lines.isEmpty,
+              let song = playback.song, displayedSong == song.uri else { return nil }
+        let appleEnabled = !settings.disabledSources.contains(.apple) && document.source != .apple && document.upstreamSource != .apple
+        let songID = document.attribution?.songID
+        guard appleEnabled || songID != nil else { return nil }
+        return WriterRequest(uri: song.uri, songID: songID, appleEnabled: appleEnabled)
+    }
+
+    private func displaySongwriters(_ lookup: WriterRequest?, isrc: String?) -> [String] {
+        let cached = supplementalWriters
+        if writerRequest == lookup { return cached?.request == lookup ? cached?.names ?? [] : [] }
+        writerTask?.cancel()
+        writerTask = nil
+        writerRequest = lookup
+        guard let lookup, var song = identifiedSong, song.uri == lookup.uri else { return [] }
+        if song.recordingCode == nil { song.isrc = isrc }
+        writerTask = Task {
+            var names = [String]()
+            if let songID = lookup.songID { names = await service.songwriterCredits(for: songID) }
+            if names.isEmpty, lookup.appleEnabled, !Task.isCancelled, playback.song?.uri == lookup.uri {
+                names = (try? await lyrics(from: .apple, for: song, request: request))?.writers ?? []
+            }
+            guard !Task.isCancelled, writerRequest == lookup else { return }
+            writerTask = nil
+            preparedLyrics = nil
+            supplementalWriters = (lookup, names)
+        }
+        return []
     }
 
     private func refineEstimatedTiming(_ lines: [LyricLine], song: Song, request: EstimateRequest) {
