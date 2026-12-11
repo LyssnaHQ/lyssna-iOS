@@ -631,18 +631,7 @@ struct TrackScreen: View {
                             }
                         }
                         DisclosureGroup {
-                            Button("Song name") { UIPasteboard.general.string = song.title }
-                            Button("Song and artist") { UIPasteboard.general.string = song.displayName }
-                            if let id = song.spotifyID { Button("Track ID") { UIPasteboard.general.string = id } }
-                            if let url = song.link { Button("Clean link") { UIPasteboard.general.url = url } }
-                            if let id = song.spotifyID {
-                                Button("Embed code") {
-                                    UIPasteboard.general.string = """
-                                    <iframe src="https://open.spotify.com/embed/track/\(id)" width="100%" height="152" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
-                                    """
-                                }
-                            }
-                            if let isrc = song.recordingCode { Button("ISRC") { UIPasteboard.general.string = isrc } }
+                            TrackCopyActions(song: song)
                         } label: { Label("Copy", systemImage: "doc.on.doc") }
                     }
                 }
@@ -683,6 +672,29 @@ struct TrackScreen: View {
         }
     }
 
+}
+
+struct TrackCopyActions: View {
+    let song: Song
+
+    var body: some View {
+        if !song.title.isEmpty {
+            Button("Song name") { UIPasteboard.general.string = song.title }
+            if !song.artist.isEmpty {
+                Button("Song and artist") { UIPasteboard.general.string = song.displayName }
+            }
+        }
+        if let id = song.spotifyID { Button("Track ID") { UIPasteboard.general.string = id } }
+        if let url = song.link { Button("Clean link") { UIPasteboard.general.url = url } }
+        if let id = song.spotifyID {
+            Button("Embed code") {
+                UIPasteboard.general.string = """
+                <iframe src="https://open.spotify.com/embed/track/\(id)" width="100%" height="152" allow="autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture" loading="lazy"></iframe>
+                """
+            }
+        }
+        if let isrc = song.recordingCode { Button("ISRC") { UIPasteboard.general.string = isrc } }
+    }
 }
 
 struct LyricFilesScreen: View {

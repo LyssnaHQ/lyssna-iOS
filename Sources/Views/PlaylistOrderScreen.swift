@@ -52,6 +52,15 @@ struct PlaylistOrderScreen: View {
                                 if !track.artist.isEmpty { Text(track.artist).font(.caption).foregroundStyle(.secondary) }
                             }
                         }
+                        .contextMenu {
+                            let song = Song(uri: track.uri, title: track.title, artist: track.artist)
+                            if let url = song.link {
+                                ShareLink(item: url, subject: Text(song.displayName)) {
+                                    Label("Share clean link", systemImage: "square.and.arrow.up")
+                                }
+                            }
+                            TrackCopyActions(song: song)
+                        }
                     }
                 }
             }

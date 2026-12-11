@@ -1535,9 +1535,17 @@ static NSURL *spotifyShareTarget(NSArray *items) {
     return target;
 }
 
-static NSArray<UIActivity *> *spotifyShareActivities(NSArray *items, NSArray *existing) {
+static BOOL spotifyShareEnabled(void) {
     NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
-    if ([defaults objectForKey:@"Lyssna.spotifyShareActions"] && ![defaults boolForKey:@"Lyssna.spotifyShareActions"]) return existing;
+    return ![defaults objectForKey:@"Lyssna.spotifyShareActions"] || [defaults boolForKey:@"Lyssna.spotifyShareActions"];
+}
+
+static NSString *spotifyEmbedCode(NSString *kind, NSString *identifier) {
+    return [NSString stringWithFormat:@"<iframe src=\"https://open.spotify.com/embed/%@/%@\" width=\"100%%\" height=\"152\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>", kind, identifier];
+}
+
+static NSArray<UIActivity *> *spotifyShareActivities(NSArray *items, NSArray *existing) {
+    if (!spotifyShareEnabled()) return existing;
     NSURL *target = spotifyShareTarget(items);
     if (!target) return existing;
 
@@ -1547,7 +1555,7 @@ static NSArray<UIActivity *> *spotifyShareActivities(NSArray *items, NSArray *ex
     NSString *kind = target.pathComponents[1];
     NSString *identifier = target.lastPathComponent;
     if (![kind isEqualToString:@"user"]) {
-        NSString *embed = [NSString stringWithFormat:@"<iframe src=\"https://open.spotify.com/embed/%@/%@\" width=\"100%%\" height=\"152\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>", kind, identifier];
+        NSString *embed = spotifyEmbedCode(kind, identifier);
         [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"embed" title:@"Copy Spotify Embed Code" symbol:@"chevron.left.forwardslash.chevron.right" value:embed]];
     }
     if (![kind isEqualToString:@"track"]) return activities;
@@ -1574,6 +1582,67 @@ static id shareSheet(__attribute__((ns_consumed)) id object, SEL selector, NSArr
     __attribute__((ns_returns_retained)) {
     return ((ShareInitializer)originalShareInit)(object, selector, cleanLinks() ? cleanItems(items, NO) : items,
                                                  spotifyShareActivities(items, activities));
+}
+
+typedef id (*NativeCopyActionInitializer)(__attribute__((ns_consumed)) id, SEL, NSString *, id, id, id,
+                                         id (^)(void), BOOL, id) __attribute__((ns_returns_retained));
+
+static void appendNativeCopyAction(NSMutableArray *actions, NSString *title, NSString *value) {
+    if (!value.length) return;
+    id object = [NSClassFromString(@"SPTShowEntityContextMenuAction") alloc];
+    SEL selector = NSSelectorFromString(@"initWithTitle:icon:iconColor:accessoryIcon:action:dismissContextMenuBeforePerformingAction:logUBIBlock:");
+    IMP initialize = checkedImplementation(object, selector, "@@:@@@@@B@");
+    Class taskClass = NSClassFromString(@"SPTask");
+    SEL completed = NSSelectorFromString(@"completedTask:");
+    IMP complete = checkedImplementation(taskClass, completed, "@@:@");
+    if (!initialize || !complete) return;
+    id (^copy)(void) = ^id{
+        if (NSThread.isMainThread) UIPasteboard.generalPasteboard.string = value;
+        else dispatch_async(dispatch_get_main_queue(), ^{ UIPasteboard.generalPasteboard.string = value; });
+        return ((id (*)(id, SEL, id))complete)(taskClass, completed, nil);
+    };
+    id action = ((NativeCopyActionInitializer)initialize)(object, selector, title, nil, nil, nil, copy, YES, nil);
+    if (action) [actions addObject:action];
+}
+
+static NSArray *unavailableTrackCopyActions(NSArray *existing, id trackURI, NSString *title, id metadata, id artists) {
+    if (!spotifyShareEnabled() || (existing && ![existing isKindOfClass:NSArray.class])) return existing;
+    NSString *uri = stringValue(trackURI);
+    if (![uri hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(uri)) return existing;
+    NSString *identifier = [uri substringFromIndex:@"spotify:track:".length];
+    NSMutableArray *actions = [existing mutableCopy] ?: [NSMutableArray array];
+    appendNativeCopyAction(actions, @"Copy clean Spotify link", [@"https://open.spotify.com/track/" stringByAppendingString:identifier]);
+    appendNativeCopyAction(actions, @"Copy Spotify embed code", spotifyEmbedCode(@"track", identifier));
+    appendNativeCopyAction(actions, @"Copy track ID", identifier);
+    id firstArtist = [artists isKindOfClass:NSArray.class] ? [artists firstObject] : nil;
+    NSString *artist = stringValue(firstArtist) ?: stringValue(readObject(firstArtist, NSSelectorFromString(@"name")));
+    if (title.length) {
+        NSString *name = artist.length ? [NSString stringWithFormat:@"%@ · %@", title, artist] : title;
+        appendNativeCopyAction(actions, artist.length ? @"Copy song and artist" : @"Copy song name", name);
+    }
+    if ([metadata isKindOfClass:NSDictionary.class]) {
+        NSString *isrc = [[firstMetadata(metadata, @[@"isrc", @"ISRC"]) stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
+        if (isrc.length == 12 && [isrc rangeOfString:@"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"
+                                           options:NSRegularExpressionSearch].location != NSNotFound) {
+            appendNativeCopyAction(actions, @"Copy ISRC", isrc);
+        }
+    }
+    return actions.count > existing.count ? actions : existing;
+}
+
+static void hookUnavailableTrackMenu(void) {
+    Class cls = NSClassFromString(@"SPTContextMenuPresenterFactoryImplementation");
+    SEL selector = NSSelectorFromString(@"contextMenuPresenterForTrackWithTrackURI:trackName:trackMetadata:playable:imageURL:artists:albumName:albumURI:viewURI:contextSourceURI:metadataTitle:logContext:options:actions:");
+    typedef id (*TrackMenuFactory)(id, SEL, id, id, id, BOOL, id, id, id, id, id, id, id, id, id, id);
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^id(id object, id uri, id title, id metadata, BOOL playable,
+                                                       id image, id artists, id album, id albumURI, id viewURI,
+                                                       id sourceURI, id metadataTitle, id log, id options, id actions) {
+        if (!playable) actions = unavailableTrackCopyActions(actions, uri, stringValue(title), metadata, artists);
+        return ((TrackMenuFactory)original)(object, selector, uri, title, metadata, playable, image, artists, album,
+                                            albumURI, viewURI, sourceURI, metadataTitle, log, options, actions);
+    });
+    if (!installMethod(cls, selector, "@@:@@@B@@@@@@@@@@", replacement, &original)) imp_removeBlock(replacement);
 }
 
 #pragma mark - Stock lyrics
@@ -1817,6 +1886,7 @@ static void installLyssna(void) {
         installMethod(pasteboard, @selector(setURL:), "v@:@", (IMP)pasteURL, &originalPasteURL);
         installMethod(pasteboard, @selector(setItems:options:), "v@:@@", (IMP)pasteItems, &originalPasteItems);
         installMethod(UIActivityViewController.class, @selector(initWithActivityItems:applicationActivities:), "@@:@@", (IMP)shareSheet, &originalShareInit);
+        if (usesStateRestrictions) hookUnavailableTrackMenu();
 
         BOOL loaderLyrics = hookLyricsTransport(@"SPTDataLoaderService");
         BOOL httpLyrics = hookLyricsTransport(@"_TtC26Connectivity_HttpClientKit20HttpClientURLSession");
