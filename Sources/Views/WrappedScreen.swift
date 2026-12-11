@@ -14,6 +14,9 @@ struct WrappedScreen: View {
     @State private var player: AVPlayer?
     @State private var playingPreview = false
     @State private var playingStories = false
+    @State private var storyElapsed: TimeInterval = 0
+    @State private var storyStartedAt: TimeInterval?
+    @State private var playStorySoundtracks = true
     @State private var removing = false
     @State private var exporting = false
     @State private var exportedStory: LyssnaFile?
@@ -59,9 +62,7 @@ struct WrappedScreen: View {
                     if let story {
                         Button("Export story image", systemImage: "photo", action: { export(story) })
                     }
-                    Button(playingStories ? "Pause stories" : "Play stories", systemImage: playingStories ? "pause" : "play") {
-                        playingStories.toggle()
-                    }
+                    Toggle("Autoplay soundtracks", isOn: $playStorySoundtracks)
                     Button("Open Spotify Wrapped", systemImage: "arrow.up.right", action: openSpotifyWrapped)
                     Button("Delete saved recap", systemImage: "trash", role: .destructive) { removing = true }
                 } label: {
@@ -74,9 +75,10 @@ struct WrappedScreen: View {
                 let url = try result.get()
                 let data = try externalData(url, maxBytes: WrappedRecap.byteLimit)
                 let imported = try WrappedRecap.save(data)
+                playingStories = false
+                resetPlayback()
                 index = 0
                 recap = imported
-                resetPlayback()
             } catch {
                 notice = error.localizedDescription
             }
@@ -89,12 +91,19 @@ struct WrappedScreen: View {
             do { recap = try WrappedRecap.restore() }
             catch { notice = error.localizedDescription }
         }
-        .task(id: StoryClock(index: index, enabled: playingStories && phase == .active)) {
-            guard playingStories, phase == .active, let story, story.quiz == nil, story.videoURL == nil else { return }
-            try? await Task.sleep(for: .seconds(story.duration))
-            guard !Task.isCancelled else { return }
-            if let recap, index + 1 < recap.stories.count { move(1) }
-            else { playingStories = false }
+        .task(id: StoryClock(index: index, enabled: playingStories && phase == .active && timedStory)) {
+            guard playingStories, phase == .active, timedStory, let story else { return }
+            storyStartedAt = ProcessInfo.processInfo.systemUptime
+            try? await Task.sleep(for: .seconds(max(0, story.duration - storyElapsed)))
+            guard !Task.isCancelled, playingStories, phase == .active else { return }
+            storyElapsed = story.duration
+            storyStartedAt = nil
+            if let recap, index + 1 < recap.stories.count {
+                move(1)
+            } else {
+                playingStories = false
+                pauseStoryAudio()
+            }
         }
         .task(id: soundtrack) {
             if let soundtrack { await playSoundtrack(soundtrack) }
@@ -109,10 +118,13 @@ struct WrappedScreen: View {
         }
         .onChange(of: phase) { _, phase in
             if phase != .active {
-                player?.pause()
-                playingPreview = false
-                stopSoundtrack()
+                pauseStoryClock()
+                pauseStoryAudio()
             }
+        }
+        .onChange(of: playStorySoundtracks) { _, enabled in
+            if enabled, playingStories { startStoryAudio() }
+            if !enabled { pauseStoryAudio() }
         }
         .onDisappear { resetPlayback() }
         .confirmationDialog("Delete saved Wrapped recap?", isPresented: $removing, titleVisibility: .visible) {
@@ -126,19 +138,40 @@ struct WrappedScreen: View {
         let enabled: Bool
     }
 
+    private var timedStory: Bool {
+        guard let story else { return false }
+        return story.videoURL == nil && (story.quiz == nil || answer != nil)
+    }
+
     private var navigation: some View {
-        HStack {
-            Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
-                .accessibilityLabel("Previous story")
-                .keyboardShortcut(.leftArrow, modifiers: [])
-                .disabled(index == 0)
-            Spacer()
-            Text("\(index + 1) of \(recap?.stories.count ?? 1)").font(.footnote.monospacedDigit())
-            Spacer()
-            Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
-                .accessibilityLabel("Next story")
-                .keyboardShortcut(.rightArrow, modifiers: [])
-                .disabled(index + 1 >= (recap?.stories.count ?? 0))
+        VStack(spacing: 2) {
+            if timedStory, let story {
+                TimelineView(.animation(minimumInterval: 1 / 15, paused: storyStartedAt == nil)) { _ in
+                    let running = storyStartedAt.map { ProcessInfo.processInfo.systemUptime - $0 } ?? 0
+                    ProgressView(value: min(story.duration, storyElapsed + running), total: story.duration)
+                        .tint(color(story.accent) ?? LyssnaColor.accent)
+                        .accessibilityLabel("Story progress")
+                }
+                .padding(.horizontal, 12)
+                .padding(.top, 8)
+            }
+            HStack {
+                Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Previous story")
+                    .keyboardShortcut(.leftArrow, modifiers: [])
+                    .disabled(index == 0)
+                Spacer()
+                Text("\(index + 1) of \(recap?.stories.count ?? 1)").font(.footnote.monospacedDigit())
+                Button(action: toggleStories) {
+                    Image(systemName: playingStories ? "pause.fill" : "play.fill").frame(width: 44, height: 44)
+                }
+                .accessibilityLabel(playingStories ? "Pause stories" : "Play stories")
+                Spacer()
+                Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                    .accessibilityLabel("Next story")
+                    .keyboardShortcut(.rightArrow, modifiers: [])
+                    .disabled(index + 1 >= (recap?.stories.count ?? 0))
+            }
         }
         .padding(.horizontal, 10)
         .foregroundStyle(LyssnaColor.paper)
@@ -153,14 +186,49 @@ struct WrappedScreen: View {
         guard let recap, recap.stories.indices.contains(index + step) else { return }
         resetPlayback()
         index += step
+        if playingStories { startStoryAudio() }
+    }
+
+    private func toggleStories() {
+        if playingStories {
+            pauseStoryClock()
+        } else {
+            if let story, storyElapsed >= story.duration { storyElapsed = 0 }
+            playingStories = true
+            startStoryAudio()
+        }
+    }
+
+    private func pauseStoryClock() {
+        if let start = storyStartedAt { storyElapsed += ProcessInfo.processInfo.systemUptime - start }
+        storyStartedAt = nil
+        playingStories = false
+    }
+
+    private func startStoryAudio() {
+        guard playStorySoundtracks, phase == .active, soundtrack == nil, !playingPreview,
+              let story, story.videoURL == nil, story.quiz == nil || answer != nil else { return }
+        let track = story.quiz?.revealSong ?? story.soundtrack
+        if let track, track.link != nil, playback.playTrack != nil {
+            soundtrack = track
+        } else {
+            let preview = story.quiz.flatMap { WrappedRecap.media($0.revealSong?.preview ?? $0.revealAudioURL) }
+            if let url = preview ?? story.preview { togglePreview(url) }
+        }
+    }
+
+    private func pauseStoryAudio() {
+        stopSoundtrack()
+        player?.pause()
+        playingPreview = false
     }
 
     private func resetPlayback() {
-        stopSoundtrack()
-        player?.pause()
+        pauseStoryAudio()
         player = nil
-        playingPreview = false
         answer = nil
+        storyElapsed = 0
+        storyStartedAt = nil
     }
 
     private func openSpotifyWrapped() {
@@ -315,7 +383,11 @@ struct WrappedScreen: View {
             ForEach(Array(quiz.choices.prefix(12).enumerated()).filter { !$0.element.text.stripped.isEmpty }, id: \.offset) { index, choice in
                 Button {
                     answer = index
-                    if let url = WrappedRecap.media(quiz.revealSong?.preview ?? quiz.revealAudioURL) { togglePreview(url) }
+                    if playingStories {
+                        startStoryAudio()
+                    } else if let url = WrappedRecap.media(quiz.revealSong?.preview ?? quiz.revealAudioURL) {
+                        togglePreview(url)
+                    }
                 } label: {
                     HStack(spacing: 8) {
                         if let artwork = WrappedRecap.media(choice.image) {
@@ -432,6 +504,7 @@ struct WrappedScreen: View {
             try? await Task.sleep(for: .milliseconds(250))
             guard !Task.isCancelled, soundtrack == track else { return }
             guard ownsSpotifySoundtrack, playback.playing else {
+                if playingStories { pauseStoryClock() }
                 stopSoundtrack()
                 return
             }
