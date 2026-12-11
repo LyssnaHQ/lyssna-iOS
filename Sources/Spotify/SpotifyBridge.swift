@@ -24,6 +24,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.autoCapture.refreshPlayback = refresh
     }
 
+    @objc(bindRepeatMode:)
+    static func bindRepeatMode(_ action: @escaping (String) -> Bool) {
+        session.playback.setRepeatMode = { action($0.rawValue) }
+    }
+
     @objc(bindPlaylistLoad:play:)
     static func bindPlaylist(load: @escaping (String, @escaping ([[String: String]]) -> Void) -> Bool,
                              play: @escaping (String, [[String: String]], Int, Bool) -> Bool) {
@@ -90,6 +95,7 @@ final class LyssnaSpotifyBridge: NSObject {
                                  playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI),
                                  djPromptSession: context["djPromptSession"] as? String)
         session.autoCapture.receive(song: current, position: position, rate: rate, playbackID: playbackID)
+        session.creatorRepeat.receive(session.playback)
     }
 
     @objc(receiveCreatorPlayback:position:rate:playbackID:)

@@ -34,6 +34,9 @@ import SwiftUI
     var loaded: Bool { player != nil }
     var previewing: Bool { preview != nil }
     var sourceURL: URL? { copy }
+    var repeats = false {
+        didSet { player?.numberOfLoops = repeats ? -1 : 0 }
+    }
     var rate: Float = 1 {
         didSet {
             player?.rate = rate
@@ -55,6 +58,7 @@ import SwiftUI
             player = next
             name = displayName ?? source.deletingPathExtension().lastPathComponent
             next.enableRate = true
+            next.numberOfLoops = repeats ? -1 : 0
             next.rate = rate
             next.delegate = self
             next.prepareToPlay()

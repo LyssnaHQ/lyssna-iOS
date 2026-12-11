@@ -9,6 +9,7 @@
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)bindCreatorPlaybackRefresh:(void (^)(void))refresh;
++ (void)bindRepeatMode:(BOOL (^)(NSString *))setMode;
 + (void)receiveCreatorPlayback:(NSDictionary *)track position:(double)position rate:(double)rate playbackID:(NSString *)playbackID;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger, BOOL))play;
@@ -633,6 +634,23 @@ static BOOL canCycleRepeat(id state, id options) {
         allowsAction(state, @"disallowTogglingRepeatContext") && allowsAction(state, @"disallowTogglingRepeatTrack");
 }
 
+static BOOL setPlaybackRepeatMode(NSString *mode) {
+    id player = activePlayer;
+    id state = controlledState(player);
+    id options = readObject(state, NSSelectorFromString(@"options"));
+    SEL selector = NSSelectorFromString(@"setOptions:");
+    IMP implementation = checkedImplementation(player, selector, "@@:@");
+    if (!implementation || !canCycleRepeat(state, options)) return NO;
+    BOOL track = [mode isEqualToString:@"track"];
+    BOOL context = track || [mode isEqualToString:@"context"];
+    if (!context && ![mode isEqualToString:@"off"]) return NO;
+    id changed = [options copy];
+    if (!setFlag(changed, NSSelectorFromString(@"setRepeatingContext:"), context) ||
+        !setFlag(changed, NSSelectorFromString(@"setRepeatingTrack:"), track)) return NO;
+    ((id (*)(id, SEL, id))implementation)(player, selector, changed);
+    return YES;
+}
+
 static BOOL changePlaybackOption(NSString *command) {
     id player = activePlayer;
     id state = controlledState(player);
@@ -647,16 +665,9 @@ static BOOL changePlaybackOption(NSString *command) {
         return YES;
     }
 
-    SEL selector = NSSelectorFromString(@"setOptions:");
-    IMP implementation = checkedImplementation(player, selector, "@@:@");
-    if (!implementation || !canCycleRepeat(state, options)) return NO;
     BOOL context = readFlag(options, NSSelectorFromString(@"repeatingContext"), NO);
     BOOL track = readFlag(options, NSSelectorFromString(@"repeatingTrack"), NO);
-    id changed = [options copy];
-    if (!setFlag(changed, NSSelectorFromString(@"setRepeatingContext:"), !track) ||
-        !setFlag(changed, NSSelectorFromString(@"setRepeatingTrack:"), context && !track)) return NO;
-    ((id (*)(id, SEL, id))implementation)(player, selector, changed);
-    return YES;
+    return setPlaybackRepeatMode(track ? @"off" : context ? @"track" : @"context");
 }
 
 static BOOL sendPlaybackCommand(NSString *name) {
@@ -717,6 +728,7 @@ static void bindPlayback(void) {
         [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
         [LyssnaSpotifyBridge bindCreatorPlaybackRefresh:^{ refreshCreatorPlayback(); }];
+        [LyssnaSpotifyBridge bindRepeatMode:^BOOL(NSString *mode) { return setPlaybackRepeatMode(mode); }];
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
             return fetchHostContent(uri, completion);
         } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index, BOOL preserveOptions) {

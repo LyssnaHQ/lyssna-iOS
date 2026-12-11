@@ -44,6 +44,7 @@ enum HostAction: String {
     @ObservationIgnored var wrappedPlaylistLibrary: ((String, Bool, @escaping (Int) -> Void) -> Bool)?
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int, Bool) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
+    @ObservationIgnored var setRepeatMode: ((HostPlaybackOptions.RepeatMode) -> Bool)?
     @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
     @ObservationIgnored var startDJPlaylist: ((String) -> Bool)?
     private(set) var hostPlaybackID: String?

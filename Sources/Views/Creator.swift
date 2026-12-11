@@ -8,6 +8,8 @@ struct CreatorScreen: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @Environment(\.scenePhase) private var scenePhase
     @State private var audio = EditorAudio()
+    @AppStorage("Lyssna.creator.repeatSong") private var repeatSong = true
+    @State private var repeatEditorVisible = false
     private var capture: CreatorCapture { session.creatorCapture }
     @State private var takes = [CreatorTake]()
     @State private var recordingCoverage: CreatorRecordingCoverage?
@@ -108,6 +110,9 @@ struct CreatorScreen: View {
     }
 
     private var matchesHost: Bool { song?.uri == session.playback.song?.uri && song != nil }
+    private var repeatTarget: String? {
+        repeatEditorVisible && repeatSong && !useLocalAudio && !capture.isActive && !session.preview ? song?.uri : nil
+    }
     private var live: Bool { useLocalAudio ? audio.playing : matchesHost && session.playback.playing }
     private var audioOffset: TimeInterval { useLocalAudio ? activeTake?.offset ?? 0 : 0 }
     private var transportDuration: TimeInterval { useLocalAudio ? audio.duration : duration }
@@ -208,6 +213,11 @@ struct CreatorScreen: View {
             }
         }
         .preferredColorScheme(.dark)
+        .onAppear { repeatEditorVisible = true }
+        .onChange(of: repeatTarget, initial: true) { _, target in
+            session.creatorRepeat.update(song: target, playback: session.playback)
+        }
+        .onChange(of: repeatSong, initial: true) { _, enabled in audio.repeats = enabled }
         .onAppear { session.autoCapture.setEditorActive(true) }
         .onChange(of: session.autoCapture.savedRevision) { _, _ in
             if let song { takes = CreatorTake.takes(for: song) }
@@ -277,6 +287,8 @@ struct CreatorScreen: View {
             }
         }
         .onDisappear {
+            repeatEditorVisible = false
+            session.creatorRepeat.update(song: nil, playback: session.playback)
             saveDraft(checkpoint: true)
             replayTask?.cancel()
             audio.close()
@@ -1078,6 +1090,10 @@ struct CreatorScreen: View {
     }
 
     @ViewBuilder private var audioOptions: some View {
+        Toggle("Repeat while editing", isOn: $repeatSong)
+        if repeatTarget != nil, session.creatorRepeat.unavailable {
+            Text("Spotify repeat is unavailable for this playback context.").foregroundStyle(.secondary)
+        }
         Button("Open local audio", systemImage: "waveform.badge.plus") { importAudio = true; showImport = true }
             .disabled(capture.isActive || loadingAudio)
         if !session.preview {
