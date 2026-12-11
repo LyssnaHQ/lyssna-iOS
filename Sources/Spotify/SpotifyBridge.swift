@@ -38,11 +38,8 @@ final class LyssnaSpotifyBridge: NSObject {
         switch shortcut {
         case "cinema": present(settings: false, in: window, origin: source, modeOverride: .cinema)
         case "creator":
-            guard let controller = visiblePresenter(in: window), session.playback.song != nil else { return }
-            let editor = UIHostingController(rootView: CreatorSheet(session: session).preferredColorScheme(.dark))
-            editor.modalPresentationStyle = .pageSheet
-            modals.setObject(editor, forKey: window)
-            controller.present(editor, animated: true)
+            guard session.playback.song != nil else { return }
+            present(settings: false, in: window, origin: source, initialSheet: .creator)
         default: return
         }
     }
@@ -92,7 +89,7 @@ final class LyssnaSpotifyBridge: NSObject {
     }
 
     private static func present(settings: Bool, in window: UIWindow, origin: UIViewController? = nil,
-                                modeOverride: StageMode? = nil) {
+                                modeOverride: StageMode? = nil, initialSheet: StageSheet? = nil) {
         guard window.windowScene?.activationState == .foregroundActive,
               modals.object(forKey: window)?.presentingViewController == nil,
               let presenter = visiblePresenter(in: window),
@@ -110,7 +107,7 @@ final class LyssnaSpotifyBridge: NSObject {
         let hostActions = settings ? [:] : nativeActions(in: window, origin: origin, presenter: presenter, relay: relay)
         let root = LyssnaRoot(session: session, initialScreen: settings ? .settings : .lyrics,
                               onClose: { relay.dismiss() }, onFloat: float, modeOverride: modeOverride,
-                              hostActions: hostActions)
+                              hostActions: hostActions, initialSheet: initialSheet)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller
         controller.view.backgroundColor = .black
