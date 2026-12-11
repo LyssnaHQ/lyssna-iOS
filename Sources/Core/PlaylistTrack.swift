@@ -5,6 +5,8 @@ struct PlaylistTrack: Equatable {
     let title: String
     let artist: String
     let uid: String
+    let listenCount: Int?
+    let listeningNote: String?
 
     init?(_ row: [String: String]) {
         guard let uri = row["uri"],
@@ -13,6 +15,9 @@ struct PlaylistTrack: Equatable {
         title = row["title"]?.stripped ?? ""
         artist = row["artist"]?.stripped ?? ""
         uid = row["uid"] ?? ""
+        listenCount = row["playCount"].flatMap(Int.init).flatMap { (0...9_007_199_254_740_991).contains($0) ? $0 : nil }
+        let note = row["recsplanation"]?.stripped
+        listeningNote = listenCount == nil ? nil : note.flatMap { (1...300).contains($0.count) ? $0 : nil }
     }
 
     var hostRow: [String: String] { ["uri": uri, "uid": uid] }

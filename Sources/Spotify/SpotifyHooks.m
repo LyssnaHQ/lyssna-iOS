@@ -14,6 +14,7 @@
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger, BOOL))play;
 + (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
++ (void)showPlaylistListeningNote:(NSString *)note;
 + (void)bindWrappedPlaylistLibrary:(BOOL (^)(NSString *, BOOL, void (^)(NSInteger)))library;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
@@ -202,6 +203,23 @@ static void setText(NSMutableDictionary *row, NSString *key, NSString *value) {
     if (value.length) row[key] = value;
 }
 
+static BOOL isAllTimeListenPlaylist(NSString *uri, NSString *format) {
+    return [uri isEqualToString:@"spotify:playlist:37i9dQZF1CKMFBxUbxRIAg"] ||
+        (format.length < 80 && [format hasPrefix:@"all-time-"]);
+}
+
+static NSDictionary *playlistListeningFields(id attributes) {
+    if (![attributes isKindOfClass:NSDictionary.class]) return nil;
+    NSDictionary *fields = attributes;
+    NSString *value = stringValue(fields[@"playCount"]);
+    if (!value.length || value.length > 16 ||
+        [value rangeOfString:@"^[0-9]+$" options:NSRegularExpressionSearch].location == NSNotFound ||
+        value.longLongValue > 9007199254740991LL) return nil;
+    NSString *note = [stringValue(fields[@"recsplanation"]) stringByTrimmingCharactersInSet:
+        NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    return note.length > 0 && note.length <= 300 ? @{@"playCount": value, @"recsplanation": note} : @{@"playCount": value};
+}
+
 static NSString *trackMetadata(id track, NSDictionary *metadata, NSString *key) {
     NSString *value = firstMetadata(metadata, @[key]);
     SEL selector = NSSelectorFromString(@"metadataValueForKey:");
@@ -351,6 +369,8 @@ static BOOL fetchHostContent(NSString *uri, void (^completion)(NSArray *)) {
     }
     void (^receive)(id, id) = ^(id response, id error) {
         id items = [response isKindOfClass:NSArray.class] ? response : readObject(response, NSSelectorFromString(@"items"));
+        id listFormat = readObject(response, NSSelectorFromString(@"formatListData"));
+        NSString *playlistFormat = stringValue(readObject(listFormat, NSSelectorFromString(@"type")));
         NSMutableArray *rows = [NSMutableArray array];
         BOOL complete = !album && !localFiles;
         if ([items isKindOfClass:NSArray.class] && (complete || (!error && [items count] < limit))) {
@@ -373,6 +393,16 @@ static BOOL fetchHostContent(NSString *uri, void (^completion)(NSArray *)) {
                 } else {
                     setText(row, @"artist", stringValue(readObject(item, NSSelectorFromString(@"subtitle"))));
                     setText(row, @"uid", stringValue(readObject(item, NSSelectorFromString(@"UID"))));
+                    if (validPlaylistURI(uri)) {
+                        id metadata = readObject(item, NSSelectorFromString(@"metadata"));
+                        NSDictionary *fields = [metadata isKindOfClass:NSDictionary.class] ? metadata : nil;
+                        NSString *format = stringValue(readObject(item, NSSelectorFromString(@"formatListType")));
+                        format = format ?: stringValue(fields[@"formatListType"]) ?: playlistFormat;
+                        if (isAllTimeListenPlaylist(uri, format)) {
+                            id attributes = readObject(item, NSSelectorFromString(@"formatListAttributes")) ?: fields[@"formatListAttributes"] ?: fields;
+                            [row addEntriesFromDictionary:playlistListeningFields(attributes) ?: @{}];
+                        }
+                    }
                 }
                 [rows addObject:row];
             }
@@ -1888,11 +1918,9 @@ static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id c
 
     id attributes = track[@"formatListAttributes"];
     NSDictionary *fields = [attributes isKindOfClass:NSDictionary.class] ? attributes : track;
-    NSString *value = stringValue(fields[@"playCount"]);
-    if (!value.length || value.length > 16 ||
-        [value rangeOfString:@"^[0-9]+$" options:NSRegularExpressionSearch].location == NSNotFound) return metadataTitle;
+    NSString *value = playlistListeningFields(fields)[@"playCount"];
+    if (!value) return metadataTitle;
     long long count = value.longLongValue;
-    if (count > 9007199254740991LL) return metadataTitle;
 
     NSNumberFormatter *formatter = [NSNumberFormatter new];
     formatter.numberStyle = NSNumberFormatterDecimalStyle;
@@ -1902,6 +1930,20 @@ static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id c
     if (!existing.length) return label;
     if ([existing localizedCaseInsensitiveContainsString:label]) return existing;
     return [NSString stringWithFormat:@"%@ · %@", existing, label];
+}
+
+static NSArray *addPlaylistListeningNote(NSArray *existing, id metadata, id viewURI, id sourceURI) {
+    if (![metadata isKindOfClass:NSDictionary.class] || (existing && ![existing isKindOfClass:NSArray.class])) return existing;
+    NSString *playlist = trackMenuPlaylist(viewURI, sourceURI);
+    if (!playlist) return existing;
+    NSDictionary *track = metadata;
+    if (!isAllTimeListenPlaylist(playlist, stringValue(track[@"formatListType"]))) return existing;
+    id attributes = track[@"formatListAttributes"];
+    NSString *note = playlistListeningFields([attributes isKindOfClass:NSDictionary.class] ? attributes : track)[@"recsplanation"];
+    if (!note.length) return existing;
+    NSMutableArray *actions = [existing mutableCopy] ?: [NSMutableArray array];
+    appendNativeTrackAction(actions, @"Why this track?", ^{ [LyssnaSpotifyBridge showPlaylistListeningNote:note]; });
+    return actions.count > existing.count ? actions : existing;
 }
 
 static void hookUnavailableTrackMenu(void) {
@@ -1917,6 +1959,7 @@ static void hookUnavailableTrackMenu(void) {
             actions = addLocalPlaylistAction(actions, uri, metadata, viewURI, sourceURI);
         }
         metadataTitle = playlistListenMetadata(metadata, metadataTitle, viewURI, sourceURI, nil);
+        actions = addPlaylistListeningNote(actions, metadata, viewURI, sourceURI);
         return ((TrackMenuFactory)original)(object, selector, uri, title, metadata, playable, image, artists, album,
                                             albumURI, viewURI, sourceURI, metadataTitle, log, options, actions);
     });

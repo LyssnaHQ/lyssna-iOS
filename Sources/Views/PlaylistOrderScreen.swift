@@ -11,6 +11,7 @@ struct PlaylistOrderScreen: View {
     @State private var ordered = [PlaylistTrack]()
     @State private var loadID: UUID?
     @State private var notice: String?
+    @State private var listeningNote: String?
     @State private var browsingLibrary = false
     @State private var askingDJ = false
     @State private var localCopy: CopyRequest?
@@ -68,6 +69,10 @@ struct PlaylistOrderScreen: View {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(track.title.isEmpty ? track.uri : track.title)
                                 if !track.artist.isEmpty { Text(track.artist).font(.caption).foregroundStyle(.secondary) }
+                                if let count = track.listenCount {
+                                    Text(count == 1 ? "1 listen" : "\(count.formatted()) listens")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                }
                             }
                         }
                         .contextMenu {
@@ -81,6 +86,9 @@ struct PlaylistOrderScreen: View {
                                 ShareLink(item: url, subject: Text(song.displayName)) {
                                     Label("Share clean link", systemImage: "square.and.arrow.up")
                                 }
+                            }
+                            if let reason = track.listeningNote {
+                                Button("Why this track?", systemImage: "info.circle") { listeningNote = reason }
                             }
                             TrackCopyActions(song: song)
                         }
@@ -127,6 +135,7 @@ struct PlaylistOrderScreen: View {
             await playLocalCopy(request)
         }
         .lyssnaNotice("Playlist order", message: $notice)
+        .lyssnaNotice("Why this track?", message: $listeningNote)
     }
 
     private func load(_ value: String, localTrack: String? = nil) {

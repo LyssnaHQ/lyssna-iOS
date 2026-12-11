@@ -138,6 +138,24 @@ final class LyssnaSpotifyBridge: NSObject {
         presentPlaylistOrder(playlist, localTrack: track, in: window)
     }
 
+    @objc(showPlaylistListeningNote:)
+    static func showPlaylistListeningNote(_ note: String) {
+        Task { @MainActor in
+            // Let Spotify finish dismissing the track menu before presenting.
+            try? await Task.sleep(for: .milliseconds(400))
+            let windows = UIApplication.shared.connectedScenes
+                .compactMap { $0 as? UIWindowScene }
+                .filter { $0.activationState == .foregroundActive }
+                .flatMap(\.windows).filter(\.isKeyWindow)
+            guard windows.count == 1, let window = windows.first,
+                  let presenter = visiblePresenter(in: window),
+                  !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+            let alert = UIAlertController(title: "Why this track?", message: note, preferredStyle: .alert)
+            alert.addAction(UIAlertAction(title: "Done", style: .cancel))
+            presenter.present(alert, animated: true)
+        }
+    }
+
     private static func presentPlaylistOrder(_ uri: String, localTrack: String?, in window: UIWindow?) {
         guard let window, let playlist = PlaylistTrack.playlistURI(uri),
               window.windowScene?.activationState == .foregroundActive,
