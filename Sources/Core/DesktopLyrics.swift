@@ -41,9 +41,9 @@ enum DesktopLyrics {
             lines: lines, timing: timing, source: source, instrumental: file.instrumental,
             credit: credit?.isEmpty == false ? credit : (sourceName.isEmpty ? nil : sourceName),
             creditLinks: links.isEmpty ? nil : links, contributors: contributors, writers: writers
-        )
+        ).prepared(for: duration)
         guard document.usable else { throw LyricFileError.noLyrics }
-        return document.prepared(for: duration)
+        return document
     }
 
     private static func secureLink(_ value: String?) -> URL? {
@@ -91,6 +91,7 @@ enum DesktopLyrics {
 
         func lyric(timed: Bool) -> LyricLine? {
             let plain = text.stripped.isEmpty ? words.map(\.text).joined() : text
+            if !timed, plain.stripped.isEmpty { return LyricLine(text: "") }
             guard !plain.stripped.isEmpty, !timed || DesktopLyrics.clock(startMs) != nil else { return nil }
             let pieces = timed ? words.prefix(512).compactMap { $0.lyric() } : []
             let timedPieces = pieces.filter { $0.end > $0.start }

@@ -71,7 +71,7 @@ enum LyricFiles {
         var timed = [LyricLine]()
         var plain = [LyricLine]()
 
-        for raw in text.prefix(byteLimit).split(whereSeparator: \.isNewline).prefix(4_000) {
+        for raw in text.prefix(byteLimit).split(omittingEmptySubsequences: false, whereSeparator: \.isNewline).prefix(4_000) {
             var line = String(raw).stripped.trimmingCharacters(in: CharacterSet(charactersIn: "\u{FEFF}"))
             var starts = [TimeInterval]()
             if let prefix = lrcLeadingTags.firstMatch(in: line, range: NSRange(line.startIndex..., in: line)),
@@ -114,7 +114,7 @@ enum LyricFiles {
                     timed.append(LyricLine(text: name, start: start, words: shifted))
                     if timed.count >= 2_000 { break }
                 }
-            } else if !line.isEmpty {
+            } else {
                 plain.append(LyricLine(text: line))
             }
             if timed.count >= 2_000 { break }

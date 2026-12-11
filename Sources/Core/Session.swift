@@ -1057,6 +1057,7 @@ private extension LyricDocument {
         let timed = lyrics.syncType == "LINE_SYNCED"
         let lines = original.prefix(2_000).enumerated().compactMap { index, entry -> LyricLine? in
             let words = entry.words.stripped
+            if words.isEmpty, !timed { return LyricLine(text: "") }
             guard words.contains(where: { !$0.isWhitespace && !"♪♫♬".contains($0) }),
                   !timed || entry.start != nil else { return nil }
             let translated = entry.translation?.stripped ?? ""
@@ -1064,9 +1065,10 @@ private extension LyricDocument {
                              end: timed ? entry.end ?? 0 : 0,
                              translation: translated.isEmpty ? preferred?.lines[index].stripped ?? "" : translated)
         }
-        return LyricDocument(lines: lines, timing: timed ? .line : .text,
-                             source: .spotify, instrumental: lyrics.isInstrumental == true,
-                             credit: lyrics.providerDisplayName)
+        let document = LyricDocument(lines: lines, timing: timed ? .line : .text,
+                                     source: .spotify, instrumental: lyrics.isInstrumental == true,
+                                     credit: lyrics.providerDisplayName)
+        return timed ? document : document.prepared(for: 0)
     }
 }
 

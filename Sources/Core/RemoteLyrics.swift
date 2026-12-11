@@ -295,11 +295,9 @@ actor RemoteLyrics {
         case "ttml", "lrc":
             document = try LyricFiles.parse(Data(sync.lyrics.utf8), duration: song.duration, source: .unison)
         case "plain":
-            let lines = sync.lyrics.split(whereSeparator: \.isNewline).prefix(2_000).compactMap { text -> LyricLine? in
-                let line = String(text).stripped
-                return line.isEmpty ? nil : LyricLine(text: line)
-            }
-            document = LyricDocument(lines: lines, source: .unison)
+            let lines = sync.lyrics.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .prefix(4_000).map { LyricLine(text: String($0).stripped) }
+            document = LyricDocument(lines: lines, source: .unison).prepared(for: song.duration)
         default:
             return nil
         }
@@ -441,7 +439,8 @@ actor RemoteLyrics {
             }
         }
         if document.timing == .text, document.lines.isEmpty, let text = payload.text {
-            document.lines = text.split(whereSeparator: \.isNewline).map { LyricLine(text: String($0)) }
+            document.lines = text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                .prefix(4_000).map { LyricLine(text: String($0)) }
         }
         return document.prepared(for: song.duration)
     }
