@@ -12,6 +12,7 @@ import UIKit
     private(set) var savedRevision = 0
     private(set) var savingCount = 0
     private(set) var notice: String?
+    var skipComplete = false
     @ObservationIgnored var refreshPlayback: (() -> Void)?
     @ObservationIgnored private var heartbeat: Task<Void, Never>?
     @ObservationIgnored private var appObserver: NSObjectProtocol?
@@ -20,6 +21,17 @@ import UIKit
     @ObservationIgnored private var pass: Pass?
     @ObservationIgnored private let router = AutoTakeRouter()
     @ObservationIgnored private var spectrumViewers = 0
+    @ObservationIgnored private weak var playback: Playback?
+    @ObservationIgnored private var coverageTask: Task<Void, Never>?
+    @ObservationIgnored private var coverageSong: CoverageSong?
+    @ObservationIgnored private var completeOnArrival = false
+    @ObservationIgnored private var skippedSongs = Set<String>()
+    @ObservationIgnored private var skipContext: String?
+
+    private struct CoverageSong: Equatable {
+        let uri: String
+        let duration: TimeInterval
+    }
 
     private struct Pass {
         let song: Song
@@ -43,7 +55,7 @@ import UIKit
         return frame.bands
     }
 
-    func start(unless manualCapture: CreatorCapture) async {
+    func start(playback: Playback, unless manualCapture: CreatorCapture) async {
         guard phase == .idle, refreshPlayback != nil, !manualCapture.isActive else { return }
         let recorder = RPScreenRecorder.shared()
         guard recorder.isAvailable, !recorder.isRecording else {
@@ -51,6 +63,7 @@ import UIKit
             return
         }
         phase = .starting
+        self.playback = playback
         notice = nil
         stopRequested = false
         recorder.isMicrophoneEnabled = false
@@ -119,6 +132,12 @@ import UIKit
             if pass != nil { rotate(to: nil) }
             return
         }
+        let target = CoverageSong(uri: song.uri, duration: song.duration)
+        if coverageSong != target { checkCoverage(for: song, target: target) }
+        if completeOnArrival {
+            skipSavedSong(song, playbackID: playbackID)
+            return
+        }
         let current = pass.flatMap { $0.song.uri == song.uri && $0.playbackID == playbackID ? $0 : nil }
         let unchanged = current?.reportedPosition == position
         let predicted = current.map { $0.position + now - $0.clock } ?? position
@@ -131,6 +150,44 @@ import UIKit
             rotate(to: Pass(song: song, playbackID: playbackID, position: unchanged ? predicted : position,
                             clock: now, writer: writer, reportedPosition: position))
         }
+    }
+
+    private func checkCoverage(for song: Song, target: CoverageSong) {
+        coverageTask?.cancel()
+        coverageSong = target
+        completeOnArrival = false
+        guard target.duration.isFinite, target.duration > 0 else { return }
+        coverageTask = Task {
+            let worker = Task.detached(priority: .utility) {
+                CreatorRecordingCoverage(takes: CreatorTake.takes(for: song), duration: target.duration).percentage == 100
+            }
+            let complete = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled, phase == .listening, coverageSong == target else { return }
+            coverageTask = nil
+            completeOnArrival = complete
+            if complete, pass?.song.uri == target.uri {
+                // This pass began while the saved coverage was loading.
+                let writer = pass?.writer
+                pass = nil
+                recordingSong = nil
+                router.replace(nil, at: nil)
+                writer?.cancel()
+            } else if !complete {
+                skippedSongs.removeAll()
+            }
+        }
+    }
+
+    private func skipSavedSong(_ song: Song, playbackID: String?) {
+        guard skipComplete, let playback, playback.song?.uri == song.uri, playback.playing, !playback.narrating,
+              playback.hostOptions?.repeatMode != .track,
+              playbackID == nil || playback.hostPlaybackID == nil || playback.hostPlaybackID == playbackID else { return }
+        if skipContext != playback.playlistURI {
+            skipContext = playback.playlistURI
+            skippedSongs.removeAll()
+        }
+        guard skippedSongs.insert(song.uri).inserted else { return }
+        if !playback.command(.next) { notice = "Spotify couldn’t skip the saved song." }
     }
 
     private func rotate(to next: Pass?) {
@@ -159,6 +216,14 @@ import UIKit
         if let appObserver { NotificationCenter.default.removeObserver(appObserver) }
         appObserver = nil
         stopRequested = false
+        coverageTask?.cancel()
+        coverageTask = nil
+        coverageSong = nil
+        completeOnArrival = false
+        skipComplete = false
+        skippedSongs.removeAll()
+        skipContext = nil
+        playback = nil
         phase = .idle
     }
 }
@@ -235,7 +300,7 @@ struct CreatorAutoRecordScreen: View {
                 switch capture.phase {
                 case .idle:
                     Button("Start Auto Record", systemImage: "record.circle") {
-                        Task { await capture.start(unless: session.creatorCapture) }
+                        Task { await capture.start(playback: session.playback, unless: session.creatorCapture) }
                     }
                         .disabled(session.creatorCapture.isActive || capture.refreshPlayback == nil)
                 case .starting:
@@ -243,6 +308,10 @@ struct CreatorAutoRecordScreen: View {
                     Button("Cancel", role: .cancel) { Task { await capture.stop() } }
                 case .listening:
                     Button("Stop Auto Record", systemImage: "stop.circle") { Task { await capture.stop() } }
+                    Toggle("Skip fully saved songs", isOn: Binding(
+                        get: { capture.skipComplete },
+                        set: { capture.skipComplete = $0 }
+                    ))
                     if capture.recordingSong == nil { Text("Waiting for Spotify playback").foregroundStyle(.secondary) }
                 case .stopping:
                     ProgressView("Ending audio capture")
