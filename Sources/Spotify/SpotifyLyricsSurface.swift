@@ -186,7 +186,9 @@ struct SpotifyLyricsSurface: View {
         let reviewing = session.reviewingLyrics(settings)
         let rainbow = settings.effects.contains(.rainbow) && !reviewing
         Group {
-            if compact {
+            if session.playback.narrating {
+                DJInterlude(playing: session.playback.playing, compact: compact)
+            } else if compact {
                 if let lyrics, lyrics.timing != .text, !lyrics.instrumental {
                     LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
                                           animatesWhilePaused: rainbow) { frame in

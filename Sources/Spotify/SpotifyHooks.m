@@ -8,7 +8,7 @@
 
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
-+ (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue;
++ (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue narrating:(BOOL)narrating;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
@@ -234,6 +234,7 @@ static NSDictionary *trackPayload(id track, double duration) {
 static __weak id activePlayer;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
+static NSString *narrationURI;
 static BOOL currentTrackPlaying;
 static IMP originalStateChanged;
 static IMP originalSubscriptionState;
@@ -253,14 +254,15 @@ static id underlyingPlayer(id candidate) {
 static id authorizedController(void) {
     id player = activePlayer;
     id controller = player ? [playbackControllers objectForKey:player] : nil;
-    if (!currentTrack || !controller || underlyingPlayer(readObject(controller, NSSelectorFromString(@"player"))) != player) return nil;
+    if ((!currentTrack && !narrationURI) || !controller ||
+        underlyingPlayer(readObject(controller, NSSelectorFromString(@"player"))) != player) return nil;
     return readFlag(controller, NSSelectorFromString(@"isInAdBreak"), YES) ? nil : controller;
 }
 
 static id controlledState(id player) {
     id state = readObject(player, NSSelectorFromString(@"state"));
     NSString *uri = stringValue(readObject(readObject(state, NSSelectorFromString(@"track")), NSSelectorFromString(@"URI")));
-    return ![uri isEqualToString:currentTrack[@"uri"]] || readFlag(state, NSSelectorFromString(@"isLoading"), YES)
+    return ![uri isEqualToString:(narrationURI ?: currentTrack[@"uri"])] || readFlag(state, NSSelectorFromString(@"isLoading"), YES)
         ? nil : state;
 }
 
@@ -270,6 +272,7 @@ static BOOL allowsAction(id state, NSString *restriction) {
 }
 
 static BOOL seekPlayback(double seconds) {
+    if (narrationURI) return NO;
     if (usesStateRestrictions) {
         id player = activePlayer;
         id state = controlledState(player);
@@ -349,11 +352,24 @@ static void bindPlayback(void) {
     });
 }
 
+static BOOL isDJNarration(id track) {
+    if (!track) return NO;
+    NSString *provider = stringValue(readObject(track, NSSelectorFromString(@"provider")));
+    if ([provider hasPrefix:@"narration"]) return YES;
+    id fields = readObject(track, NSSelectorFromString(@"metadata"));
+    if (![fields isKindOfClass:NSDictionary.class]) return NO;
+    NSDictionary *metadata = fields;
+    return [firstMetadata(metadata, @[@"is_narration"]).lowercaseString isEqualToString:@"true"] ||
+        firstMetadata(metadata, @[@"narration.intro.ssml", @"narration.jump.ssml"]).length > 0;
+}
+
 static void publishPlayback(id state) {
     if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) return;
     id track = readObject(state, NSSelectorFromString(@"track"));
     double duration = readTime(state, NSSelectorFromString(@"duration"), 0);
-    currentTrack = trackPayload(track, duration);
+    BOOL narrating = isDJNarration(track);
+    narrationURI = narrating ? stringValue(readObject(track, NSSelectorFromString(@"URI"))) : nil;
+    currentTrack = narrating ? nil : trackPayload(track, duration);
     double position = readTime(state, NSSelectorFromString(@"position"), NAN);
     BOOL playing = readFlag(state, NSSelectorFromString(@"isPlaying"), NO);
     double speed = readTime(state, NSSelectorFromString(@"playbackSpeed"), 0);
@@ -374,7 +390,7 @@ static void publishPlayback(id state) {
     }
 
     bindPlayback();
-    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue];
+    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue narrating:narrating];
 }
 
 static void refreshPlayback(void) {

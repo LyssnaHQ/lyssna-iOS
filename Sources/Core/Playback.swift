@@ -13,6 +13,7 @@ enum HostAction: String {
     private(set) var song: Song?
     private(set) var queue = [Song]()
     private(set) var rate: Double = 0
+    private(set) var narrating = false
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
     private var pendingSeek: TimeInterval?
@@ -28,22 +29,23 @@ enum HostAction: String {
         limit(position + max(0, now - anchor) * rate)
     }
 
-    func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = []) {
+    func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [], narrating: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
+        if self.narrating != narrating { self.narrating = narrating }
         if self.song != song { self.song = song }
         if changed { trackChanged?(song) }
         if self.queue != queue { self.queue = queue }
         let reported = time.isFinite && time >= 0 ? limit(time) : (changed ? 0 : current)
-        let nextRate = song != nil && rate.isFinite ? min(8, max(0, rate)) : 0
+        let nextRate = (song != nil || narrating) && rate.isFinite ? min(8, max(0, rate)) : 0
         if !changed, let pendingSeek, now - pendingSeek < 0.8, abs(reported - current) > 0.9 {
             position = current
         } else if !changed, nextRate > 0, rate == self.rate, abs(reported - current) < 0.25 {
             position = current + (reported - current) * 0.16
             pendingSeek = nil
         } else {
-            position = song == nil ? 0 : reported
+            position = song == nil && !narrating ? 0 : reported
             pendingSeek = nil
         }
         anchor = now
@@ -53,7 +55,7 @@ enum HostAction: String {
     @discardableResult
     func seek(_ target: TimeInterval) -> Bool {
         let seconds = limit(target)
-        guard song != nil, seekAction?(seconds) == true else { return false }
+        guard !narrating, song != nil, seekAction?(seconds) == true else { return false }
         position = seconds
         anchor = ProcessInfo.processInfo.systemUptime
         pendingSeek = anchor

@@ -441,7 +441,7 @@ private struct StageView: View {
             lyricColumn
                 .padding(.horizontal, gutter)
                 .frame(maxWidth: 780)
-            if song != nil { transport(compact: height < 540).padding(.horizontal, gutter) }
+            if song != nil || session.playback.narrating { transport(compact: height < 540).padding(.horizontal, gutter) }
         }
         .padding(toolbarPadding, 52)
         .padding(.bottom, 4)
@@ -536,6 +536,14 @@ private struct StageView: View {
     }
 
     @ViewBuilder private var reader: some View {
+        if session.playback.narrating {
+            DJInterlude(playing: session.playback.playing)
+        } else {
+            lyricReader
+        }
+    }
+
+    @ViewBuilder private var lyricReader: some View {
         switch session.state {
         case .ready:
             if let document = session.lyricsForDisplay(settings) {
@@ -774,6 +782,14 @@ struct LyricPanel<Handle: View>: View {
     }
 
     @ViewBuilder private var caption: some View {
+        if session.playback.narrating {
+            DJInterlude(playing: session.playback.playing, compact: true)
+        } else {
+            captionLyrics
+        }
+    }
+
+    @ViewBuilder private var captionLyrics: some View {
         switch session.state {
         case .loading:
             LoadingLyrics(compact: true)

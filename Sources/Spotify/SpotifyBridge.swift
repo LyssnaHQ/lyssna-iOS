@@ -19,9 +19,10 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.commandAction = { command($0.rawValue) }
     }
 
-    @objc(receiveTrack:position:rate:queue:)
-    static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]]) {
-        session.playback.receive(track.flatMap(song), time: position, rate: rate, queue: queue.compactMap(song))
+    @objc(receiveTrack:position:rate:queue:narrating:)
+    static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]], narrating: Bool) {
+        session.playback.receive(narrating ? nil : track.flatMap(song), time: position, rate: rate,
+                                 queue: queue.compactMap(song), narrating: narrating)
     }
 
     @objc(openSettings:from:)
