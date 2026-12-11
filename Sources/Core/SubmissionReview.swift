@@ -22,11 +22,13 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var submitterID: UUID?
     var decisionNote: String?
     var headRevision: UUID?
+    var baseRevision: UUID?
     var instrumental: Bool?
 
     enum CodingKeys: String, CodingKey {
         case id, status, instrumental
         case songTitle = "song_title", headRevision = "head_revision_id"
+        case baseRevision = "base_revision_id"
         case submitterName = "submitter_name", decisionNote = "decision_note"
         case submitterID = "submitter_id"
     }

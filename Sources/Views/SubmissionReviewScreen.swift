@@ -80,6 +80,8 @@ struct SubmissionDetailScreen: View {
     @State private var decision = SubmissionDecision.approve
     @State private var preview: LyricDocument?
     @State private var showingPreview = false
+    @State private var comparison: ReviewDiff?
+    @State private var showingComparison = false
     @State private var importing = false
     @State private var prompt: LyssnaPrompt?
     @State private var visible = false
@@ -95,6 +97,12 @@ struct SubmissionDetailScreen: View {
                 if submission.headRevision != nil {
                     Button("Read submitted lyrics", systemImage: "doc.text", action: readLyrics)
                         .disabled(account == nil)
+                }
+                if let base = submission.baseRevision, let head = submission.headRevision, base != head {
+                    Button("Compare lyric revisions", systemImage: "arrow.left.arrow.right") {
+                        compare(base: base, head: head)
+                    }
+                    .disabled(account == nil)
                 }
                 if !reviewing, submission.canResubmit, account != nil {
                     Button("Resubmit TTML", systemImage: "arrow.up.doc") { importing = true }
@@ -145,6 +153,9 @@ struct SubmissionDetailScreen: View {
                 }
                 .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
             }
+        }
+        .sheet(isPresented: $showingComparison) {
+            if let comparison { ReviewDiffScreen(title: submission.songTitle, diff: comparison) }
         }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, UTType(filenameExtension: "ttml") ?? .xml]) { result in
             prepareResubmission(result)
@@ -238,6 +249,23 @@ struct SubmissionDetailScreen: View {
         run { revision in
             preview = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
             showingPreview = true
+        }
+    }
+
+    private func compare(base: UUID, head: UUID) {
+        run { revision in
+            async let earlier = service.revisionTTML(base, account: revision)
+            async let pending = service.revisionTTML(head, account: revision)
+            let (baseFile, headFile) = try await (earlier, pending)
+            let work = Task.detached(priority: .userInitiated) {
+                try ReviewDiff.compare(LyricFiles.parse(baseFile), LyricFiles.parse(headFile))
+            }
+            comparison = try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            showingComparison = true
         }
     }
 
