@@ -16,6 +16,7 @@ struct CreatorAudioTimeline: View {
     let lyricOffset: TimeInterval
     let selectSegment: (CreatorTimingLanes.Selection) -> Void
     let previewSegment: (CreatorTimingLanes.Selection) -> Void
+    let previewFrom: (TimeInterval) -> Void
     let editSegment: (CreatorTimingLanes.Selection, CreatorTimingLanes.Edge, TimeInterval, Bool, Bool) -> Void
 
     @AppStorage("Lyssna.creator.spectrum.zoom") private var defaultZoom = Zoom.track
@@ -118,7 +119,8 @@ struct CreatorAudioTimeline: View {
                 if showLanes {
                     CreatorTimingLaneView(lanes: lanes, selection: selection, group: group, timeSpan: shifted(view),
                                           offset: lyricOffset, showAll: showAllLines, canEdit: seek != nil,
-                                          select: selectSegment, freeze: { frozenWindow = $0 ? view : nil }) { target, edge, delta in
+                                          select: selectSegment, audition: seek == nil ? nil : previewSegment,
+                                          freeze: { frozenWindow = $0 ? view : nil }) { target, edge, delta in
                         editSegment(target, edge, delta, snapEdits, linkEdges)
                     }
                 }
@@ -129,11 +131,7 @@ struct CreatorAudioTimeline: View {
                         GeometryReader { bounds in
                             Color.clear
                                 .contentShape(.rect)
-                                .gesture(SpatialTapGesture().onEnded { event in
-                                    guard pinch == nil, let seek, bounds.size.width > 0 else { return }
-                                    let fraction = min(1, max(0, event.location.x / bounds.size.width))
-                                    seek(view.lowerBound + length * fraction + offset)
-                                })
+                                .gesture(audioTap(in: view, width: bounds.size.width))
                                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { event in
                                     guard pinch == nil, length < audio.duration, bounds.size.width > 0,
                                           !centered || seek != nil,
@@ -182,12 +180,17 @@ struct CreatorAudioTimeline: View {
                     Toggle("Center playhead", isOn: $centered)
                     if spectrumStyle != nil { Toggle("Voice view", isOn: $voice) }
                     Section("Lyric timing") {
-                        if let selection, lanes.segments.contains(where: { $0.selection == selection }) {
-                            Button(audio.previewing ? "Stop preview" : "Preview selection", systemImage: "headphones") {
-                                if audio.previewing { audio.pause() }
-                                else { previewSegment(selection) }
+                        if audio.previewing {
+                            Button("Stop preview", systemImage: "stop") { audio.pause() }
+                        } else {
+                            Button("Play from playhead at 1×", systemImage: "play") {
+                                previewFrom(position + offset)
                             }
-                            .disabled(seek == nil)
+                            .disabled(seek == nil || position >= audio.duration)
+                            if let selection, lanes.segments.contains(where: { $0.selection == selection }) {
+                                Button("Preview selection at 1×", systemImage: "headphones") { previewSegment(selection) }
+                                    .disabled(seek == nil)
+                            }
                         }
                         Toggle("Show lyric lanes", isOn: $showLanes)
                         if showLanes {
@@ -237,6 +240,20 @@ struct CreatorAudioTimeline: View {
                 render.cancel()
             }
             if !Task.isCancelled, let analysis { detail = Detail(request: request, audio: analysis) }
+        }
+    }
+
+    private func audioTap(in view: ClosedRange<TimeInterval>, width: CGFloat) -> some Gesture {
+        SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { value in
+            guard pinch == nil, let seek, width > 0 else { return }
+            func time(at x: CGFloat) -> TimeInterval {
+                let fraction = min(1, max(0, x / width))
+                return view.lowerBound + (view.upperBound - view.lowerBound) * fraction + offset
+            }
+            switch value {
+            case .first(let event): previewFrom(time(at: event.location.x))
+            case .second(let event): seek(time(at: event.location.x))
+            }
         }
     }
 

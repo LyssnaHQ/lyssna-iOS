@@ -181,7 +181,7 @@ struct CreatorLiveSpectrumView: View {
             }
             if showLanes {
                 CreatorTimingLaneView(lanes: lanes, selection: selection, group: group, timeSpan: range, offset: lyricOffset,
-                                      showAll: showAllLines, canEdit: false, select: selectSegment,
+                                      showAll: showAllLines, canEdit: false, select: selectSegment, audition: nil,
                                       freeze: { _ in }, edit: { _, _, _ in })
             }
             if frames.isEmpty {

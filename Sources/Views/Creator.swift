@@ -322,7 +322,7 @@ struct CreatorScreen: View {
     }
 
     private var timingPlaybackRate: Double {
-        live ? (useLocalAudio ? Double(audio.rate) : session.playback.rate) : 0
+        live ? (useLocalAudio ? Double(audio.playbackRate) : session.playback.rate) : 0
     }
 
     private func correctedTimingPosition(_ position: TimeInterval, rate: Double) -> TimeInterval {
@@ -496,7 +496,7 @@ struct CreatorScreen: View {
             defer { metronome.stop() }
             while !Task.isCancelled && scenePhase == .active {
                 let delay = metronome.update(position: elapsed, beat: editorBeat,
-                                             rate: useLocalAudio ? Double(audio.rate) : session.playback.rate)
+                                             rate: useLocalAudio ? Double(audio.playbackRate) : session.playback.rate)
                 try? await Task.sleep(for: .seconds(delay))
             }
         }
@@ -1798,7 +1798,8 @@ struct CreatorScreen: View {
                                          selection: selected.map { .init(line: $0, word: selectedWord) },
                                          group: selectingPieces ? pickedPieces : nil,
                                          lyricOffset: document.offset, selectSegment: pickTimingSegment,
-                                         previewSegment: playTimingSegment, editSegment: editTimingSegment)
+                                         previewSegment: playTimingSegment, previewFrom: playTimingAudio(from:),
+                                         editSegment: editTimingSegment)
                         .id(song?.uri)
                 }
                 if transportDuration > 0 {
@@ -2620,9 +2621,20 @@ struct CreatorScreen: View {
             return
         }
         selectTimingSegment(target)
+        playTimingAudio(lower...upper)
+    }
+
+    private func playTimingAudio(from position: TimeInterval) {
+        guard useLocalAudio, canSeek, position.isFinite else { return }
+        let start = max(0, position - audioOffset)
+        guard start < audio.duration else { return }
+        playTimingAudio(start...audio.duration)
+    }
+
+    private func playTimingAudio(_ range: ClosedRange<TimeInterval>) {
         if matchesHost, session.playback.playing { _ = session.playback.command(.toggle) }
         do {
-            try audio.playPreview(lower...upper)
+            try audio.playPreview(range)
             audioSeekRevision &+= 1
         } catch {
             notice = error.localizedDescription

@@ -80,6 +80,7 @@ struct CreatorTimingLaneView: View {
     let showAll: Bool
     let canEdit: Bool
     let select: (CreatorTimingLanes.Selection) -> Void
+    let audition: ((CreatorTimingLanes.Selection) -> Void)?
     let freeze: (Bool) -> Void
     let edit: (CreatorTimingLanes.Selection, CreatorTimingLanes.Edge, TimeInterval) -> Void
 
@@ -151,18 +152,34 @@ struct CreatorTimingLaneView: View {
                 }
             }
             .contentShape(.rect)
-            .gesture(SpatialTapGesture().onEnded { event in
-                guard bounds.size.width > 0 else { return }
-                let time = timeSpan.lowerBound + event.location.x / bounds.size.width * span - offset
-                let lane = Int(event.location.y / rowHeight) + firstLane
-                if let hit = segments.last(where: { min($0.lane, firstLane + 4) == lane && $0.start <= time && $0.end >= time }) {
-                    select(hit.selection)
-                }
-            })
+            .gesture(laneTap(segments, firstLane: firstLane, width: bounds.size.width))
             .onChange(of: bounds.size.width, initial: true) { _, width in plotWidth = width }
         }
         .frame(height: height)
         .accessibilityHidden(true)
+    }
+
+    private func laneTap(_ segments: [CreatorTimingLanes.Segment], firstLane: Int, width: CGFloat) -> some Gesture {
+        SpatialTapGesture(count: 2).exclusively(before: SpatialTapGesture()).onEnded { value in
+            guard width > 0 else { return }
+            let location: CGPoint
+            let preview: Bool
+            switch value {
+            case .first(let event):
+                location = event.location
+                preview = group == nil
+            case .second(let event):
+                location = event.location
+                preview = false
+            }
+            let time = timeSpan.lowerBound + location.x / width * span - offset
+            let lane = Int(location.y / rowHeight) + firstLane
+            guard let hit = segments.last(where: {
+                min($0.lane, firstLane + 4) == lane && $0.start <= time && time < $0.end
+            }) else { return }
+            if preview, let audition { audition(hit.selection) }
+            else { select(hit.selection) }
+        }
     }
 
     private func handle(_ label: String, symbol: String, edge: CreatorTimingLanes.Edge,

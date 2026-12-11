@@ -37,7 +37,7 @@ import SwiftUI
     }
 
     func timingPosition(at uptime: TimeInterval) -> (time: TimeInterval, rate: Double) {
-        let speed = Double(rate)
+        let speed = Double(playbackRate)
         if let preview {
             guard let render = preview.node.lastRenderTime,
                   let samples = preview.node.playerTime(forNodeTime: render), samples.sampleRate > 0 else {
@@ -59,6 +59,7 @@ import SwiftUI
     }
     var loaded: Bool { player != nil }
     var previewing: Bool { preview?.audition == true }
+    var playbackRate: Float { previewing ? 1 : rate }
     var sourceURL: URL? { copy }
     var repeats = false {
         didSet { player?.numberOfLoops = repeats ? -1 : 0 }
@@ -66,7 +67,7 @@ import SwiftUI
     var rate: Float = 1 {
         didSet {
             player?.rate = rate
-            preview?.pitch.rate = rate
+            if !previewing { preview?.pitch.rate = rate }
         }
     }
     private(set) var recorded = false
@@ -148,7 +149,7 @@ import SwiftUI
     }
 
     func playPreview(_ range: ClosedRange<TimeInterval>) throws {
-        try playSegment(range, audition: true)
+        guard try playSegment(range, audition: true) else { throw CocoaError(.fileReadCorruptFile) }
     }
 
     private func resumePlayback() {
@@ -189,7 +190,7 @@ import SwiftUI
             componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_PeakLimiter,
             componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0
         ))
-        pitch.rate = self.rate
+        pitch.rate = audition ? 1 : self.rate
         engine.attach(node)
         engine.attach(pitch)
         engine.attach(limiter)
@@ -207,7 +208,7 @@ import SwiftUI
             Task { @MainActor in
                 guard let self, self.preview?.id == id else { return }
                 if audition {
-                    self.lastAudition = (clip, ProcessInfo.processInfo.systemUptime, Double(self.rate))
+                    self.lastAudition = (clip, ProcessInfo.processInfo.systemUptime, Double(self.playbackRate))
                 }
                 self.stopPreview(position: clip.upperBound)
                 if !audition, self.repeats {
