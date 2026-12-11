@@ -64,6 +64,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.playTrack = play
     }
 
+    @objc(bindTrackLibrary:)
+    static func bindTrackLibrary(_ library: @escaping (String, NSNumber?, @escaping (NSNumber?) -> Void) -> Bool) {
+        session.playback.trackLibrary = library
+    }
+
     @objc(bindDJPrompt:start:)
     static func bindDJPrompt(_ send: @escaping (String, String) -> Bool, start: @escaping (String) -> Bool) {
         session.playback.promptDJ = send

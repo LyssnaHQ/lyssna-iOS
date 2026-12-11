@@ -982,6 +982,7 @@ struct LyricPanel<Handle: View>: View {
     @ViewBuilder var handle: () -> Handle
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .title3) private var captionSize = 20.0
+    @State private var showsPlayback = false
 
     private var settings: LyssnaSettings { preferences.values }
     private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) }
@@ -1005,6 +1006,10 @@ struct LyricPanel<Handle: View>: View {
                     .modifier(LyricRainbow(frame: frame))
                 }
                 Spacer()
+                if session.playback.song != nil || session.playback.playing {
+                    LyricControl(icon: "play.circle", label: showsPlayback ? "Hide playback controls" : "Show playback controls",
+                                 selected: showsPlayback) { showsPlayback.toggle() }
+                }
                 Button(action: onOpen) { Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 44, height: 44) }
                     .buttonStyle(.plain)
                     .accessibilityLabel("Open lyrics")
@@ -1016,6 +1021,10 @@ struct LyricPanel<Handle: View>: View {
                     LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont, showsWriters: false,
                                  playback: session.playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
                 }
+            }
+            if showsPlayback, session.playback.song != nil || session.playback.playing {
+                FloatingPlaybackControls(playback: session.playback)
+                    .id(session.playback.song?.uri)
             }
         }
         .padding(.horizontal, 15)

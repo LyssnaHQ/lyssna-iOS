@@ -102,6 +102,7 @@ private struct FloatingContent: View {
                     Image(systemName: "xmark").font(.caption.weight(.semibold)).frame(width: 44, height: 36)
                 }
                 .buttonStyle(.plain)
+                .keyboardShortcut(.escape, modifiers: [])
                 .accessibilityLabel("Close floating lyrics")
             }
         }
@@ -110,6 +111,95 @@ private struct FloatingContent: View {
         .modifier(LyssnaVisiblePlay(session: session, enabled: preferences.values.reportLyssnaActivity))
         .task(id: session.request) { [request = session.request] in
             await session.load(request)
+        }
+    }
+}
+
+struct FloatingPlaybackControls: View {
+    let playback: Playback
+    @State private var scrub: TimeInterval?
+    @State private var liked: Bool?
+    @State private var savingLike = false
+    @State private var failure: String?
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 0) {
+                command(.toggleShuffle, icon: "shuffle", label: "Shuffle",
+                        selected: playback.hostOptions?.shuffle == true,
+                        enabled: playback.hostOptions?.canShuffle == true)
+                command(.previous, icon: "backward.end.fill", label: "Previous track")
+                command(.toggle, icon: playback.playing ? "pause.fill" : "play.fill",
+                        label: playback.playing ? "Pause" : "Play")
+                command(.next, icon: "forward.end.fill", label: "Next track")
+                let repeatMode = playback.hostOptions?.repeatMode ?? .off
+                command(.cycleRepeat, icon: repeatMode == .track ? "repeat.1" : "repeat",
+                        label: repeatMode.title, selected: repeatMode != .off,
+                        enabled: playback.hostOptions?.canRepeat == true)
+            }
+            .frame(maxWidth: .infinity)
+            let duration = playback.song?.duration ?? 0
+            HStack(spacing: 5) {
+                if let liked {
+                    LyricControl(icon: liked ? "heart.fill" : "heart",
+                                 label: liked ? "Remove from Liked Songs" : "Save to Liked Songs",
+                                 selected: liked) { updateLike(!liked) }
+                        .disabled(savingLike)
+                }
+                if duration > 0 {
+                    TimelineView(.animation(minimumInterval: 0.2, paused: !playback.playing)) { _ in
+                        let elapsed = min(duration, scrub ?? playback.elapsed)
+                        HStack(spacing: 6) {
+                            Text(clockText(elapsed))
+                            StageSeekBar(value: elapsed, duration: duration,
+                                         enabled: playback.seekAction != nil && !playback.narrating) {
+                                scrub = $0
+                            } commit: {
+                                failure = playback.seek($0) ? nil : "Spotify couldn’t seek in this track."
+                                scrub = nil
+                            } cancel: {
+                                scrub = nil
+                            }
+                            Text(clockText(duration))
+                        }
+                        .font(.caption2.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    }
+                }
+            }
+            if let failure {
+                Text(failure).font(.caption).foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.top, 4)
+            }
+        }
+        .task(id: playback.song?.uri) {
+            guard let uri = playback.song?.uri else { return }
+            let result = await playback.likedTrack(uri)
+            if !Task.isCancelled, playback.song?.uri == uri { liked = result }
+        }
+    }
+
+    private func command(_ action: PlaybackCommand, icon: String, label: String,
+                         selected: Bool = false, enabled: Bool = true) -> some View {
+        LyricControl(icon: icon, label: label, selected: selected) {
+            failure = playback.command(action) ? nil : "Spotify couldn’t complete that playback action."
+        }
+        .disabled(!enabled || playback.commandAction == nil)
+    }
+
+    private func updateLike(_ wanted: Bool) {
+        guard !savingLike, let uri = playback.song?.uri else { return }
+        savingLike = true
+        Task {
+            let result = await playback.likedTrack(uri, setting: wanted)
+            savingLike = false
+            guard playback.song?.uri == uri else { return }
+            if let result {
+                liked = result
+                failure = nil
+            }
+            else { failure = "Spotify couldn’t update Liked Songs." }
         }
     }
 }

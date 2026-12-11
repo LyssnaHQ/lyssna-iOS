@@ -18,6 +18,7 @@
 + (void)bindWrappedPlaylistLibrary:(BOOL (^)(NSString *, BOOL, void (^)(NSInteger)))library;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
++ (void)bindTrackLibrary:(BOOL (^)(NSString *, NSNumber *, void (^)(NSNumber *)))library;
 + (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send start:(BOOL (^)(NSString *))start;
 + (BOOL)isDJPlaylistURI:(NSString *)uri;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
@@ -464,6 +465,76 @@ typedef NS_ENUM(NSInteger, WrappedPlaylistLibraryState) {
     WrappedPlaylistSaveFailed,
 };
 
+static BOOL updateTrackLibrary(NSString *uri, NSNumber *wanted, void (^completion)(NSNumber *)) {
+    if (!completion || ![uri hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(uri)) return NO;
+    id service = playlistLibraryService;
+    id controller = readObject(service, NSSelectorFromString(@"provideCollectionController"));
+    NSURL *track = [NSURL URLWithString:uri];
+    SEL contains = NSSelectorFromString(@"collectionContainsContentWithURI:completionHandler:");
+    SEL canAdd = NSSelectorFromString(@"canAddItemToCollectionWithURI:");
+    SEL add = NSSelectorFromString(@"addContentToCollectionWithURI:fromContext:completionHandler:");
+    SEL remove = NSSelectorFromString(@"removeContentFromCollectionWithURI:completionHandler:");
+    IMP membership = checkedImplementation(controller, contains, "v@:@@");
+    IMP eligible = checkedImplementation(controller, canAdd, "B@:@");
+    IMP insert = checkedImplementation(controller, add, "v@:@@@");
+    IMP erase = checkedImplementation(controller, remove, "v@:@@");
+    if (!track || !membership || !eligible || !insert || !erase) return NO;
+
+    static NSMutableSet<NSString *> *pending;
+    if (wanted) {
+        if (!pending) pending = [NSMutableSet set];
+        if ([pending containsObject:uri]) return NO;
+        [pending addObject:uri];
+    }
+    __block BOOL finished = NO;
+    void (^finish)(NSNumber *) = ^(NSNumber *liked) {
+        if (finished) return;
+        finished = YES;
+        if (wanted) [pending removeObject:uri];
+        completion(service == playlistLibraryService ? liked : nil);
+    };
+    void (^readMembership)(void (^)(BOOL)) = ^(void (^receive)(BOOL)) {
+        ((void (*)(id, SEL, id, id))membership)(controller, contains, track, ^(BOOL liked) {
+            dispatch_async(dispatch_get_main_queue(), ^{ if (!finished) receive(liked); });
+        });
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (wanted ? 10 : 4) * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+        finish(nil);
+    });
+    readMembership(^(BOOL liked) {
+        if (!wanted || liked == wanted.boolValue) {
+            finish(@(liked));
+            return;
+        }
+        if (service != playlistLibraryService ||
+            (wanted.boolValue && !((BOOL (*)(id, SEL, id))eligible)(controller, canAdd, track))) {
+            finish(nil);
+            return;
+        }
+        void (^verify)(BOOL) = ^(__unused BOOL accepted) {
+            dispatch_async(dispatch_get_main_queue(), ^{
+                if (finished) return;
+                readMembership(^(BOOL confirmed) {
+                    if (confirmed == wanted.boolValue) {
+                        finish(@(confirmed));
+                    } else {
+                        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+                            if (finished) return;
+                            readMembership(^(BOOL retried) { finish(retried == wanted.boolValue ? @(retried) : nil); });
+                        });
+                    }
+                });
+            });
+        };
+        if (wanted.boolValue) {
+            ((void (*)(id, SEL, id, id, id))insert)(controller, add, track, track, verify);
+        } else {
+            ((void (*)(id, SEL, id, id))erase)(controller, remove, track, verify);
+        }
+    });
+    return YES;
+}
+
 static BOOL updateWrappedPlaylistLibrary(NSString *uri, BOOL save, void (^completion)(NSInteger)) {
     if (!validPlaylistURI(uri) || !completion) return NO;
     id service = playlistLibraryService;
@@ -774,6 +845,9 @@ static void bindPlayback(void) {
             return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0, nil, NO);
         }];
         if (usesStateRestrictions) {
+            [LyssnaSpotifyBridge bindTrackLibrary:^BOOL(NSString *uri, NSNumber *liked, void (^completion)(NSNumber *)) {
+                return updateTrackLibrary(uri, liked, completion);
+            }];
             [LyssnaSpotifyBridge bindRecordingSearch:^BOOL(NSString *query, void (^completion)(NSArray *)) {
                 return searchSpotifyRecordings(query, completion);
             }];

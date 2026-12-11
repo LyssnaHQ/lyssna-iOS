@@ -44,6 +44,7 @@ enum HostAction: String {
     @ObservationIgnored var wrappedPlaylistLibrary: ((String, Bool, @escaping (Int) -> Void) -> Bool)?
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int, Bool) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
+    @ObservationIgnored var trackLibrary: ((String, NSNumber?, @escaping (NSNumber?) -> Void) -> Bool)?
     @ObservationIgnored var setRepeatMode: ((HostPlaybackOptions.RepeatMode) -> Bool)?
     @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
     @ObservationIgnored var startDJPlaylist: ((String) -> Bool)?
@@ -74,6 +75,16 @@ enum HostAction: String {
             return Song(uri: uri, title: title, artist: row["artist"] ?? "", album: row["album"] ?? "",
                         duration: duration ?? 0, isrc: row["isrc"]?.normalizedISRC)
         }
+    }
+
+    func likedTrack(_ uri: String, setting liked: Bool? = nil) async -> Bool? {
+        guard let trackLibrary, let uri = uri.spotifyTrackURI else { return nil }
+        let result: NSNumber? = await withCheckedContinuation { continuation in
+            if !trackLibrary(uri, liked.map { NSNumber(value: $0) }, { continuation.resume(returning: $0) }) {
+                continuation.resume(returning: nil)
+            }
+        }
+        return result?.boolValue
     }
     var elapsed: TimeInterval { time(at: ProcessInfo.processInfo.systemUptime) }
 
