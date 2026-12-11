@@ -162,7 +162,7 @@ struct SubmissionLock: Decodable, Sendable {
     enum CodingKeys: String, CodingKey { case lock, ours, canTakeOver = "can_take_over" }
 }
 
-enum SubmissionDecision: String, CaseIterable, Identifiable {
+enum SubmissionDecision: String, CaseIterable, Codable, Identifiable {
     case approve, reject
     case requestChanges = "request-changes"
 
@@ -176,7 +176,7 @@ enum SubmissionDecision: String, CaseIterable, Identifiable {
     }
 }
 
-enum SubmissionRejection: String, CaseIterable, Identifiable {
+enum SubmissionRejection: String, CaseIterable, Codable, Identifiable {
     case lowEffort = "low_effort", wrongSong = "wrong_song", duplicate, spam, other
     var id: Self { self }
     var title: String { rawValue.replacingOccurrences(of: "_", with: " ").capitalized }

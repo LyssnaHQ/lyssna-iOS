@@ -232,9 +232,11 @@ actor LyssnaService {
         return account
     }
 
-    func profile() async throws -> LyssnaProfile? {
+    func profile(account expectedRevision: Int? = nil) async throws -> LyssnaProfile? {
+        if let expectedRevision, expectedRevision != accountRevision { throw LyricsServiceError.staleConfiguration }
         guard config.accountAvailable, try loadCredentials().tokens != nil else { return nil }
         let reply = try await accountRequest("/v1/me")
+        if let expectedRevision, expectedRevision != accountRevision { throw LyricsServiceError.staleConfiguration }
         try requireSuccess(reply, fallback: "Couldn’t load your Lyssna profile.")
         let value = try reply.decode(ProfileReply.self)
         return LyssnaProfile(

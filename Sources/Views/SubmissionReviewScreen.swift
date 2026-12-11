@@ -141,11 +141,9 @@ struct SubmissionDetailScreen: View {
     @State private var account: Int?
     @State private var lock: SubmissionLock?
     @State private var busy = false
-    @State private var note = ""
+    @State private var draftAccount: UUID?
     @State private var reply = ""
-    @State private var grade = 3
-    @State private var reason = SubmissionRejection.lowEffort
-    @State private var decision = SubmissionDecision.approve
+    @State private var decisionDraft = SubmissionDecisionDraft()
     @State private var preview: LyricDocument?
     @State private var showingPreview = false
     @State private var comparison: ReviewDiff?
@@ -155,7 +153,7 @@ struct SubmissionDetailScreen: View {
     @State private var visible = false
     @State private var seekRequest: SeekRequest?
     @State private var editing: Edit?
-    @State private var correction: Edit?
+    @State private var correction: LyricDocument?
     @State private var pendingCorrection: ReviewCorrectionDraft?
     @State private var correctionExport: LyssnaFile?
     @State private var exportingCorrection = false
@@ -163,9 +161,8 @@ struct SubmissionDetailScreen: View {
     private struct Edit: Identifiable {
         let id = UUID()
         let song: Song
-        let head: UUID
         let original: LyricDocument
-        var document: LyricDocument
+        let document: LyricDocument
     }
 
     private struct SeekRequest: Equatable {
@@ -174,6 +171,9 @@ struct SubmissionDetailScreen: View {
     }
 
     private var submission: ReviewSubmission { loaded ?? item }
+    private var drafts: SubmissionDrafts? {
+        draftAccount.map { SubmissionDrafts(account: $0, submission: submission, reviewing: reviewing) }
+    }
 
     var body: some View {
         LyssnaList {
@@ -195,14 +195,15 @@ struct SubmissionDetailScreen: View {
                         Button(correction == nil ? "Revise in TTML Creator" : "Continue editing revision",
                                systemImage: "square.and.pencil", action: openCorrection)
                     }
-                    if let correction {
+                    if let correction, let head = submission.headRevision {
                         Button("Resubmit Creator edit", systemImage: "paperplane") {
-                            confirmResubmission(LyricFiles.ttml(correction.document), head: correction.head)
+                            confirmResubmission(LyricFiles.ttml(correction), head: head)
                         }
                         Button("Export Creator edit", systemImage: "square.and.arrow.up") {
-                            correctionExport = LyssnaFile(Data(LyricFiles.ttml(correction.document).utf8))
+                            correctionExport = LyssnaFile(Data(LyricFiles.ttml(correction).utf8))
                             exportingCorrection = true
                         }
+                        Button("Discard Creator edit", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
                     }
                     Button("Resubmit TTML", systemImage: "arrow.up.doc") { importing = true }
                 }
@@ -215,7 +216,7 @@ struct SubmissionDetailScreen: View {
                     conversationRow(message)
                 }
                 if account != nil {
-                    TextField("Write a comment", text: $reply, axis: .vertical)
+                    TextField("Write a comment", text: Binding(get: { reply }, set: updateReply), axis: .vertical)
                     Button("Send comment", systemImage: "paperplane", action: sendComment)
                         .disabled(reply.stripped.isEmpty || (reviewing && lock?.ours != true))
                 }
@@ -274,13 +275,8 @@ struct SubmissionDetailScreen: View {
             if let session {
                 CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document) { document in
                     let baseline = draft.original.prepared(for: draft.song.duration)
-                    if document.lines == baseline.lines, document.offset == baseline.offset {
-                        correction = nil
-                    } else {
-                        var saved = draft
-                        saved.document = document
-                        correction = saved
-                    }
+                    let unchanged = document.lines == baseline.lines && document.offset == baseline.offset
+                    saveCorrection(unchanged ? nil : document)
                 })
             }
         }
@@ -363,28 +359,29 @@ struct SubmissionDetailScreen: View {
                     Button(correction == nil ? "Edit in TTML Creator" : "Edit correction", systemImage: "square.and.pencil",
                            action: openCorrection)
                     if correction != nil {
-                        Button("Discard correction", systemImage: "arrow.uturn.backward") { correction = nil }
+                        Button("Discard correction", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
                     }
                 }
-                Picker("Decision", selection: $decision) {
+                Picker("Decision", selection: decisionBinding(\.decision)) {
                     ForEach(SubmissionDecision.allCases) { Text($0.title).tag($0) }
                 }
-                if decision == .approve {
-                    Picker("Grade", selection: $grade) {
+                if decisionDraft.decision == .approve {
+                    Picker("Grade", selection: decisionBinding(\.grade)) {
                         Text("Clean").tag(3)
                         Text("Minor fixes").tag(2)
                         Text("Heavy fixes").tag(1)
                     }
                 }
-                if decision == .reject {
-                    Picker("Reason", selection: $reason) {
+                if decisionDraft.decision == .reject {
+                    Picker("Reason", selection: decisionBinding(\.reason)) {
                         ForEach(SubmissionRejection.allCases) { Text($0.title).tag($0) }
                     }
                 }
-                TextField("Review note", text: $note, axis: .vertical)
-                let actionTitle = decision == .approve && correction != nil ? "Approve and submit correction" : decision.title
+                TextField("Review note", text: decisionBinding(\.note), axis: .vertical)
+                let actionTitle = decisionDraft.decision == .approve && correction != nil ?
+                    "Approve and submit correction" : decisionDraft.decision.title
                 Button(actionTitle, systemImage: "checkmark.circle") {
-                    let selected = decision
+                    let selected = decisionDraft.decision
                     let message = selected == .approve && correction != nil ?
                         "Approve the submitted revision and send your correction as a separate revision." : submission.songTitle
                     prompt = LyssnaPrompt(title: "\(actionTitle)?", message: message,
@@ -392,7 +389,7 @@ struct SubmissionDetailScreen: View {
                         saveDecision(selected)
                     }
                 }
-                .disabled(decision == .requestChanges && note.stripped.isEmpty)
+                .disabled(decisionDraft.decision == .requestChanges && decisionDraft.note.stripped.isEmpty)
             } else if let lock, let holder = lock.lock?.user.username {
                 LabeledContent("Reviewer", value: holder)
                 if lock.canTakeOver {
@@ -417,13 +414,45 @@ struct SubmissionDetailScreen: View {
             comments = thread
             decisions = notes
             account = revision
-            if reviewing, item.status == "approved", let profile = try await service.profile(), profile.canReview {
+            let profile = try await service.profile(account: revision)
+            try Task.checkCancellation()
+            draftAccount = profile?.id
+            if let id = profile?.id {
+                let local = SubmissionDrafts(account: id, submission: item, reviewing: reviewing)
+                reply = SubmissionDrafts.load(String.self, from: local.reply) ?? ""
+                if reviewing, item.awaitingReview {
+                    decisionDraft = SubmissionDrafts.load(SubmissionDecisionDraft.self, from: local.decision) ?? .init()
+                }
+                if reviewing ? item.awaitingReview : item.canResubmit {
+                    correction = SubmissionDrafts.load(LyricDocument.self, from: local.lyrics)
+                }
+            }
+            if reviewing, item.status == "approved", let profile, profile.canReview {
                 let draft = try ReviewCorrectionDraft.load(submissionID: item.id, reviewer: profile.username)
                 if !Task.isCancelled { pendingCorrection = draft }
             }
         } catch {
             if !Task.isCancelled { show(error) }
         }
+    }
+
+    private func updateReply(_ value: String) {
+        reply = value
+        if let drafts { try? SubmissionDrafts.save(value.isEmpty ? nil : value, to: drafts.reply) }
+    }
+
+    private func decisionBinding<Value>(_ keyPath: WritableKeyPath<SubmissionDecisionDraft, Value>) -> Binding<Value> {
+        Binding(get: { decisionDraft[keyPath: keyPath] }, set: { value in
+            decisionDraft[keyPath: keyPath] = value
+            if let drafts { try? SubmissionDrafts.save(decisionDraft, to: drafts.decision) }
+        })
+    }
+
+    private func saveCorrection(_ document: LyricDocument?) {
+        correction = document
+        guard let drafts else { return }
+        do { try SubmissionDrafts.save(document, to: drafts.lyrics) }
+        catch { show(error) }
     }
 
     private func acquireLock(takeover: Bool = false) {
@@ -439,26 +468,29 @@ struct SubmissionDetailScreen: View {
         run { revision in
             let entry = try await service.comment(on: submission, body: reply, reviewing: reviewing, account: revision)
             comments.append(entry)
-            reply = ""
+            updateReply("")
         }
     }
 
     private func saveDecision(_ selected: SubmissionDecision) {
         run { revision in
             let item = submission
+            let decisionFile = drafts?.decision
             let edit = selected == .approve ? correction : nil
             var reviewer: String?
-            if let edit {
+            if edit != nil {
                 let current = try await service.submission(id: item.id)
-                guard current.awaitingReview, current.headRevision == edit.head, current.instrumental != true,
-                      item.headRevision == edit.head else {
+                guard current.awaitingReview, let head = item.headRevision, current.headRevision == head,
+                      current.instrumental != true else {
                     throw LyricsServiceError.unavailable("This submission changed. Reopen it before approving a correction.")
                 }
-                guard let profile = try await service.profile(), profile.canReview else { throw LyricsServiceError.signedOut }
+                guard let profile = try await service.profile(account: revision), profile.canReview else { throw LyricsServiceError.signedOut }
                 reviewer = profile.username
             }
-            let decided = try await service.decide(selected, for: item, grade: grade, reason: reason, note: note, account: revision)
+            let decided = try await service.decide(selected, for: item, grade: decisionDraft.grade,
+                                                    reason: decisionDraft.reason, note: decisionDraft.note, account: revision)
             loaded = decided
+            if let decisionFile { try? SubmissionDrafts.save(nil as SubmissionDecisionDraft?, to: decisionFile) }
             if let note = decided.decisionNote, !note.stripped.isEmpty,
                !decisions.contains(where: { $0.at == decided.decidedAt && $0.kind == decided.status && $0.note == note }) {
                 decisions.append(.init(kind: decided.status, note: note, at: decided.decidedAt))
@@ -467,7 +499,7 @@ struct SubmissionDetailScreen: View {
             await service.releaseReviewLock(for: item, account: revision)
             guard let edit, let reviewer, let head = decided.headRevision else { return }
             let draft = ReviewCorrectionDraft(submissionID: decided.id, head: head, reviewer: reviewer,
-                                              ttml: LyricFiles.ttml(edit.document))
+                                              ttml: LyricFiles.ttml(edit))
             pendingCorrection = draft
             await uploadCorrection(draft, approved: decided, account: revision)
         }
@@ -493,7 +525,7 @@ struct SubmissionDetailScreen: View {
             prompt = LyssnaPrompt(title: "Original approved", message: error.localizedDescription)
             return
         }
-        correction = nil
+        saveCorrection(nil)
         try? sending.remove()
         pendingCorrection = nil
         if result.status == "approved" { session?.reload(clearSavedLookups: true) }
@@ -504,14 +536,13 @@ struct SubmissionDetailScreen: View {
     private func openCorrection() {
         guard (reviewing ? lock?.ours == true : submission.canResubmit),
               let head = submission.headRevision else { return }
-        if let correction, correction.head == head { editing = correction; return }
         run { revision in
             let original = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
             let title = original.title ?? submission.songTitle
             let uri = original.spotifyURI ?? "lyssna:submission:\(submission.id.uuidString)"
             let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
                 Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
-            editing = Edit(song: song, head: head, original: original, document: original)
+            editing = Edit(song: song, original: original, document: correction ?? original)
         }
     }
 
@@ -528,7 +559,7 @@ struct SubmissionDetailScreen: View {
         let next = reply.isEmpty ? quote : reply + "\n" + quote
         showingPreview = false
         if next.utf8.count <= 8_000 {
-            reply = next
+            updateReply(next)
         } else {
             show(LyricsServiceError.unavailable("The quote would make this comment larger than 8 KB."))
         }
@@ -599,8 +630,9 @@ struct SubmissionDetailScreen: View {
                 guard submission.headRevision == head, item.headRevision == head else {
                     throw LyricsServiceError.unavailable("This submission changed. Reopen it before resubmitting.")
                 }
-                loaded = try await service.resubmit(item, ttml: ttml, account: revision)
-                correction = nil
+                let result = try await service.resubmit(item, ttml: ttml, account: revision)
+                saveCorrection(nil)
+                loaded = result
                 preview = nil
                 comparison = nil
                 prompt = LyssnaPrompt(title: "Lyrics resubmitted", message: "\(item.songTitle) is waiting for review.")
