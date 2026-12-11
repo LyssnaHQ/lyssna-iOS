@@ -215,12 +215,13 @@ private struct StageView: View {
     @State private var lastInteraction = 0
     @State private var spectrumSurface = LyricSpectrumSurface()
     @State private var keyboardMode: StageMode?
+    @State private var leavingFullscreen = false
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
     private var mode: StageMode {
-        if let modeOverride { return modeOverride }
         if let keyboardMode { return keyboardMode }
+        if let modeOverride { return modeOverride }
         if settings.rememberFullscreenMode, settings.mode.isFullscreen,
            let remembered = StageMode(rawValue: lastFullscreenMode), remembered.isFullscreen { return remembered }
         return settings.mode
@@ -298,6 +299,9 @@ private struct StageView: View {
             }
             .contentShape(Rectangle())
             .simultaneousGesture(TapGesture().onEnded { revealControls() }, including: mode == .cinema ? .all : .none)
+            .offset(y: leavingFullscreen ? bounds.size.height * 0.05 : 0)
+            .opacity(leavingFullscreen ? 0 : 1)
+            .allowsHitTesting(!leavingFullscreen)
             .background {
                 StageBackdrop(song: song, background: settings.background, motionCover: session.motionCover,
                               videoOverride: settings.showArtwork && mode != .floating ? artworkClip : nil,
@@ -315,11 +319,19 @@ private struct StageView: View {
         }
         .foregroundStyle(LyssnaColor.paper)
         .background {
-            if settings.fullscreenKeyboardShortcut, canUseShortcuts, quickMenu == nil, prompt == nil {
-                Button("Toggle fullscreen lyrics", action: toggleFullscreenShortcut)
-                    .keyboardShortcut("f", modifiers: [])
-                    .opacity(0)
-                    .accessibilityHidden(true)
+            if canUseShortcuts, !leavingFullscreen {
+                if settings.fullscreenKeyboardShortcut, quickMenu == nil, prompt == nil {
+                    Button("Toggle fullscreen lyrics", action: toggleFullscreenShortcut)
+                        .keyboardShortcut("f", modifiers: [])
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                }
+                if quickMenu != nil || prompt != nil || mode.isFullscreen || close != nil {
+                    Button("Exit lyrics view", action: escape)
+                        .keyboardShortcut(.escape, modifiers: [])
+                        .opacity(0)
+                        .accessibilityHidden(true)
+                }
             }
         }
         .onChange(of: mode, initial: true) { _, layout in rememberFullscreen(layout) }
@@ -343,10 +355,7 @@ private struct StageView: View {
             try? await Task.sleep(for: .seconds(3.6))
             if !Task.isCancelled { controlsVisible = false }
         }
-        .lyssnaPrompt(prompt) {
-            if playbackNotice { playbackNotice = false }
-            else { translationNotice = nil }
-        }
+        .lyssnaPrompt(prompt, dismiss: dismissPrompt)
     }
 
     private var prompt: LyssnaPrompt? {
@@ -373,8 +382,33 @@ private struct StageView: View {
     }
 
     private func toggleFullscreenShortcut() {
-        if mode.isFullscreen, let close { close() }
-        else { keyboardMode = mode.isFullscreen ? .sidebar : .stage }
+        if mode.isFullscreen { leaveFullscreen() }
+        else { keyboardMode = .stage }
+    }
+
+    private func escape() {
+        if prompt != nil { dismissPrompt() }
+        else if quickMenu != nil { quickMenu = nil }
+        else if mode.isFullscreen, !settings.escapeClosesLyrics || close == nil { leaveFullscreen() }
+        else { close?() }
+    }
+
+    private func dismissPrompt() {
+        if playbackNotice { playbackNotice = false }
+        else { translationNotice = nil }
+    }
+
+    private func leaveFullscreen() {
+        guard settings.animateFullscreenClose, !reduceMotion else {
+            keyboardMode = .sidebar
+            return
+        }
+        withAnimation(.easeIn(duration: 0.18), completionCriteria: .removed) {
+            leavingFullscreen = true
+        } completion: {
+            keyboardMode = .sidebar
+            leavingFullscreen = false
+        }
     }
 
     private func header(wide: Bool) -> some View {

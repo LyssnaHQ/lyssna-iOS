@@ -383,6 +383,13 @@ struct SettingsScreen: View {
                 }
                 settingToggle("fullscreen_remember_state", "Remember fullscreen mode", isOn: $preferences.values.rememberFullscreenMode)
                 settingToggle("fullscreen_f_shortcut", "Press F for fullscreen", isOn: $preferences.values.fullscreenKeyboardShortcut)
+                setting("escape", "Escape key function") {
+                    Picker("Escape key function", selection: $preferences.values.escapeClosesLyrics) {
+                        Text("Exit full screen").tag(false)
+                        Text("Close lyrics").tag(true)
+                    }
+                }
+                settingToggle("fullscreen_animate_close", "Animate closing full screen", isOn: $preferences.values.animateFullscreenClose)
                 settingToggle("glass_seek", "Glass seek bar", isOn: $preferences.values.glassSeekBar)
                 settingToggle("reduce_motion", "Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
                 setting("lyrics_background_brightness", "Background brightness") {

@@ -70,6 +70,8 @@ struct LyssnaSettings: Codable, Equatable {
     var cinemaControls: CinemaControlVisibility = .none
     var rememberFullscreenMode = false
     var fullscreenKeyboardShortcut = false
+    var escapeClosesLyrics = false
+    var animateFullscreenClose = false
     var volumePosition: StageVolumePosition = .off
     var animationFrameRate = 60
     var showLyricCacheButton = true
@@ -217,6 +219,8 @@ struct LyssnaSettings: Codable, Equatable {
         cinemaControls = value(.cinemaControls, cinemaControls)
         rememberFullscreenMode = value(.rememberFullscreenMode, rememberFullscreenMode)
         fullscreenKeyboardShortcut = value(.fullscreenKeyboardShortcut, fullscreenKeyboardShortcut)
+        escapeClosesLyrics = value(.escapeClosesLyrics, escapeClosesLyrics)
+        animateFullscreenClose = value(.animateFullscreenClose, animateFullscreenClose)
         volumePosition = value(.volumePosition, volumePosition)
         animationFrameRate = value(.animationFrameRate, animationFrameRate)
         showLyricCacheButton = value(.showLyricCacheButton, showLyricCacheButton)
@@ -449,6 +453,8 @@ enum DesktopPreferences {
             "fullscreen_always_show": settings.cinemaControls.rawValue,
             "fullscreen_remember_state": settings.rememberFullscreenMode,
             "fullscreen_f_shortcut": settings.fullscreenKeyboardShortcut,
+            "lyrics_escape_exits": settings.escapeClosesLyrics,
+            "fullscreen_animate_close": settings.animateFullscreenClose,
             "fullscreen_volume": settings.volumePosition.rawValue,
             "animation_fps_cap_enabled": settings.animationFrameRate < 60,
             "animation_fps_cap": settings.animationFrameRate,
@@ -625,6 +631,8 @@ enum DesktopPreferences {
         }
         if let remember = values["fullscreen_remember_state"] as? Bool { settings.rememberFullscreenMode = remember }
         if let shortcut = values["fullscreen_f_shortcut"] as? Bool { settings.fullscreenKeyboardShortcut = shortcut }
+        if let escape = values["lyrics_escape_exits"] as? Bool { settings.escapeClosesLyrics = escape }
+        if let animate = values["fullscreen_animate_close"] as? Bool { settings.animateFullscreenClose = animate }
         if let raw = values["fullscreen_volume"] as? String, let position = StageVolumePosition(rawValue: raw) {
             settings.volumePosition = position
         }
