@@ -19,10 +19,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.commandAction = { command($0.rawValue) }
     }
 
-    @objc(receiveTrack:position:rate:queue:narrating:)
-    static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]], narrating: Bool) {
+    @objc(receiveTrack:position:rate:queue:narrating:djActive:)
+    static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
+                             narrating: Bool, djActive: Bool) {
         session.playback.receive(narrating ? nil : track.flatMap(song), time: position, rate: rate,
-                                 queue: queue.compactMap(song), narrating: narrating)
+                                 queue: queue.compactMap(song), narrating: narrating, djActive: djActive)
     }
 
     @objc(openSettings:from:)
@@ -233,6 +234,13 @@ final class LyssnaSpotifyBridge: NSObject {
         }
         if actions[.devices] == nil, !ambiguousHolder, let (control, event) = holderControl {
             actions[.devices] = action(for: control, event: event)
+        }
+        actions[.dj] = { [weak window, weak relay] in
+            relay?.dismiss {
+                guard let window, window.windowScene?.activationState == .foregroundActive,
+                      session.playback.djActive, let url = URL(string: "spotify:internal:aidj:interactivity-container") else { return }
+                UIApplication.shared.open(url)
+            }
         }
         return actions
     }

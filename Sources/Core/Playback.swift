@@ -6,7 +6,7 @@ enum PlaybackCommand: String {
 }
 
 enum HostAction: String {
-    case queue, devices
+    case queue, devices, dj
 }
 
 @MainActor @Observable final class Playback {
@@ -14,6 +14,7 @@ enum HostAction: String {
     private(set) var queue = [Song]()
     private(set) var rate: Double = 0
     private(set) var narrating = false
+    private(set) var djActive = false
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
     private var pendingSeek: TimeInterval?
@@ -29,11 +30,13 @@ enum HostAction: String {
         limit(position + max(0, now - anchor) * rate)
     }
 
-    func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [], narrating: Bool = false) {
+    func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
+                 narrating: Bool = false, djActive: Bool = false) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
         if self.narrating != narrating { self.narrating = narrating }
+        if self.djActive != djActive { self.djActive = djActive }
         if self.song != song { self.song = song }
         if changed { trackChanged?(song) }
         if self.queue != queue { self.queue = queue }

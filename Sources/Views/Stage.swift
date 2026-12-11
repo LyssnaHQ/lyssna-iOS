@@ -300,6 +300,9 @@ private struct StageView: View {
                 Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
                 Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
                 Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
+                if session.playback.djActive, let askDJ = hostActions[.dj] {
+                    Button("Ask Spotify DJ", systemImage: "waveform", action: askDJ)
+                }
             }
             Section {
                 if let song {

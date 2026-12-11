@@ -8,7 +8,8 @@
 
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
-+ (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue narrating:(BOOL)narrating;
++ (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
+           narrating:(BOOL)narrating djActive:(BOOL)djActive;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
@@ -363,6 +364,26 @@ static BOOL isDJNarration(id track) {
         firstMetadata(metadata, @[@"narration.intro.ssml", @"narration.jump.ssml"]).length > 0;
 }
 
+static BOOL isDJContext(id state) {
+    NSString *uri = stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
+    if (!uri.length) {
+        id context = readObject(state, NSSelectorFromString(@"context"));
+        uri = stringValue(readObject(context, NSSelectorFromString(@"URI")));
+    }
+    if ([uri isEqualToString:@"spotify:lexicon:your-dj"] || [uri hasPrefix:@"spotify:lexicon:your-dj-"]) return YES;
+    static NSSet<NSString *> *djPlaylists;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        djPlaylists = [NSSet setWithArray:@[@"spotify:playlist:37i9dQZF1EYkqdzj48dyYq", @"spotify:playlist:37i9dQZF1EYkqdzj8OSOas",
+                                          @"spotify:playlist:37i9dQZF1EYkqdzjdvy3mw", @"spotify:playlist:37i9dQZF1EYkqdzjicdiyA",
+                                          @"spotify:playlist:37i9dQZF1EYkqdzjmSSxKE", @"spotify:playlist:37i9dQZF1EYkqdzjrzxMWI"]];
+    });
+    if (uri && [djPlaylists containsObject:uri]) return YES;
+    id fields = readObject(state, NSSelectorFromString(@"contextMetadata"));
+    return [fields isKindOfClass:NSDictionary.class] &&
+        [firstMetadata(fields, @[@"lexicon_set_type"]) isEqualToString:@"your_dj"];
+}
+
 static void publishPlayback(id state) {
     if (!state || ![state isKindOfClass:NSClassFromString(@"SPTPlayerState")]) return;
     id track = readObject(state, NSSelectorFromString(@"track"));
@@ -390,7 +411,8 @@ static void publishPlayback(id state) {
     }
 
     bindPlayback();
-    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue narrating:narrating];
+    [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue
+                            narrating:narrating djActive:narrating || isDJContext(state)];
 }
 
 static void refreshPlayback(void) {
