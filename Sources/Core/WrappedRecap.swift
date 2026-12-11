@@ -274,19 +274,51 @@ struct WrappedRecap: Decodable, Equatable {
         }
 
         struct Card: Decodable, Equatable {
-            struct Stat: Decodable, Equatable { var label: String; var value: String }
+            struct Stat: Decodable, Equatable {
+                var label: String
+                var value: String
+                var slot: String?
+                var secondary: String?
+            }
+            struct TopSong: Decodable, Equatable {
+                var name: String?
+                var label: String?
+                var art: Artwork?
+            }
             var name: String
             var rank: Int
-            var image: String?
+            var image: Artwork?
+            var sticker: Artwork?
             var colour: String?
+            var textColour: String?
+            var colours: [String]?
+            var backColours: [String]?
+            var foil: Artwork?
             var stats: [Stat]?
+            var topSong: TopSong?
+
+            enum CodingKeys: String, CodingKey {
+                case name, rank, image, sticker, colour, colours, stats
+                case textColour = "text_colour"
+                case backColours = "back_colours"
+                case foil = "text_foil"
+                case topSong = "top_song"
+            }
         }
+        var variant: String?
         var cards: [Card]?
         var wrapper: Artwork?
+        var title: Artwork?
+        var light: Artwork?
+        var border: Artwork?
+        var logo: Artwork?
 
         enum CodingKeys: String, CodingKey {
-            case cards
+            case variant, cards, logo
             case wrapper = "wrapper_image"
+            case title = "title_image"
+            case light = "opening_light"
+            case border = "artist_border"
         }
     }
 

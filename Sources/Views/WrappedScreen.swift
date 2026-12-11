@@ -32,6 +32,12 @@ struct WrappedScreen: View {
         return recap.stories[index]
     }
 
+    private var artistPack: WrappedArtistPack? {
+        guard let story else { return nil }
+        let next = recap?.stories.dropFirst(index + 1).first
+        return WrappedArtistPack(story: story, next: next)
+    }
+
     var body: some View {
         Group {
             if let story {
@@ -141,7 +147,7 @@ struct WrappedScreen: View {
 
     private var timedStory: Bool {
         guard let story else { return false }
-        return story.timeMachine == nil && !story.hasListeningPlaceScene && story.videoURL == nil &&
+        return artistPack == nil && story.timeMachine == nil && !story.hasListeningPlaceScene && story.videoURL == nil &&
             (story.quiz == nil || answer != nil)
     }
 
@@ -208,7 +214,7 @@ struct WrappedScreen: View {
     }
 
     private func startStoryAudio() {
-        guard playStorySoundtracks, phase == .active, soundtrack == nil, !playingPreview,
+        guard playStorySoundtracks, phase == .active, soundtrack == nil, !playingPreview, artistPack == nil,
               let story, !story.hasListeningPlaceScene, story.videoURL == nil, story.quiz == nil || answer != nil else { return }
         if let timeline = story.timeMachine {
             if let selected = selectedYear(in: timeline).song { playStoryTrack(selected) }
@@ -304,7 +310,7 @@ struct WrappedScreen: View {
                     .frame(height: 290)
             } else if let video = story.videoURL {
                 WrappedVideoPlayer(url: video).aspectRatio(16 / 9, contentMode: .fit)
-            } else if story.timeMachine == nil, let artwork = story.artwork {
+            } else if story.timeMachine == nil, artistPack == nil, let artwork = story.artwork {
                 image(artwork, alt: story.pictures?.first?.alt).frame(maxHeight: 320)
             }
             if let summary = story.summary, !summary.stripped.isEmpty, story.quiz == nil || answer != nil {
@@ -323,7 +329,10 @@ struct WrappedScreen: View {
             }
             lines(story.tiers)
             if let quiz = story.quiz { quizContent(quiz) }
-            if !story.artistCards.isEmpty {
+            if let artistPack {
+                WrappedArtistDeck(pack: artistPack, onPick: playStoryTrack,
+                                  onAdvance: index + 1 < (recap?.stories.count ?? 0) ? { move(1) } : nil)
+            } else if !story.artistCards.isEmpty {
                 if let artwork = WrappedRecap.media(story.pack?.wrapper?.url) {
                     image(artwork, alt: nil).frame(maxHeight: 120)
                 }
@@ -334,11 +343,11 @@ struct WrappedScreen: View {
                     LabeledContent(fact.name, value: fact.value.formatted())
                 }
             }
-            if !story.hasListeningPlaceScene, story.timeMachine == nil {
+            if !story.hasListeningPlaceScene, story.timeMachine == nil, artistPack == nil {
                 tracks(story.songs ?? story.scene?.tracks ?? [])
                 if story.quiz == nil, story.videoURL == nil, let track = story.soundtrack { soundtrackButton(track) }
             }
-            if story.timeMachine == nil, let audio = story.preview {
+            if story.timeMachine == nil, artistPack == nil, let audio = story.preview {
                 Button(playingPreview ? "Pause preview" : "Play preview", systemImage: playingPreview ? "pause" : "play") {
                     togglePreview(audio)
                 }
@@ -445,7 +454,7 @@ struct WrappedScreen: View {
             HStack(alignment: .top, spacing: 12) {
                 ForEach(Array(cards.prefix(20).enumerated()), id: \.offset) { _, card in
                     VStack(alignment: .leading, spacing: 8) {
-                        if let url = WrappedRecap.media(card.image) {
+                        if let url = WrappedRecap.media(card.image?.url) {
                             image(url, alt: nil).frame(width: 164, height: 164)
                         }
                         Text("#\(card.rank) \(card.name)").font(.headline)
