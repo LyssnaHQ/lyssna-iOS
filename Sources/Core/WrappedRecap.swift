@@ -63,6 +63,7 @@ struct WrappedRecap: Decodable, Equatable {
         var save: Playlist?
         var cards: [Pack.Card]?
         private(set) var timeMachine: TimeMachine?
+        private(set) var genres: Genres?
         private(set) var ranking: Ranking?
         fileprivate(set) var summaryCards: [SummaryCard] = []
 
@@ -126,7 +127,11 @@ struct WrappedRecap: Decodable, Equatable {
             if id.lowercased().hasPrefix("minutes-listened"), number != nil { restoreListeningTiers() }
             if let lines {
                 timeMachine = TimeMachine(lines: lines, pictures: pictures ?? [], songs: songs ?? [])
-                if timeMachine == nil, quiz == nil, !id.hasPrefix("summary") {
+                if timeMachine == nil, quiz == nil, pack == nil, !listeningPlace, videoURL == nil,
+                   !id.hasPrefix("summary"), !Ranking.isPlaylist(storyID: id, lines: lines) {
+                    genres = Genres(lines: lines, songs: songs ?? [])
+                }
+                if timeMachine == nil, genres == nil, quiz == nil, !id.hasPrefix("summary") {
                     ranking = Ranking(storyID: id, lines: lines, pictures: pictures ?? [], songs: songs ?? [])
                 }
             }
@@ -245,6 +250,30 @@ struct WrappedRecap: Decodable, Equatable {
         }
     }
 
+    struct Genres: Equatable {
+        struct Pick: Equatable {
+            let label: String
+            let songs: [Track]
+        }
+
+        let heading: Line
+        let picks: [Pick]
+
+        init?(lines: [Line], songs: [Track]) {
+            let labels = lines.dropFirst()
+            guard let heading = lines.first, let size = labels.first?.size, (3...30).contains(labels.count),
+                  [1, 2, 3, 4, 5, 7, 10, 17].contains(size), songs.count >= labels.count,
+                  songs.count.isMultiple(of: labels.count),
+                  labels.allSatisfy({ $0.size == size && !$0.text.stripped.isEmpty &&
+                      $0.text.split(whereSeparator: \.isWhitespace).count <= 4 }) else { return nil }
+            let count = songs.count / labels.count
+            self.heading = heading
+            picks = labels.enumerated().map { index, line in
+                Pick(label: line.text, songs: Array(songs[(index * count)..<((index + 1) * count)]))
+            }
+        }
+    }
+
     struct Ranking: Equatable {
         struct Entry: Equatable {
             let rank: Int
@@ -258,10 +287,15 @@ struct WrappedRecap: Decodable, Equatable {
         let introduction: [Line]
         let entries: [Entry]
 
-        init?(storyID: String, lines: [Line], pictures: [Picture], songs: [Track]) {
-            let playlistHeading = #/(?:your\s+)?top playlists/#.ignoresCase()
-            let isPlaylists = storyID.firstMatch(of: #/^top-playlists?(?:-|$)/#.ignoresCase()) != nil ||
+        private static let playlistHeading = #/(?:your\s+)?top playlists/#.ignoresCase()
+
+        static func isPlaylist(storyID: String, lines: [Line]) -> Bool {
+            storyID.firstMatch(of: #/^top-playlists?(?:-|$)/#.ignoresCase()) != nil ||
                 lines.contains { $0.text.stripped.wholeMatch(of: playlistHeading) != nil }
+        }
+
+        init?(storyID: String, lines: [Line], pictures: [Picture], songs: [Track]) {
+            let isPlaylists = Self.isPlaylist(storyID: storyID, lines: lines)
             var content: [Line] = []
             var ranks: [Int: Int] = [:]
             let source = Array(lines.prefix(80))
@@ -276,7 +310,7 @@ struct WrappedRecap: Decodable, Equatable {
             let starts = content.indices.filter { index in
                 let line = content[index]
                 return line.size == 17 && !line.text.stripped.isEmpty &&
-                    !(isPlaylists && line.text.stripped.wholeMatch(of: playlistHeading) != nil)
+                    !(isPlaylists && line.text.stripped.wholeMatch(of: Self.playlistHeading) != nil)
             }
             guard starts.count >= (isPlaylists ? 1 : 3), let first = starts.first else { return nil }
             introduction = Array(content[..<first])

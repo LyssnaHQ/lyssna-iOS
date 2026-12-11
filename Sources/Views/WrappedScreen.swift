@@ -148,7 +148,7 @@ struct WrappedScreen: View {
 
     private var timedStory: Bool {
         guard let story else { return false }
-        return story.summaryCards.isEmpty && artistPack == nil && story.timeMachine == nil &&
+        return story.summaryCards.isEmpty && artistPack == nil && story.timeMachine == nil && story.genres == nil &&
             !story.hasListeningPlaceScene && story.videoURL == nil &&
             (story.quiz == nil || answer != nil)
     }
@@ -198,7 +198,7 @@ struct WrappedScreen: View {
         let next = recap.stories[destination]
         let following = recap.stories.dropFirst(destination + 1).first
         let continuingGroup = playingStories && playStorySoundtracks && story?.audioGroup?.isEmpty == false &&
-            story?.audioGroup == next.audioGroup && next.quiz == nil && next.timeMachine == nil &&
+            story?.audioGroup == next.audioGroup && next.quiz == nil && next.timeMachine == nil && next.genres == nil &&
             !next.hasListeningPlaceScene && next.videoURL == nil && WrappedArtistPack(story: next, next: following) == nil
         let nextClip = recap.campaignClip(at: destination)
         let continueSoundtrack = continuingGroup && ownsSpotifySoundtrack && nextClip == nil &&
@@ -229,7 +229,8 @@ struct WrappedScreen: View {
 
     private func startStoryAudio() {
         guard playStorySoundtracks, phase == .active, soundtrack == nil, !playingPreview, artistPack == nil,
-              let story, !story.hasListeningPlaceScene, story.videoURL == nil, story.quiz == nil || answer != nil else { return }
+              let story, story.genres == nil, !story.hasListeningPlaceScene, story.videoURL == nil,
+              story.quiz == nil || answer != nil else { return }
         if let timeline = story.timeMachine {
             if let selected = selectedYear(in: timeline).song { playStoryTrack(selected) }
             return
@@ -294,13 +295,18 @@ struct WrappedScreen: View {
                     Text([song.title, song.artists].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 19, weight: .medium))
                 }
+            } else if let genres = story.genres {
+                lines([genres.heading])
+                ForEach(Array(genres.picks.prefix(8).enumerated()), id: \.offset) { _, pick in
+                    Text(pick.label).font(.title2.weight(.semibold))
+                }
             } else if let ranking = story.ranking {
                 lines(Array(ranking.introduction.prefix(8)))
                 rankedEntries(ranking.entries.prefix(5), interactive: false)
             } else {
                 lines(Array((story.lines ?? []).prefix(8)))
             }
-            if story.timeMachine == nil, story.ranking == nil, let tracks = story.songs {
+            if story.timeMachine == nil, story.ranking == nil, story.genres == nil, let tracks = story.songs {
                 ForEach(Array(tracks.prefix(5).enumerated()), id: \.offset) { _, item in
                     Text([item.title, item.artists].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 19, weight: .medium))
@@ -374,6 +380,10 @@ struct WrappedScreen: View {
             if let timeline = story.timeMachine {
                 lines(timeline.introduction(for: yearIndex))
                 yearTimeline(timeline, accent: color(story.accent) ?? LyssnaColor.accent)
+            } else if let genres = story.genres {
+                lines([genres.heading])
+                WrappedGenrePicks(picks: genres.picks, playingURI: soundtrack?.uri,
+                                  canPlaySpotify: playback.playTrack != nil, onPick: playStoryTrack)
             } else if let ranking = story.ranking, artistPack == nil, !story.hasListeningPlaceScene {
                 lines(ranking.introduction)
                 rankedEntries(ranking.entries.prefix(30), interactive: true)
@@ -396,12 +406,13 @@ struct WrappedScreen: View {
                     LabeledContent(fact.name, value: fact.value.formatted())
                 }
             }
-            if !story.hasListeningPlaceScene, story.timeMachine == nil, artistPack == nil {
+            if !story.hasListeningPlaceScene, story.timeMachine == nil, story.genres == nil, artistPack == nil {
                 if story.ranking == nil { tracks(story.songs ?? story.scene?.tracks ?? []) }
                 if story.quiz == nil, story.videoURL == nil, recap?.campaignClip(at: index) == nil,
                    let track = recap?.soundtrack(at: index) { soundtrackButton(track) }
             }
-            if story.timeMachine == nil, artistPack == nil, let audio = recap?.campaignClip(at: index) ?? story.preview {
+            if story.timeMachine == nil, story.genres == nil, artistPack == nil,
+               let audio = recap?.campaignClip(at: index) ?? story.preview {
                 Button(playingPreview ? "Pause preview" : "Play preview", systemImage: playingPreview ? "pause" : "play") {
                     togglePreview(audio)
                 }
@@ -742,6 +753,50 @@ struct WrappedScreen: View {
     private func color(_ value: String?) -> Color? {
         guard let value, value.first == "#", value.count == 7, let rgb = Int(value.dropFirst(), radix: 16) else { return nil }
         return LyssnaColor.rgb(rgb)
+    }
+}
+
+private struct WrappedGenrePicks: View {
+    let picks: [WrappedRecap.Genres.Pick]
+    let playingURI: String?
+    let canPlaySpotify: Bool
+    let onPick: (WrappedRecap.Track) -> Void
+
+    @State private var selected: Int?
+    @State private var turns: [Int: Int] = [:]
+    @State private var lastPickedURI: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            ForEach(Array(picks.enumerated()), id: \.offset) { index, pick in
+                let songs = pick.songs.filter {
+                    (canPlaySpotify && $0.link != nil) || WrappedRecap.media($0.preview) != nil
+                }
+                Button {
+                    choose(index, songs: songs)
+                } label: {
+                    Label(pick.label, systemImage: selected == index ? "waveform" : "play.fill")
+                        .frame(maxWidth: .infinity, minHeight: 36, alignment: .leading)
+                }
+                .buttonStyle(.bordered)
+                .disabled(songs.isEmpty)
+                .accessibilityAddTraits(selected == index ? .isSelected : [])
+            }
+            Text("Tap a genre to hear it").font(.footnote).foregroundStyle(.secondary)
+        }
+    }
+
+    private func choose(_ index: Int, songs: [WrappedRecap.Track]) {
+        guard !songs.isEmpty else { return }
+        let start = turns[index, default: 0] % songs.count
+        let previous = playingURI ?? lastPickedURI
+        let offset = (0..<songs.count).first { songs[(start + $0) % songs.count].uri != previous } ?? 0
+        let position = (start + offset) % songs.count
+        let track = songs[position]
+        turns[index] = position + 1
+        selected = index
+        lastPickedURI = track.uri
+        onPick(track)
     }
 }
 
