@@ -238,7 +238,10 @@ actor RemoteLyrics {
                                                    contributors: (view.contributors ?? []).prefix(60).map(\.credit))
         }
         document.isrc = Self.isrc(view.isrc) ?? document.isrc
-        if let offset = view.offset, offset.isFinite { document.offset += offset / 1_000 }
+        if let offset = view.offset, offset.isFinite {
+            document.providerLinkOffset = offset / 1_000
+            document.offset += offset / 1_000
+        }
         return document
     }
 

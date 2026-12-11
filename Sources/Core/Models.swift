@@ -148,6 +148,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var attribution: LyssnaAttribution?
     var writers = [String]()
     var offset: TimeInterval = 0
+    var providerLinkOffset: TimeInterval?
     var spotifyURI: String?
     var isrc: String?
     var title: String?

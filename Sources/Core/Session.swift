@@ -180,6 +180,39 @@ import OSLog
         return document
     }
 
+    func creatorSourceLyrics(for song: Song) async throws -> LyricDocument {
+        let settings = preferences.values
+        var lookup = request
+        lookup.preferred = settings.preferredSources[song.uri]
+        let eligible: Set<LyricSource> = [.spotify, .lyssna, .apple, .lrcred, .lrclib]
+        var sources = lookup.sources.filter(eligible.contains)
+        if lookup.preferred == nil, settings.syncPreference == .apple,
+           let community = sources.firstIndex(of: .lyssna), let apple = sources.firstIndex(of: .apple), apple > community {
+            sources.swapAt(community, apple)
+        }
+        var firstError: (any Error)?
+        for source in sources {
+            try Task.checkCancellation()
+            let candidate: LyricDocument?
+            if source == .spotify { candidate = native[song.uri] }
+            else {
+                guard !preview else { continue }
+                do {
+                    candidate = try await remote.fetch(source, for: song, uncurated: lookup.uncurated, modelTiming: lookup.modelTiming)
+                } catch {
+                    try Task.checkCancellation()
+                    if firstError == nil { firstError = error }
+                    continue
+                }
+            }
+            if let seed = candidate?.creatorSeed {
+                return seed.prepared(for: song.duration)
+            }
+        }
+        if let firstError { throw firstError }
+        throw LyricsServiceError.unavailable("No editable source lyrics were found for this track.")
+    }
+
     func beatSaberLyrics(for recording: BeatSaberRecording) async throws -> Data {
         struct Catalogue: Decodable { let tracks: [LocalRecordingMatch.Candidate]? }
         guard var song = recording.song else {
@@ -734,5 +767,17 @@ import OSLog
         return LyricDocument(lines: lines, timing: timed ? .line : .text,
                              source: .spotify, instrumental: lyrics.isInstrumental == true,
                              credit: lyrics.providerDisplayName)
+    }
+}
+
+extension LyricDocument {
+    var creatorSeed: Self? {
+        guard [.local, .spotify, .lyssna, .apple, .lrcred, .lrclib].contains(source), usable else { return nil }
+        var seed = self
+        if let offset = seed.providerLinkOffset {
+            seed.offset -= offset
+            seed.providerLinkOffset = nil
+        }
+        return seed
     }
 }

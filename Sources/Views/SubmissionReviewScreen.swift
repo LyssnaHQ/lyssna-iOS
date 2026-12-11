@@ -424,7 +424,7 @@ struct SubmissionDetailScreen: View {
         }
         .sheet(item: $editing) { draft in
             if let session {
-                CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document) { document in
+                CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document, submitted: draft.original) { document in
                     guard submission.headRevision == draft.head else {
                         show(LyricsServiceError.unavailable("The submitted revision changed while Creator was open."))
                         return

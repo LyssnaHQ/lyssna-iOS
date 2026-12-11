@@ -8,6 +8,7 @@ struct CreatorScreen: View {
     struct ReviewEdit {
         let song: Song
         let document: LyricDocument
+        let submitted: LyricDocument
         let save: (LyricDocument) -> Void
     }
 
@@ -40,6 +41,7 @@ struct CreatorScreen: View {
     @AppStorage("Lyssna.creator.romanizationMode") private var romanizationMode = LyricLanguageMode.off
     @State private var visibleReadings = [UUID: CreatorRomanization]()
     @State private var writingReadings: Task<Void, Never>?
+    @State private var resettingSource: Task<Void, Never>?
     @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
     @State private var suggestingSplits = false
     @State private var resetWordsLine: UUID?
@@ -360,6 +362,7 @@ struct CreatorScreen: View {
             replayTask?.cancel()
             geniusTask?.cancel()
             writingReadings?.cancel()
+            resettingSource?.cancel()
             audio.close()
             session.autoCapture.setEditorActive(false)
             if capture.isActive { Task { await capture.cancel() } }
@@ -586,9 +589,14 @@ struct CreatorScreen: View {
             Button("Take the Creator tour", systemImage: "questionmark.circle") { openTour() }
         }
         Button("Current lyrics", systemImage: "text.quote") {
-            if let current = session.document, matchesHost { replace(with: current) }
+            if let current = session.document?.creatorSeed, matchesHost { replace(with: current) }
         }
-        .disabled(!matchesHost || session.document == nil)
+        .disabled(review != nil || !matchesHost || session.document?.creatorSeed == nil)
+        Button(review == nil ? "Reset to source lyrics" : "Reset to submitted lyrics", systemImage: "arrow.counterclockwise") {
+            resetToSource()
+        }
+        .disabled(resettingSource != nil || capture.isActive || submitting)
+        if resettingSource != nil { ProgressView("Finding source lyrics") }
         Button("Import lyrics", systemImage: "doc.badge.plus") { importAudio = false; showImport = true }
         Button("Paste text", systemImage: "clipboard") {
             pastedLyrics = CreatorLyricText.format(document.lines)
@@ -1817,7 +1825,30 @@ struct CreatorScreen: View {
             return
         }
         guard let current = session.identifiedSong else { return }
-        openEditor(for: current, document: session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument())
+        openEditor(for: current, document: session.library.drafts(for: current).first?.document ?? session.document?.creatorSeed ?? LyricDocument())
+    }
+
+    private func resetToSource() {
+        guard resettingSource == nil, let song else { return }
+        let original = document
+        resettingSource = Task {
+            defer { resettingSource = nil }
+            do {
+                let seed: LyricDocument
+                if let review { seed = review.submitted }
+                else { seed = try await session.creatorSourceLyrics(for: song) }
+                try Task.checkCancellation()
+                guard self.song?.uri == song.uri, document == original else {
+                    notice = "The draft changed while looking up source lyrics."
+                    return
+                }
+                replace(with: seed)
+                notice = review == nil ? "Loaded \(seed.source.title). Undo restores the previous draft." :
+                    "Restored submitted lyrics. Undo restores the previous draft."
+            } catch {
+                if !Task.isCancelled { notice = error.localizedDescription }
+            }
+        }
     }
 
     private func openEditor(for current: Song, document: LyricDocument) {
