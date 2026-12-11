@@ -56,7 +56,6 @@ struct TimedLine: View {
     var style = LyricAnimatorStyle()
     var estimated = false
     var sung = false
-    var wordCase: LyricWordCase = .original
     var markerRGB: Int?
     var nextMarkerStart: TimeInterval?
     var sungOpacity = 0.85
@@ -65,7 +64,7 @@ struct TimedLine: View {
     @State private var layout = TimedLineLayout()
 
     var body: some View {
-        let resolved = layout.prepare(words, wordCase: wordCase, estimated: estimated, legacy: style.legacy)
+        let resolved = layout.prepare(words, estimated: estimated, legacy: style.legacy)
         let frames = layout.frames(at: time, style: style)
         Group {
             if #available(iOS 18.0, *) {
@@ -184,19 +183,18 @@ private final class TimedLineLayout {
 
     private struct Key: Equatable {
         var words: [LyricWord]
-        var wordCase: LyricWordCase
         var estimated: Bool
         var legacy: Bool
     }
 
-    func prepare(_ words: [LyricWord], wordCase: LyricWordCase, estimated: Bool, legacy: Bool) -> TimedLineContent {
-        let key = Key(words: words, wordCase: wordCase, estimated: estimated, legacy: legacy)
+    func prepare(_ words: [LyricWord], estimated: Bool, legacy: Bool) -> TimedLineContent {
+        let key = Key(words: words, estimated: estimated, legacy: legacy)
         if key == self.key, let content { return content }
 
         var syllables = [TimedSyllable]()
         var starts = [Int]()
         for (index, word) in words.enumerated() {
-            let raw = wordCase.apply(word.text)
+            let raw = word.text
             let prefix = String(raw.prefix(while: \.isWhitespace))
             let remaining = raw.dropFirst(prefix.count)
             let suffix = String(remaining.reversed().prefix(while: \.isWhitespace).reversed())

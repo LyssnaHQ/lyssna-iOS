@@ -15,7 +15,9 @@ import OSLog
     let preview: Bool
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
-    private(set) var document: LyricDocument?
+    private(set) var document: LyricDocument? {
+        didSet { preparedLyrics = nil }
+    }
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
     private(set) var winterSchedule: WinterSchedule?
@@ -28,6 +30,14 @@ import OSLog
     @ObservationIgnored private var displayedSong: String?
     @ObservationIgnored private var readings = [String: [String: String]]()
     @ObservationIgnored private var activeLoad: Load?
+    @ObservationIgnored private var preparedLyrics: (Presentation, LyricDocument)?
+
+    private struct Presentation: Equatable {
+        var duration: TimeInterval
+        var estimateLines: Bool
+        var estimateWords: Bool
+        var wording: LyricWording
+    }
 
     private struct Lookup: Hashable {
         var uri: String
@@ -108,10 +118,22 @@ import OSLog
     }
 
     func lyricsForDisplay(_ settings: LyssnaSettings) -> LyricDocument? {
-        guard let document, !reviewingLyrics(settings) else { return document }
-        let duration = playback.song?.duration ?? 0
-        if settings.estimateWords { return document.estimatingWords(duration: duration) }
-        if settings.estimatePlainLines { return document.estimatingLines(duration: duration) }
+        guard var document else { return nil }
+        let reviewing = reviewingLyrics(settings)
+        let presentation = Presentation(duration: playback.song?.duration ?? 0,
+                                        estimateLines: !reviewing && settings.estimatePlainLines,
+                                        estimateWords: !reviewing && settings.estimateWords,
+                                        wording: LyricWording(filter: reviewing ? .original : settings.wordCase,
+                                                              romanization: settings.romanizationMode,
+                                                              translation: settings.translationMode))
+        if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
+        if presentation.estimateWords {
+            document = document.estimatingWords(duration: presentation.duration)
+        } else if presentation.estimateLines {
+            document = document.estimatingLines(duration: presentation.duration)
+        }
+        presentation.wording.apply(to: &document)
+        preparedLyrics = (presentation, document)
         return document
     }
 

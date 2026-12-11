@@ -31,3 +31,7 @@ Phone acceleration replaces desktop window-motion impulses.
 Optional native spring scrolling adapts LyricsVirtualizer.ts. Experimental word units and weighted timing ranges adapt ExperimentalWordSync.ts. Dash-aware floating groups adapt SpaceGravity.ts.
 
 Optional native pinned footers adapt CreateLyricsFooter.ts and Lyrics/main.css: Full pins all credits; No Writers keeps songwriters in the scrolling lyrics.
+
+The Gibberish filter and its dictionary adapt Lyssna Lyrics' port of
+Spicy Lyrics' GibberishTransform.ts and Gibberish/Dictionary.ts
+(iPixelGalaxy/spicy-lyrics a60aa34, AGPL-3.0).

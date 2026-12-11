@@ -148,7 +148,7 @@ struct SettingsScreen: View {
                 FontChoices(preferences: preferences, library: preferences.fonts)
                 LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
                             range: 0.7...1.7, step: 0.05, format: percent)
-                Picker("Letter case", selection: $preferences.values.wordCase) {
+                Picker("Word filter", selection: $preferences.values.wordCase) {
                     ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
                 }
             }
@@ -169,8 +169,14 @@ struct SettingsScreen: View {
             }
 
             LyssnaSection("Effects") {
-                ForEach(LyricEffect.allCases) { effect in
+                ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
                     Toggle(effect.rawValue, systemImage: effect.icon, isOn: membership($preferences.values.effects, effect))
+                }
+                Picker("Romanization", selection: $preferences.values.romanizationMode) {
+                    ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+                }
+                Picker("Translations", selection: $preferences.values.translationMode) {
+                    ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
                 if preferences.values.effects.contains(.gravity) {

@@ -63,6 +63,8 @@ struct LyssnaSettings: Codable, Equatable {
     var songOffsets = [String: TimeInterval]()
     var effects = Set<LyricEffect>()
     var pinnedEffects = Set<LyricEffect>()
+    var romanizationBelow = true
+    var translationBelow = true
     var sourceOrder = LyricSource.defaultOrder
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
@@ -78,6 +80,14 @@ struct LyssnaSettings: Codable, Equatable {
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
     var markerRGB: Int? { useSingerColors ? nil : highlighterRGB }
     var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
+    var romanizationMode: LyricLanguageMode {
+        get { languageMode(.romanization, below: romanizationBelow) }
+        set { setLanguageMode(newValue, for: .romanization, below: \.romanizationBelow) }
+    }
+    var translationMode: LyricLanguageMode {
+        get { languageMode(.translations, below: translationBelow) }
+        set { setLanguageMode(newValue, for: .translations, below: \.translationBelow) }
+    }
     var pinnedCreditMode: PinnedCreditMode {
         get { !pinnedCredits ? .off : (pinnedWriters ? .full : .contributors) }
         set {
@@ -135,6 +145,8 @@ struct LyssnaSettings: Codable, Equatable {
         songOffsets = value(.songOffsets, songOffsets)
         effects = value(.effects, effects)
         pinnedEffects = value(.pinnedEffects, pinnedEffects)
+        romanizationBelow = value(.romanizationBelow, romanizationBelow)
+        translationBelow = value(.translationBelow, translationBelow)
         sourceOrder = value(.sourceOrder, sourceOrder)
         if sourceOrder == LyricSource.allCases { sourceOrder = LyricSource.defaultOrder }
         disabledSources = value(.disabledSources, disabledSources)
@@ -173,6 +185,21 @@ struct LyssnaSettings: Codable, Equatable {
 
     private func bounded(_ value: Double, within range: ClosedRange<Double>, fallback: Double) -> Double {
         value.isFinite ? min(range.upperBound, max(range.lowerBound, value)) : fallback
+    }
+
+    private func languageMode(_ effect: LyricEffect, below: Bool) -> LyricLanguageMode {
+        guard effects.contains(effect) else { return .off }
+        return below ? .inline : .replace
+    }
+
+    private mutating func setLanguageMode(_ mode: LyricLanguageMode, for effect: LyricEffect,
+                                          below: WritableKeyPath<Self, Bool>) {
+        if mode == .off {
+            effects.remove(effect)
+        } else {
+            effects.insert(effect)
+            self[keyPath: below] = mode == .inline
+        }
     }
 }
 
@@ -240,7 +267,7 @@ enum DesktopPreferences {
     ]
     private static let wordCases: [String: LyricWordCase] = [
         "off": .original, "lower": .lower, "upper": .upper,
-        "Off": .original, "all lowercase": .lower, "ALL UPPERCASE": .upper
+        "Off": .original, "all lowercase": .lower, "ALL UPPERCASE": .upper, "gibberish": .gibberish
     ]
 
     static func export(_ settings: LyssnaSettings) -> [String: Any] {
@@ -257,6 +284,7 @@ enum DesktopPreferences {
         case .original: wordCase = "off"
         case .lower: wordCase = "lower"
         case .upper: wordCase = "upper"
+        case .gibberish: wordCase = "gibberish"
         }
         // iOS stores lyric delays. Desktop offsets advance its lyric clock.
         var result: [String: Any] = [
@@ -278,6 +306,8 @@ enum DesktopPreferences {
             "lyrics_artwork_right": settings.artworkOnRight,
             "lyrics_up_next": settings.showUpcoming,
             "lyrics_word_filter": wordCase,
+            "romanization_below": settings.romanizationBelow,
+            "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
             "lyrics_early_scroll_ms": settings.followLead * 1_000,
             "lyrics_smooth_scroll": settings.smoothScroll,
@@ -348,6 +378,8 @@ enum DesktopPreferences {
         if let right = values["lyrics_artwork_right"] as? Bool { settings.artworkOnRight = right }
         if let upcoming = values["lyrics_up_next"] as? Bool { settings.showUpcoming = upcoming }
         if let filter = values["lyrics_word_filter"] as? String { settings.wordCase = wordCases[filter] ?? .original }
+        if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
+        if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {
             settings.followLead = 0
         } else if let lead = values["lyrics_early_scroll_ms"] as? Double {

@@ -254,14 +254,14 @@ private struct SpotifyCaption: View {
             VStack(alignment: .leading, spacing: 2) {
                 neighbor(lines.indices.contains(index - 1) ? lines[index - 1] : nil)
                 if words.isEmpty {
-                    Text(verbatim: settings.wordCase.apply(line.text))
+                    Text(verbatim: line.text)
                         .font(font)
                         .lineLimit(1)
                 } else {
                     TimedLine(words: words, time: .init(position: time, frame: frame), font: font,
                               em: 18, accent: LyssnaColor.mint, alignment: .leading, highlight: marker,
                               style: LyricAnimatorStyle(values: settings.activeMotion, simple: settings.simpleLyrics),
-                              estimated: lyrics.estimated, wordCase: settings.wordCase,
+                              estimated: lyrics.estimated,
                               markerRGB: settings.markerRGB, unsungOpacity: 0.68, lineLimit: 1)
                         .accessibilityLabel(line.text)
                 }
@@ -276,7 +276,7 @@ private struct SpotifyCaption: View {
     }
 
     private func neighbor(_ line: LyricLine?) -> some View {
-        Text(verbatim: line.map { settings.wordCase.apply($0.text) } ?? " ")
+        Text(verbatim: line?.text ?? " ")
             .font(settings.font.styled(.caption, size: 12, weight: .semibold))
             .foregroundStyle(.white.opacity(0.32))
             .lineLimit(1)

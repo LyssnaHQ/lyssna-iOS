@@ -490,7 +490,6 @@ private struct LyricRow: View, Equatable {
     let estimated: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
-    @State private var generatedReading = ""
 
     private var trailing: Bool {
         switch settings.lyricAlignment {
@@ -500,12 +499,11 @@ private struct LyricRow: View, Equatable {
         }
     }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
-    private var wordCase: LyricWordCase { reviewing ? .original : settings.wordCase }
     private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
     private var font: Font { (reviewing ? .inter : settings.font).sized(points, weight: line.backing ? .semibold : .bold) }
 
     private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
-    private var reading: String { line.romanization.isEmpty ? generatedReading : line.romanization }
+    private var reading: String { line.romanization }
     private var style: LyricAnimatorStyle {
         LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,
                             legacy: !reviewing && settings.animatorPreset == .legacy,
@@ -538,13 +536,13 @@ private struct LyricRow: View, Equatable {
             if timed, !line.words.isEmpty || marker {
                 TimedLine(words: marker ? HighlighterTiming.words(for: line, endingAt: end) : line.words,
                           time: time, font: font, em: points, accent: accent, alignment: alignment, highlight: marker,
-                          style: style, estimated: estimated, sung: past, wordCase: wordCase,
+                          style: style, estimated: estimated, sung: past,
                           markerRGB: settings.markerRGB, nextMarkerStart: nextMarkerStart, sungOpacity: sung, unsungOpacity: unsung)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end
                 ) : nil
-                LyricLineFill(text: wordCase.apply(line.text), font: font, color: .white, progress: progress,
+                LyricLineFill(text: line.text, font: font, color: .white, progress: progress,
                               sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -560,9 +558,15 @@ private struct LyricRow: View, Equatable {
                 }
             }
             if settings.effects.contains(.translations), !line.translation.isEmpty {
-                Text(line.translation)
-                    .font(settings.interfaceFont.styled(.callout, size: 16))
-                    .foregroundStyle(LyssnaColor.paper.opacity(active ? 0.82 : 0.43))
+                if timed, let words = line.displayTranslationWords, !words.isEmpty {
+                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16),
+                              em: 16, accent: accent, alignment: alignment, highlight: false,
+                              style: readingStyle, estimated: true, sung: past)
+                } else {
+                    Text(line.translation)
+                        .font(settings.interfaceFont.styled(.callout, size: 16))
+                        .foregroundStyle(LyssnaColor.paper.opacity(active ? 0.82 : 0.43))
+                }
             }
         }
         .multilineTextAlignment(trailing ? .trailing : .leading)
@@ -573,12 +577,6 @@ private struct LyricRow: View, Equatable {
         .contentShape(Rectangle())
         .accessibilityElement(children: .ignore)
         .accessibilityLabel(accessibilityText)
-        .task(id: settings.effects.contains(.romanization)) {
-            if settings.effects.contains(.romanization), line.romanization.isEmpty,
-               let value = line.text.applyingTransform(.toLatin, reverse: false), value != line.text {
-                generatedReading = value
-            }
-        }
     }
 
     private var accessibilityText: String {

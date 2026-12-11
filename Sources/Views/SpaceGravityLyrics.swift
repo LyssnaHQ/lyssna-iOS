@@ -29,7 +29,6 @@ struct GravityAppearance: Equatable {
     let textScale: Double
     let textAlignment: Alignment
     let font: StageFont
-    let wordCase: LyricWordCase
     let flipDuet: Bool
     let showsLinks: Bool
     let highlighter: Bool
@@ -44,7 +43,6 @@ struct GravityAppearance: Equatable {
         case .trailing: textAlignment = .trailing
         }
         font = settings.font
-        wordCase = settings.wordCase
         flipDuet = settings.flipDuet
         highlighter = settings.effects.contains(.highlighter)
         showsLinks = highlighter && settings.gravityLinks
@@ -74,7 +72,7 @@ private struct KaraokeLineLayout {
     var isOppositeAligned = false
     var isBackground = false
 
-    static func prepare(_ lines: [LyricLine], wordCase: LyricWordCase, flipDuet: Bool) -> [Self] {
+    static func prepare(_ lines: [LyricLine], flipDuet: Bool) -> [Self] {
         let duet = lines.contains { !$0.backing && $0.singer == .duet }
         let singers = Dictionary(lines.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
         var result = [Self]()
@@ -87,7 +85,7 @@ private struct KaraokeLineLayout {
             }
             let singer = line.backingFor.flatMap { singers[$0] } ?? line.singer
             let right = strongRightToLeft(line.text)
-            result.append(Self(words: groups(line, wordCase: wordCase, start: start, end: end),
+            result.append(Self(words: groups(line, start: start, end: end),
                                startMs: start, endMs: end, isRTL: right,
                                isOppositeAligned: (singer == .duet) != (flipDuet && duet), isBackground: line.backing))
             priorEnd = max(priorEnd, end)
@@ -95,11 +93,11 @@ private struct KaraokeLineLayout {
         return result
     }
 
-    private static func groups(_ line: LyricLine, wordCase: LyricWordCase, start: Int, end: Int) -> [[KaraokeSyllableDto]] {
+    private static func groups(_ line: LyricLine, start: Int, end: Int) -> [[KaraokeSyllableDto]] {
         var words = [[KaraokeSyllableDto]]()
         var separated = true
         for part in line.words {
-            let text = wordCase.apply(part.text).stripped
+            let text = part.text.stripped
             if text.isEmpty {
                 if part.text.contains(where: \.isWhitespace) { separated = true }
                 continue
@@ -117,7 +115,7 @@ private struct KaraokeLineLayout {
             separated = part.text.last?.isWhitespace == true
         }
         if !words.isEmpty { return words }
-        return [[KaraokeSyllableDto(text: wordCase.apply(line.text), startMs: start, endMs: end, isPartOfWord: false)]]
+        return [[KaraokeSyllableDto(text: line.text, startMs: start, endMs: end, isPartOfWord: false)]]
     }
 
     private static func strongRightToLeft(_ text: String) -> Bool {
@@ -246,7 +244,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         guard inputLines != lines || options != appearance else { return }
         inputLines = lines
         options = appearance
-        layouts = KaraokeLineLayout.prepare(lines, wordCase: options.wordCase, flipDuet: options.flipDuet)
+        layouts = KaraokeLineLayout.prepare(lines, flipDuet: options.flipDuet)
         for body in bodies.values { body.canvas.removeFromSuperview() }
         bodies.removeAll()
         updateTrailLayers(keeping: [])

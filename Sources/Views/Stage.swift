@@ -299,12 +299,13 @@ private struct StageView: View {
                 }
                 if includingEffects {
                     Menu("Lyric effects", systemImage: "sparkle") {
-                        ForEach(LyricEffect.allCases) { effect in
+                        ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
                             Toggle(effect.rawValue, systemImage: effect.icon, isOn: Binding(
                                 get: { settings.effects.contains(effect) },
                                 set: { if $0 != settings.effects.contains(effect) { toggle(effect) } }
                             ))
                         }
+                        wordingPickers
                         if canTranslate {
                             Button("Translate missing lines", systemImage: "translate", action: translateMissing)
                                 .disabled(translation != nil)
@@ -325,7 +326,7 @@ private struct StageView: View {
         let rows: Int
         switch menu {
         case .layout: rows = StageMode.allCases.count + (session.preview && separateWindow ? 1 : 0)
-        case .effects: rows = LyricEffect.allCases.count + (canTranslate ? 1 : 0)
+        case .effects: rows = LyricEffect.allCases.count + 3 + (canTranslate ? 1 : 0)
         case .timing: rows = 4
         }
         return LyssnaActionPanel(title: menu.rawValue, height: min(CGFloat(rows * 46 + 10), maxHeight),
@@ -342,11 +343,13 @@ private struct StageView: View {
                     menuRow("Open Cinema window", "macwindow.badge.plus") { openWindow(id: "lyssna-cinema") }
                 }
             case .effects:
-                ForEach(LyricEffect.allCases) { effect in
+                ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
                     LyssnaActionRow(title: effect.rawValue, icon: effect.icon, selected: settings.effects.contains(effect)) {
                         toggle(effect)
                     }
                 }
+                wordingPickers
+                    .padding(.horizontal, 12)
                 if canTranslate {
                     menuRow(translation == nil ? "Translate missing lines" : "Translating…", "translate", action: translateMissing)
                         .disabled(translation != nil)
@@ -362,6 +365,27 @@ private struct StageView: View {
             return song != nil && session.document?.lines.contains { $0.translation.isEmpty } == true
         }
         return false
+    }
+
+    private var wordingPickers: some View {
+        Group {
+            Picker("Word filter", selection: $preferences.values.wordCase) {
+                ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Romanization", selection: $preferences.values.romanizationMode) {
+                ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Translations", selection: $preferences.values.translationMode) {
+                ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+            }
+            Picker("Animator preset", selection: $preferences.values.animatorPreset) {
+                ForEach(LyricAnimatorPreset.allCases) { Text($0.title).tag($0) }
+            }
+            Picker("Lyrics font", selection: $preferences.values.font) {
+                ForEach(StageFont.builtIn) { Text($0.title).tag($0) }
+                ForEach(preferences.fonts.fonts) { Text($0.title).tag($0.choice) }
+            }
+        }
     }
 
     private func translateMissing() {
@@ -696,7 +720,7 @@ struct LyricPanel<Handle: View>: View {
     }
 
     private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool, estimated: Bool) -> some View {
-        let text = settings.wordCase.apply(line.text)
+        let text = line.text
         let font = settings.font.sized(captionSize, weight: .bold)
         let tint = LyssnaColor.singer(line.singer)
         let end = line.vocalEnd
@@ -710,7 +734,7 @@ struct LyricPanel<Handle: View>: View {
                     VStack {
                         TimedLine(words: line.words, time: live ? time : nil, font: font, em: captionSize, accent: tint,
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
-                                  style: style, estimated: estimated, sung: past, wordCase: settings.wordCase,
+                                  style: style, estimated: estimated, sung: past,
                                   markerRGB: settings.markerRGB, lineLimit: 3)
                     }
                         .accessibilityElement()

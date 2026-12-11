@@ -125,6 +125,7 @@ struct LyricLine: Codable, Equatable, Identifiable, Sendable {
     var translation = ""
     var romanization = ""
     var romanizedWords: [LyricWord]?
+    var displayTranslationWords: [LyricWord]?
     var singer: Singer = .lead
     var backing = false
     var backingFor: UUID?
@@ -374,6 +375,7 @@ enum LyricWordCase: String, CaseIterable, Codable, Identifiable {
     case original = "Original"
     case lower = "lowercase"
     case upper = "UPPERCASE"
+    case gibberish = "Gibberish"
 
     var id: Self { self }
 
@@ -382,6 +384,7 @@ enum LyricWordCase: String, CaseIterable, Codable, Identifiable {
         case .original: return text
         case .lower: return text.lowercased()
         case .upper: return text.uppercased()
+        case .gibberish: return LyricGibberish.line(text)
         }
     }
 }
