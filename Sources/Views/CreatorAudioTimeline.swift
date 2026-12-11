@@ -5,6 +5,7 @@ struct CreatorAudioTimeline: View {
     let audio: EditorAudio
     let position: TimeInterval
     let offset: TimeInterval
+    let timingPosition: TimeInterval
     let spectrumStyle: CreatorSpectrumStyle?
     let beat: CreatorBeat?
     let subdivision: Int
@@ -88,8 +89,8 @@ struct CreatorAudioTimeline: View {
         let duration = audio.duration
         if let frozenWindow { return frozenWindow }
         guard baseLength > 0, baseLength < duration else { return 0...duration }
-        let page = floor(position / baseLength) * baseLength
-        let desired = panStart ?? (centered ? position - baseLength / 2 : heldStart ?? page)
+        let page = floor(timingPosition / baseLength) * baseLength
+        let desired = panStart ?? (centered ? timingPosition - baseLength / 2 : heldStart ?? page)
         let start = boundedStart(desired)
         return start...min(duration, start + baseLength)
     }
@@ -122,7 +123,7 @@ struct CreatorAudioTimeline: View {
                     }
                 }
                 EditorWaveform(analysis: analysis, spectrumStyle: spectrumStyle,
-                               progress: (position - view.lowerBound) / max(0.001, length),
+                               progress: (timingPosition - view.lowerBound) / max(0.001, length),
                                beat: beat, timeSpan: shifted(view), dataSpan: shifted(range), subdivision: subdivision)
                     .overlay {
                         GeometryReader { bounds in
@@ -212,7 +213,7 @@ struct CreatorAudioTimeline: View {
                 heldStart = nil
             }
         }
-        .onChange(of: position) { _, current in
+        .onChange(of: timingPosition) { _, current in
             if follow, !centered, audio.playing, heldStart != nil, panStart == nil, pinch == nil,
                ProcessInfo.processInfo.systemUptime >= browseUntil, !viewport.contains(current) {
                 heldStart = nil
@@ -249,7 +250,7 @@ struct CreatorAudioTimeline: View {
 
     private func browse(to start: TimeInterval) {
         if centered {
-            seek?(start + length / 2 + offset)
+            seek?(start + length / 2 + offset - (timingPosition - position))
         } else {
             heldStart = start
             browseUntil = ProcessInfo.processInfo.systemUptime + 5
@@ -264,7 +265,7 @@ struct CreatorAudioTimeline: View {
     private func changeZoom(_ next: Zoom) {
         guard next != .custom else { return }
         let center = centered || (follow && heldStart == nil)
-            ? position
+            ? timingPosition
             : committedViewport.lowerBound + baseLength / 2
         customLength = nil
         zoom = next
@@ -296,7 +297,7 @@ struct CreatorAudioTimeline: View {
         let length = viewport.upperBound - viewport.lowerBound
         let span = min(audio.duration, max(minimumLength, length / max(0.001, scale)))
         let fraction = min(1, max(0, anchor))
-        let start = centered ? position - span / 2 : viewport.lowerBound + fraction * (length - span)
+        let start = centered ? timingPosition - span / 2 : viewport.lowerBound + fraction * (length - span)
         let low = min(max(0, start), max(0, audio.duration - span))
         return low...min(audio.duration, low + span)
     }

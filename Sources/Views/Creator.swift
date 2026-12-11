@@ -321,6 +321,15 @@ struct CreatorScreen: View {
         let position: TimeInterval
     }
 
+    private var timingPlaybackRate: Double {
+        live ? (useLocalAudio ? Double(audio.rate) : session.playback.rate) : 0
+    }
+
+    private func correctedTimingPosition(_ position: TimeInterval, rate: Double) -> TimeInterval {
+        let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
+        return max(0, position + correction * rate)
+    }
+
     private func timingInput(source: String, at uptime: TimeInterval? = nil) -> TimingInput {
         let now = ProcessInfo.processInfo.systemUptime
         let sample: (time: TimeInterval, rate: Double)
@@ -330,11 +339,10 @@ struct CreatorScreen: View {
         } else if let uptime, matchesHost {
             sample = (session.playback.timingPosition(at: uptime), session.playback.rate)
         } else {
-            sample = (elapsed, live ? (useLocalAudio ? Double(audio.rate) : session.playback.rate) : 0)
+            sample = (elapsed, timingPlaybackRate)
         }
-        let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
         return TimingInput(source: source, uptime: uptime ?? now, handlerDelay: uptime.map { max(0, now - $0) } ?? 0,
-                           playhead: sample.time, position: max(0, sample.time + correction * sample.rate))
+                           playhead: sample.time, position: correctedTimingPosition(sample.time, rate: sample.rate))
     }
 
     private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true, position input: TimeInterval? = nil) -> TimeInterval {
@@ -1278,6 +1286,16 @@ struct CreatorScreen: View {
     }
 
     private func wordStrip(_ line: LyricLine) -> some View {
+        TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { _ in
+            let time = correctedTimingPosition(elapsed, rate: timingPlaybackRate) - document.offset
+            let playingWord = live && !selectingPieces
+                ? line.words.lastIndex { $0.hasTiming && $0.start <= time && time < $0.end }
+                : nil
+            wordStrip(line, playingWord: playingWord)
+        }
+    }
+
+    private func wordStrip(_ line: LyricLine, playingWord: Int?) -> some View {
         let readings = visibleReadings[line.id]?.pieces ?? []
         return ScrollViewReader { reader in
             ScrollView(.horizontal) {
@@ -1287,19 +1305,10 @@ struct CreatorScreen: View {
                         let title = (romanizationMode == .replace ? reading : nil) ?? word.text.stripped
                         let target = CreatorTimingLanes.Selection(line: line.id, word: index)
                         let active = selectingPieces ? pickedPieces.contains(target) : selectedWord == index
+                        let playing = playingWord == index
                         Button { pickTimingSegment(target) } label: {
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text(title).font(.subheadline.weight(.semibold))
-                                if romanizationMode == .inline, let reading {
-                                    Text(reading).font(.caption).foregroundStyle(.secondary)
-                                }
-                                Text(word.timingDescription)
-                                    .font(.caption2.monospacedDigit())
-                                    .foregroundStyle(.secondary)
-                            }
-                            .padding(.horizontal, 12)
-                            .frame(minHeight: 44)
-                            .background(active ? LyssnaColor.accent.opacity(0.21) : .white.opacity(0.07), in: Capsule())
+                            CreatorTimingPieceLabel(title: title, reading: romanizationMode == .inline ? reading : nil,
+                                                    timing: word.timingDescription, selected: active, playing: playing)
                         }
                         .buttonStyle(.plain)
                         .highPriorityGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
@@ -1340,6 +1349,11 @@ struct CreatorScreen: View {
             .scrollIndicators(.hidden)
             .onChange(of: selectedWord, initial: true) { _, next in
                 if let next { reader.scrollTo(next, anchor: .center) }
+            }
+            .onChange(of: playingWord) { _, word in
+                if let word, manualTimingPiece == nil, focusedTime == nil {
+                    reader.scrollTo(word, anchor: .center)
+                }
             }
         }
     }
@@ -1763,11 +1777,13 @@ struct CreatorScreen: View {
 
     private var playbackTimeline: some View {
         let style = (spectrogram && useLocalAudio) || hasLiveRecording ? spectrumPreferences.style : nil
-        return TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
+        return TimelineView(.animation(minimumInterval: 1.0 / 30, paused: !live)) { _ in
             let time = scrub ?? elapsed
+            let display = scrub ?? correctedTimingPosition(time, rate: timingPlaybackRate)
+            let timingPosition = min(duration, max(audioOffset, display))
             VStack(spacing: 4) {
                 if hasLiveRecording, let style {
-                    CreatorLiveSpectrumView(liveFrames: liveRecordingFrames, position: time, style: style, beat: editorBeat,
+                    CreatorLiveSpectrumView(liveFrames: liveRecordingFrames, position: timingPosition, style: style, beat: editorBeat,
                                             subdivision: beatDivision, lanes: timingLanes,
                                             selection: selected.map { .init(line: $0, word: selectedWord) },
                                             group: selectingPieces ? pickedPieces : nil,
@@ -1776,6 +1792,7 @@ struct CreatorScreen: View {
                         .onDisappear { session.autoCapture.setSpectrumVisible(false) }
                 } else if useLocalAudio, audio.loaded {
                     CreatorAudioTimeline(trackURI: song?.uri, audio: audio, position: time - audioOffset, offset: audioOffset,
+                                         timingPosition: min(audio.duration, timingPosition - audioOffset),
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
                                          seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
                                          selection: selected.map { .init(line: $0, word: selectedWord) },
@@ -1828,15 +1845,7 @@ struct CreatorScreen: View {
         DisclosureGroup("Experimental") {
             Toggle("Show Fix “ing” splits", isOn: $showIngSplitFixes)
         }
-        LabeledContent("Tap offset (ms)") {
-            TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
-                tapOffset = min(2_000, max(-2_000, value))
-            }), format: .number.grouping(.never))
-                .keyboardType(.numbersAndPunctuation)
-                .multilineTextAlignment(.trailing)
-                .monospacedDigit()
-                .frame(width: 88)
-        }
+        CreatorTapOffsetField(offset: $tapOffset)
         Button("Calibrate tap offset", systemImage: "timer") { calibratingTapOffset = true }
             .disabled(capture.isActive)
     }

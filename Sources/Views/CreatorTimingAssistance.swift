@@ -108,6 +108,52 @@ struct CreatorTimingAssistance {
     }
 }
 
+struct CreatorTimingPieceLabel: View {
+    let title: String
+    let reading: String?
+    let timing: String
+    let selected: Bool
+    let playing: Bool
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 4) {
+            Text(title).font(.subheadline.weight(.semibold))
+                .foregroundStyle(playing ? LyssnaColor.accent : .primary)
+            if let reading { Text(reading).font(.caption).foregroundStyle(.secondary) }
+            Text(timing).font(.caption2.monospacedDigit()).foregroundStyle(.secondary)
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(selected ? LyssnaColor.accent.opacity(0.21) : .white.opacity(0.07), in: Capsule())
+        .overlay { if playing { Capsule().strokeBorder(LyssnaColor.accent, lineWidth: 1) } }
+    }
+}
+
+struct CreatorTapOffsetField: View {
+    @Binding var offset: Int
+    @State private var draft = ""
+    @FocusState private var editing: Bool
+
+    var body: some View {
+        LabeledContent("Tap offset (ms)") {
+            TextField("Tap offset in milliseconds", text: $draft)
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 88)
+                .focused($editing)
+                .onSubmit { editing = false }
+                .onChange(of: draft) {
+                    if let value = Int(draft.stripped.replacingOccurrences(of: "−", with: "-")) {
+                        offset = min(2_000, max(-2_000, value))
+                    }
+                }
+                .onChange(of: offset, initial: true) { if !editing { draft = String(offset) } }
+                .onChange(of: editing) { if !editing { draft = String(offset) } }
+        }
+    }
+}
+
 struct CreatorTimingControls: View {
     let localAudio: Bool
     let hasBeat: Bool
