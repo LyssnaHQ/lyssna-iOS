@@ -1959,7 +1959,7 @@ struct CreatorScreen: View {
         showingPreviewOriginal = false
         if let review {
             previewOriginal = review.submitted.prepared(for: duration)
-        } else if matchesHost, let song, !session.library.isTemporary(song) {
+        } else if matchesHost, let song, !session.library.isTemporary(song), session.stageDraft?.showingDraft != true {
             previewOriginal = session.document
         } else {
             previewOriginal = nil
@@ -2712,11 +2712,9 @@ struct CreatorScreen: View {
     }
 
     private func previewOnStage() {
-        guard let song, matchesHost else { return }
+        guard let song, matchesHost, saveDraft() else { return }
         do {
-            try session.library.preview(prepared(), for: song)
-            saveDraft()
-            session.localLyricsChanged()
+            try session.previewDraft(prepared(), for: song)
             dismiss()
         } catch { notice = error.localizedDescription }
     }

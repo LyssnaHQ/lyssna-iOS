@@ -621,7 +621,26 @@ private struct StageView: View {
                     .buttonStyle(.plain)
             }
             credits
+            draftPreviewControls
             upcoming
+        }
+    }
+
+    @ViewBuilder private var draftPreviewControls: some View {
+        if let preview = session.stageDraft {
+            HStack(spacing: 2) {
+                Picker("Lyrics version", selection: Binding(get: { preview.showingDraft }, set: session.showStageDraft)) {
+                    Text("Draft").tag(true)
+                    Text("Original").tag(false)
+                }
+                .pickerStyle(.segmented)
+
+                LyricControl(icon: "checkmark.bubble", label: "Reviewer mode", selected: preview.showingDraft && session.reviewingLyrics(settings),
+                             action: session.toggleStageDraftReviewer)
+                    .disabled(!preview.showingDraft)
+                LyricControl(icon: "pencil", label: "Back to Creator") { show(.creator) }
+                LyricControl(icon: "xmark", label: "Close lyrics preview", action: session.dismissStageDraft)
+            }
         }
     }
 
@@ -814,18 +833,21 @@ private struct StageView: View {
                     .opacity(0.55)
             }
             LyricPanel(session: session, preferences: preferences, onOpen: { preferences.values.mode = .stage }) {
-                Capsule()
-                    .fill(LyssnaColor.paper.opacity(0.5))
-                    .frame(width: 38, height: 5)
-                    .frame(maxWidth: .infinity, minHeight: 28)
-                    .contentShape(Rectangle())
-                    .gesture(DragGesture()
-                        .updating($dragging) { value, state, _ in state = value.translation }
-                        .onEnded { value in
-                            dragOffset = CGSize(width: min(max(dragOffset.width + value.translation.width, -maxX), maxX),
-                                                height: min(max(dragOffset.height + value.translation.height, -maxY), maxY))
-                        })
-                    .accessibilityHidden(true)
+                VStack(spacing: 0) {
+                    Capsule()
+                        .fill(LyssnaColor.paper.opacity(0.5))
+                        .frame(width: 38, height: 5)
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture()
+                            .updating($dragging) { value, state, _ in state = value.translation }
+                            .onEnded { value in
+                                dragOffset = CGSize(width: min(max(dragOffset.width + value.translation.width, -maxX), maxX),
+                                                    height: min(max(dragOffset.height + value.translation.height, -maxY), maxY))
+                            })
+                        .accessibilityHidden(true)
+                    draftPreviewControls
+                }
             }
             .frame(width: width)
             .offset(x: min(max(dragOffset.width + dragging.width, -maxX), maxX),

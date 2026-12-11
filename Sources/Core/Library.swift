@@ -252,12 +252,6 @@ final class LyricLibrary: ObservableObject {
         try store([entry(for: song, document: document, name: name)])
     }
 
-    func preview(_ document: LyricDocument, for song: Song) throws {
-        guard document.usable else { throw LyricFileError.noLyrics }
-        temporary = (song.uri, document)
-        revision &+= 1
-    }
-
     func remove(_ id: String) throws {
         guard persistent[id] != nil else { return }
         var changed = persistent

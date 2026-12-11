@@ -46,6 +46,7 @@ import OSLog
     private(set) var syncVersions: LyricSyncVersions?
     private(set) var revision = 0
     private(set) var playbackGeneration = UUID()
+    private(set) var stageDraft: StageDraft?
     @ObservationIgnored private var reportedPlay: UUID?
 
     @ObservationIgnored private var native = [String: LyricDocument]()
@@ -72,6 +73,13 @@ import OSLog
         let uri: String
         let songID: UUID?
         let appleEnabled: Bool
+    }
+
+    struct StageDraft {
+        let songURI: String
+        let document: LyricDocument
+        var showingDraft = true
+        var reviewer: Bool?
     }
 
     private struct EstimateRequest: Equatable {
@@ -194,7 +202,10 @@ import OSLog
     }
 
     func reviewingLyrics(_ settings: LyssnaSettings) -> Bool {
-        settings.reviewer == .always ||
+        if let stageDraft, stageDraft.showingDraft {
+            return stageDraft.reviewer ?? (settings.reviewer != .off)
+        }
+        return settings.reviewer == .always ||
             (settings.reviewer == .temporary && playback.song.map { library.isTemporary($0) } == true)
     }
 
@@ -515,6 +526,10 @@ import OSLog
             document = nil
         }
         displayedSong = song.uri
+        if let stageDraft, stageDraft.songURI == song.uri, stageDraft.showingDraft {
+            install(stageDraft.document, song: song)
+            return
+        }
         if let temporary = library.temporaryDocument(for: song) {
             install(temporary, song: song)
             return
@@ -580,13 +595,52 @@ import OSLog
             localRecordingCache.removeAll()
         } else if let song = playback.song {
             library.reload(song)
+            stageDraft = nil
             cache = cache.filter { $0.key.uri != song.uri }
             localRecordingCache.removeValue(forKey: song.uri)
         }
         invalidateLoad()
     }
 
-    func localLyricsChanged() { invalidateLoad() }
+    func localLyricsChanged() {
+        stageDraft = nil
+        invalidateLoad()
+    }
+
+    func previewDraft(_ document: LyricDocument, for song: Song) throws {
+        guard document.usable else { throw LyricFileError.noLyrics }
+        stageDraft = StageDraft(songURI: song.uri, document: document)
+        refreshDraftPreview()
+    }
+
+    func showStageDraft(_ showingDraft: Bool) {
+        guard let stageDraft, stageDraft.showingDraft != showingDraft else { return }
+        self.stageDraft?.showingDraft = showingDraft
+        refreshDraftPreview()
+    }
+
+    func dismissStageDraft() {
+        guard let stageDraft else { return }
+        self.stageDraft = nil
+        if stageDraft.showingDraft { refreshDraftPreview() }
+    }
+
+    func toggleStageDraftReviewer() {
+        guard stageDraft?.showingDraft == true else { return }
+        stageDraft?.reviewer = !reviewingLyrics(preferences.values)
+        preparedLyrics = nil
+    }
+
+    private func refreshDraftPreview() {
+        syncVersions = nil
+        if let stageDraft, stageDraft.showingDraft, let song = playback.song, stageDraft.songURI == song.uri {
+            install(stageDraft.document, song: song)
+        } else {
+            document = nil
+            state = playback.song == nil ? .noSong : .loading
+        }
+        invalidateLoad()
+    }
 
     func resetLyricSession() {
         cancelLoad()
@@ -596,6 +650,7 @@ import OSLog
         nativePayloads.removeAll()
         readings.removeAll()
         diagnostics.clear()
+        stageDraft = nil
         document = nil
         winterSchedule = nil
         syncVersions = nil
@@ -754,6 +809,7 @@ import OSLog
     private func trackChanged(to song: Song?) {
         cancelLoad()
         playbackGeneration = UUID()
+        stageDraft = nil
         library.trackChanged(to: song)
         displayedSong = song?.uri
         document = nil
