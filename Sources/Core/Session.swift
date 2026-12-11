@@ -34,18 +34,18 @@ private extension LyricDocument {
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
     private(set) var document: LyricDocument? {
         didSet {
-            preparedLyrics = nil
-            romanizationTask?.cancel()
-            romanizationTask = nil
-            romanizationInput = nil
-            romanized = nil
+            preparedLyrics.removeAll()
+            romanizationTasks.values.forEach { $0.cancel() }
+            romanizationTasks.removeAll()
+            romanizationInputs.removeAll()
+            romanized.removeAll()
             onlineTranslationTask?.cancel()
             onlineTranslationTask = nil
             onlineReadings = nil
-            estimateTask?.cancel()
-            estimateTask = nil
-            estimateRequest = nil
-            refinedTiming = nil
+            estimateTasks.values.forEach { $0.cancel() }
+            estimateTasks.removeAll()
+            estimateRequests.removeAll()
+            refinedTiming.removeAll()
             writerTask?.cancel()
             writerTask = nil
             writerRequest = nil
@@ -71,15 +71,16 @@ private extension LyricDocument {
     @ObservationIgnored private var displayedSong: String?
     @ObservationIgnored private var readings = [String: [String: String]]()
     @ObservationIgnored private var activeLoad: Load?
-    @ObservationIgnored private var preparedLyrics: (Presentation, DisplayedLyrics)?
-    @ObservationIgnored private var romanizationTask: Task<Void, Never>?
-    @ObservationIgnored private var romanizationInput: LyricRomanizer.Input?
-    private var romanized: (input: LyricRomanizer.Input, readings: [LyricRomanizer.Reading?]?)?
+    // Space Gravity can estimate words while the Now Playing card uses line timing.
+    @ObservationIgnored private var preparedLyrics = [Bool: (Presentation, DisplayedLyrics)]()
+    @ObservationIgnored private var romanizationTasks = [Bool: Task<Void, Never>]()
+    @ObservationIgnored private var romanizationInputs = [Bool: LyricRomanizer.Input]()
+    private var romanized = [Bool: (input: LyricRomanizer.Input, readings: [LyricRomanizer.Reading?]?)]()
     @ObservationIgnored private var onlineTranslationTask: Task<Void, Never>?
     private var onlineReadings: (language: String, lines: [String: String])?
-    @ObservationIgnored private var estimateTask: Task<Void, Never>?
-    @ObservationIgnored private var estimateRequest: EstimateRequest?
-    private var refinedTiming: (request: EstimateRequest, lines: [UUID: EstimatedLyricTiming.Adjustment])?
+    @ObservationIgnored private var estimateTasks = [Bool: Task<Void, Never>]()
+    @ObservationIgnored private var estimateRequests = [Bool: EstimateRequest]()
+    private var refinedTiming = [Bool: (request: EstimateRequest, lines: [UUID: EstimatedLyricTiming.Adjustment])]()
     @ObservationIgnored private var writerTask: Task<Void, Never>?
     @ObservationIgnored private var writerRequest: WriterRequest?
     private var supplementalWriters: (request: WriterRequest, names: [String])?
@@ -235,12 +236,13 @@ private extension LyricDocument {
         displayedLyrics(settings)?.document
     }
 
-    func displayedLyrics(_ settings: LyssnaSettings) -> DisplayedLyrics? {
+    func displayedLyrics(_ settings: LyssnaSettings, useGravityTiming: Bool = false) -> DisplayedLyrics? {
         guard let source = document else { return nil }
         var document = source
         let reviewing = reviewingLyrics(settings)
         let translateOnline = settings.onlineLyricTranslations && settings.translationMode != .off && !reviewing
-        let estimateWords = !reviewing && settings.estimateWords
+        let highlighterNeedsTiming = document.timing == .text && settings.effects.contains(.highlighter)
+        let estimateWords = !reviewing && (settings.estimateWords || useGravityTiming || highlighterNeedsTiming)
         let estimateLines = !reviewing && settings.estimatePlainLines
         let repairApple = !reviewing && document.timing == .word &&
             (document.source == .apple || document.upstreamSource == .apple)
@@ -262,11 +264,11 @@ private extension LyricDocument {
                                                               romanization: settings.romanizationMode,
                                                               translation: settings.translationMode,
                                                               romajiAsWritten: settings.romajiAsWritten))
-        let cachedReadings = romanized
+        let cachedReadings = romanized[estimateWords]
         let translations = onlineTranslations(for: document, language: presentation.onlineLanguage)
-        let refined = refinedTiming.flatMap { $0.request == timingRequest ? $0.lines : nil }
+        let refined = refinedTiming[estimateWords].flatMap { $0.request == timingRequest ? $0.lines : nil }
         let writers = displaySongwriters(writerLookup, isrc: document.isrc)
-        if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
+        if let (previous, prepared) = preparedLyrics[estimateWords], previous == presentation { return prepared }
         if !writers.isEmpty { document.writers = writers }
         if !translations.isEmpty {
             for index in document.lines.indices where document.lines[index].translation.stripped.isEmpty {
@@ -285,7 +287,7 @@ private extension LyricDocument {
                     let id = document.lines[index].id
                     refined[id]?.apply(to: &document.lines[index])
                 }
-            } else if estimateRequest != timingRequest {
+            } else if estimateRequests[estimateWords] != timingRequest {
                 refineEstimatedTiming(document.lines, source: source, song: song, request: timingRequest)
             }
         }
@@ -304,14 +306,14 @@ private extension LyricDocument {
                 for (line, reading) in zip(document.lines, cachedReadings.readings ?? []) {
                     readingsByID.updateValue(reading, forKey: line.id)
                 }
-            } else if romanizationInput != input {
-                generateDisplayReadings(input)
+            } else if romanizationInputs[estimateWords] != input {
+                generateDisplayReadings(input, estimateWords: estimateWords)
             }
         }
         presentation.wording.apply(to: &document, engineReadings: readingsByID)
         let font = StageTypography.lyricFont(presentation.lyricFont, for: document.lines)
         let displayed = DisplayedLyrics(document: document, font: font)
-        preparedLyrics = (presentation, displayed)
+        preparedLyrics[estimateWords] = (presentation, displayed)
         return displayed
     }
 
@@ -340,24 +342,25 @@ private extension LyricDocument {
             }
             guard !Task.isCancelled, writerRequest == lookup else { return }
             writerTask = nil
-            preparedLyrics = nil
+            preparedLyrics.removeAll()
             supplementalWriters = (lookup, names)
         }
         return []
     }
 
     private func refineEstimatedTiming(_ lines: [LyricLine], source: LyricDocument, song: Song, request: EstimateRequest) {
-        estimateTask?.cancel()
-        estimateRequest = request
-        estimateTask = Task {
+        let estimateWords = request.estimateWords
+        estimateTasks[estimateWords]?.cancel()
+        estimateRequests[estimateWords] = request
+        estimateTasks[estimateWords] = Task {
             let worker = Task.detached(priority: .utility) {
                 EstimatedLyricTiming.refine(lines, source: source, for: song, offset: request.offset)
             }
             let adjustments = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
-            estimateTask = nil
-            preparedLyrics = nil
-            refinedTiming = (request, adjustments)
+            estimateTasks[estimateWords] = nil
+            preparedLyrics[estimateWords] = nil
+            refinedTiming[estimateWords] = (request, adjustments)
         }
     }
 
@@ -374,23 +377,23 @@ private extension LyricDocument {
                 let result = await OnlineLyricTranslation.shared.translate(lines, to: language)
                 guard !Task.isCancelled else { return }
                 onlineTranslationTask = nil
-                preparedLyrics = nil
+                preparedLyrics.removeAll()
                 onlineReadings = (language, result)
             }
         }
         return [:]
     }
 
-    private func generateDisplayReadings(_ input: LyricRomanizer.Input) {
-        romanizationTask?.cancel()
-        romanizationInput = input
-        romanizationTask = Task {
+    private func generateDisplayReadings(_ input: LyricRomanizer.Input, estimateWords: Bool) {
+        romanizationTasks[estimateWords]?.cancel()
+        romanizationInputs[estimateWords] = input
+        romanizationTasks[estimateWords] = Task {
             let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(input) }
             let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
             guard !Task.isCancelled else { return }
-            romanizationTask = nil
-            preparedLyrics = nil
-            romanized = (input, readings)
+            romanizationTasks[estimateWords] = nil
+            preparedLyrics[estimateWords] = nil
+            romanized[estimateWords] = (input, readings)
         }
     }
 
@@ -694,7 +697,7 @@ private extension LyricDocument {
     func toggleStageDraftReviewer() {
         guard stageDraft?.showingDraft == true else { return }
         stageDraft?.reviewer = !reviewingLyrics(preferences.values)
-        preparedLyrics = nil
+        preparedLyrics.removeAll()
     }
 
     private func refreshDraftPreview() {

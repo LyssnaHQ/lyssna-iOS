@@ -233,6 +233,9 @@ private struct StageView: View {
     }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
     private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
+    private var displayedLyrics: LyssnaSession.DisplayedLyrics? {
+        session.displayedLyrics(settings, useGravityTiming: usesGravity && mode != .floating)
+    }
     private var toolbarEdge: VerticalEdge { settings.toolbarAtBottom ? .bottom : .top }
     private var toolbarPadding: Edge.Set { settings.toolbarAtBottom ? .bottom : .top }
     private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) && !session.reviewingLyrics(settings) }
@@ -432,7 +435,7 @@ private struct StageView: View {
             if modeOverride == nil {
                 LyricControl(icon: settings.mode.icon, label: "Lyrics layout") { quickMenu = .layout }
             }
-            if let song, session.lyricsForDisplay(settings).map({ !$0.instrumental && $0.timing != .text }) == true {
+            if let song, displayedLyrics.map({ !$0.document.instrumental && $0.document.timing != .text }) == true {
                 LyricControl(icon: "metronome", label: "Adjust lyrics timing",
                              selected: (settings.songOffsets[song.uri] ?? 0) != 0) { quickMenu = .timing }
             }
@@ -761,7 +764,7 @@ private struct StageView: View {
     @ViewBuilder private var lyricReader: some View {
         switch session.state {
         case .ready:
-            if let displayed = session.displayedLyrics(settings) {
+            if let displayed = displayedLyrics {
                 let document = displayed.document
                 let settings = self.settings.applyingLyricFont(displayed.font)
                 let offset = session.offset + document.offset
@@ -824,7 +827,7 @@ private struct StageView: View {
     }
 
     @ViewBuilder private var credits: some View {
-        if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
+        if let document = displayedLyrics?.document, settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
             LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
                 LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont,

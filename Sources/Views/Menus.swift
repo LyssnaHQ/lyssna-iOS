@@ -944,7 +944,7 @@ struct TrackScreen: View {
                         }
                     }
                 }
-                if let document = session.document {
+                if let document = session.lyricsForDisplay(session.preferences.values) {
                     LyssnaSection("Lyrics credits") {
                         LyricCredits(document: document, interfaceFont: session.preferences.values.effectiveInterfaceFont,
                                      playback: session.playback, discordUsernames: session.preferences.values.discordCreditUsernames)
