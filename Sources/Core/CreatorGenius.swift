@@ -92,12 +92,57 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
             for (row, matches) in pairs {
                 guard let first = matches.first else { continue }
                 let source = theirs[first.1].line
-                guard matches.count == draftCounts[row], matches.count == referenceCounts[source],
+                guard let total = draftCounts[row], total == referenceCounts[source], matches.count > total / 2,
                       matches.allSatisfy({ theirs[$0.1].line == source }) else { continue }
+                if matches.count < total { applyWholeWordFixes(to: &updated[row], reference: reference[source]) }
                 applyPunctuation(to: &updated[row], reference: reference[source])
             }
         }
         return updated
+    }
+
+    private static func applyWholeWordFixes(to line: inout LyricLine, reference: LyricLine) {
+        guard line.romanizedWords?.isEmpty != false else { return }
+        let pattern = #/[\p{L}\p{N}][\p{L}\p{N}\p{M}'’]*/#
+        let corrections = reference.text.matches(of: pattern).map { String($0.output) }
+        let originals = line.text.matches(of: pattern)
+        guard originals.count == corrections.count else { return }
+        let pairs = zip(originals, corrections)
+        let changes = pairs.enumerated().filter {
+            $0.element.0.output.caseInsensitiveCompare($0.element.1) != .orderedSame
+        }
+        guard !changes.isEmpty else { return }
+        if line.words.isEmpty {
+            for change in changes.reversed() {
+                line.text.replaceSubrange(change.element.0.range, with: change.element.1)
+            }
+            return
+        }
+        // Only replace complete words. Joined pieces can have their own syllable timing.
+        var groups = [[Int]]()
+        for index in line.words.indices {
+            let word = line.words[index]
+            if index > 0, word.text.first?.isWhitespace == false, line.words[index - 1].text.last?.isWhitespace == false {
+                groups[groups.count - 1].append(index)
+            } else {
+                groups.append([index])
+            }
+        }
+        let vocalGroups = groups.compactMap { indices -> [Int]? in
+            let text = indices.map { line.words[$0].text }.joined()
+            let tokens = text.matches(of: pattern)
+            guard tokens.count == 1 else { return nil }
+            return indices
+        }
+        guard vocalGroups.count == originals.count else { return }
+        for change in changes {
+            let indices = vocalGroups[change.offset]
+            guard indices.count == 1, let index = indices.first,
+                  let token = line.words[index].text.firstMatch(of: pattern),
+                  token.output == change.element.0.output else { continue }
+            line.words[index].text.replaceSubrange(token.range, with: change.element.1)
+        }
+        line.text = line.words.map(\.text).joined().stripped
     }
 
     private static func offset(_ change: CollectionDifference<String>.Change) -> Int {

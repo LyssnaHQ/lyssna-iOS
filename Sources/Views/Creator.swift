@@ -82,6 +82,7 @@ struct CreatorScreen: View {
     @State private var geniusTask: Task<Void, Never>?
     @State private var geniusSource: GeniusSource?
     @State private var geniusProposal: GeniusProposal?
+    @State private var selectedGeniusRows = Set<Int>()
     @State private var geniusImport: [LyricLine]?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
@@ -1664,6 +1665,7 @@ struct CreatorScreen: View {
                     geniusImport = updated
                     showTextEditor = true
                 } else if updated != original {
+                    selectedGeniusRows = Set(updated.indices.filter { updated[$0] != original[$0] })
                     geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original, updated: updated)
                 } else {
                     notice = "Genius has no matching changes for these lyrics."
@@ -1680,23 +1682,31 @@ struct CreatorScreen: View {
                 ForEach(proposal.updated.indices.filter { proposal.updated[$0] != proposal.original[$0] }, id: \.self) { index in
                     let before = proposal.original[index]
                     let after = proposal.updated[index]
-                    VStack(alignment: .leading, spacing: 4) {
-                        if proposal.mode == .sections {
-                            Text(after.section ?? "").font(.headline)
-                            Text(after.text).foregroundStyle(.secondary)
-                        } else {
-                            Text(before.text).foregroundStyle(.secondary)
-                            Text(after.text)
+                    Toggle(isOn: Binding(get: { selectedGeniusRows.contains(index) }, set: { enabled in
+                        if enabled { selectedGeniusRows.insert(index) } else { selectedGeniusRows.remove(index) }
+                    })) {
+                        VStack(alignment: .leading, spacing: 4) {
+                            if proposal.mode == .sections {
+                                Text(after.section ?? "").font(.headline)
+                                Text(after.text).foregroundStyle(.secondary)
+                            } else {
+                                Text(before.text).foregroundStyle(.secondary)
+                                Text(after.text)
+                            }
                         }
                     }
                 }
             }
             .lyssnaPage(proposal.mode.title, close: { geniusProposal = nil }) {
-                Button("Apply") {
-                    if song?.uri == proposal.songURI, document.lines == proposal.original { applyLineEdits(proposal.updated) }
-                    else { notice = "The draft changed. Fetch Genius suggestions again." }
+                Button("Apply selected") {
+                    if song?.uri == proposal.songURI, document.lines == proposal.original {
+                        var lines = proposal.original
+                        for index in selectedGeniusRows { lines[index] = proposal.updated[index] }
+                        applyLineEdits(lines)
+                    } else { notice = "The draft changed. Fetch Genius suggestions again." }
                     geniusProposal = nil
                 }
+                .disabled(selectedGeniusRows.isEmpty)
                 .buttonStyle(LyssnaButtonStyle(primary: true))
             }
         }
