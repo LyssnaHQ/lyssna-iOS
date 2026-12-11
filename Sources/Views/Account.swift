@@ -23,11 +23,11 @@ struct LyssnaAccountScreen: View {
                         Link("Verify your email on Lyssna", destination: URL(string: "https://lyssna.org/account")!)
                     }
                     NavigationLink("What’s new") {
-                        LyssnaNotificationsScreen(service: session.service, staff: account.canReview)
+                        LyssnaNotificationsScreen(service: session.service, staff: account.canReview, playback: session.playback)
                             .environment(\.lyssnaPageBack, true)
                     }
                     NavigationLink("Sync feedback") {
-                        SubmissionReviewScreen(service: session.service, staff: account.canReview)
+                        SubmissionReviewScreen(service: session.service, staff: account.canReview, playback: session.playback)
                             .environment(\.lyssnaPageBack, true)
                     }
                     if account.canReview {

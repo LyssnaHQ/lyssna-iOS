@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 struct SubmissionReviewScreen: View {
     let service: LyssnaService
     let staff: Bool
+    var playback: Playback? = nil
     @State private var lane = SubmissionLane.mine
     @State private var items = [ReviewSubmission]()
     @State private var offset = 0
@@ -23,7 +24,7 @@ struct SubmissionReviewScreen: View {
                 else if items.isEmpty { Text("No submissions").foregroundStyle(.secondary) }
                 ForEach(items) { item in
                     NavigationLink {
-                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine)
+                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine, playback: playback)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.songTitle).font(.subheadline.weight(.semibold))
@@ -68,6 +69,7 @@ struct SubmissionDetailScreen: View {
     let service: LyssnaService
     let item: ReviewSubmission
     let reviewing: Bool
+    var playback: Playback? = nil
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
     @State private var account: Int?
@@ -85,6 +87,12 @@ struct SubmissionDetailScreen: View {
     @State private var importing = false
     @State private var prompt: LyssnaPrompt?
     @State private var visible = false
+    @State private var seekRequest: SeekRequest?
+
+    private struct SeekRequest: Equatable {
+        let id = UUID()
+        let position: TimeInterval
+    }
 
     private var submission: ReviewSubmission { loaded ?? item }
 
@@ -114,7 +122,14 @@ struct SubmissionDetailScreen: View {
                 ForEach(comments) { comment in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(comment.author ?? "Lyssna member").font(.caption.weight(.semibold))
-                        Text(comment.body).textSelection(.enabled)
+                        Text(playback == nil ? AttributedString(comment.body) : ReviewQuote.timestampLinks(comment.body))
+                            .textSelection(.enabled)
+                            .environment(\.openURL, OpenURLAction { url in
+                                guard url.scheme == "lyssna-review", url.host == "timestamp",
+                                      let ms = Int(url.lastPathComponent), ms >= 0 else { return .discarded }
+                                seekRequest = SeekRequest(position: Double(ms) / 1_000)
+                                return .handled
+                            })
                     }
                 }
                 if account != nil {
@@ -132,27 +147,42 @@ struct SubmissionDetailScreen: View {
         }
         .onDisappear {
             visible = false
+            seekRequest = nil
             guard lock?.ours == true, let account else { return }
             let item = submission
             lock = nil
             Task { await service.releaseReviewLock(for: item, account: account) }
         }
+        .task(id: seekRequest) {
+            if let seekRequest { await seek(to: seekRequest.position) }
+        }
         .sheet(isPresented: $showingPreview) {
-            NavigationStack {
+            if let preview { NavigationStack {
                 LyssnaList {
                     LyssnaSection(submission.songTitle) {
-                        ForEach(preview?.lines ?? []) { line in
+                        ForEach(preview.lines) { line in
                             VStack(alignment: .leading, spacing: 4) {
-                                if preview?.timing != .text {
+                                if preview.timing != .text {
                                     Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                                 }
                                 Text(line.text).textSelection(.enabled)
+                                if account != nil, !reviewing || lock?.ours == true {
+                                    Menu("Quote in comment", systemImage: "quote.bubble") {
+                                        Button("Quote line") { insertQuote(line, in: preview) }
+                                        ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
+                                            if !word.text.stripped.isEmpty {
+                                                Button(word.text.stripped) { insertQuote(line, word: index, in: preview) }
+                                            }
+                                        }
+                                    }
+                                    .buttonStyle(.borderless)
+                                }
                             }
                         }
                     }
                 }
                 .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
-            }
+            } }
         }
         .sheet(isPresented: $showingComparison) {
             if let comparison { ReviewDiffScreen(title: submission.songTitle, diff: comparison) }
@@ -249,6 +279,46 @@ struct SubmissionDetailScreen: View {
         run { revision in
             preview = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
             showingPreview = true
+        }
+    }
+
+    private func insertQuote(_ line: LyricLine, word: Int? = nil, in document: LyricDocument) {
+        guard let quote = ReviewQuote.format(line: line, word: word, in: document) else { return }
+        let next = reply.isEmpty ? quote : reply + "\n" + quote
+        showingPreview = false
+        if next.utf8.count <= 8_000 {
+            reply = next
+        } else {
+            show(LyricsServiceError.unavailable("The quote would make this comment larger than 8 KB."))
+        }
+    }
+
+    private func seek(to position: TimeInterval) async {
+        guard let playback, let account, let head = submission.headRevision else { return }
+        do {
+            let document: LyricDocument
+            if let preview { document = preview }
+            else { document = try LyricFiles.parse(await service.revisionTTML(head, account: account)) }
+            try Task.checkCancellation()
+            guard let uri = document.spotifyURI, uri.spotifyCatalogLink(kind: "track") != nil else {
+                throw LyricsServiceError.unavailable("This revision has no Spotify track to seek in.")
+            }
+            preview = document
+            if playback.song?.uri != uri {
+                guard playback.playTrack?(uri) == true else {
+                    throw LyricsServiceError.unavailable("Spotify couldn’t open this track.")
+                }
+                let deadline = ProcessInfo.processInfo.systemUptime + 5
+                while (playback.song?.uri != uri || !playback.playing), ProcessInfo.processInfo.systemUptime < deadline {
+                    try await Task.sleep(for: .milliseconds(100))
+                }
+            }
+            try Task.checkCancellation()
+            guard playback.song?.uri == uri, playback.seek(position) else {
+                throw LyricsServiceError.unavailable("Spotify couldn’t seek to this timestamp.")
+            }
+        } catch {
+            if !Task.isCancelled { show(error) }
         }
     }
 
