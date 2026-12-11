@@ -19,6 +19,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var songTitle: String
     var status: String
     var submitterName: String?
+    var submitterID: UUID?
     var decisionNote: String?
     var headRevision: UUID?
     var instrumental: Bool?
@@ -27,12 +28,49 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case id, status, instrumental
         case songTitle = "song_title", headRevision = "head_revision_id"
         case submitterName = "submitter_name", decisionNote = "decision_note"
+        case submitterID = "submitter_id"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }
     var statusText: String { status.replacingOccurrences(of: "_", with: " ").capitalized }
     var awaitingReview: Bool { status == "pending" || status == "changes_requested" }
     var canResubmit: Bool { awaitingReview && instrumental != true && headRevision != nil }
+}
+
+struct LyssnaAccountMatch: Codable, Equatable, Identifiable, Sendable {
+    var id: UUID
+    var username: String
+}
+
+struct LyssnaDelegation: Codable, Equatable, Sendable {
+    var administrator: UUID
+    var account: LyssnaAccountMatch
+    var expires: Date
+
+    var query: URLQueryItem { URLQueryItem(name: "as", value: account.id.uuidString.lowercased()) }
+}
+
+struct DelegatedReviewTimeline: Decodable, Sendable {
+    struct Event: Decodable, Sendable {
+        var kind: String
+        var commentID: UUID?
+        var author: String?
+        var note: String?
+
+        enum CodingKeys: String, CodingKey {
+            case kind, note
+            case commentID = "comment_id", author = "actor_name"
+        }
+    }
+
+    var events: [Event]
+
+    var comments: [ReviewComment] {
+        events.compactMap { event in
+            guard event.kind == "comment", let id = event.commentID, let note = event.note else { return nil }
+            return ReviewComment(id: id, author: event.author, body: note)
+        }
+    }
 }
 
 struct ReviewComment: Decodable, Identifiable, Sendable {

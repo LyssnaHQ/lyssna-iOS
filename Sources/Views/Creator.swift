@@ -35,6 +35,7 @@ struct CreatorScreen: View {
     @State private var export: LyssnaFile?
     @State private var notice: String?
     @State private var showSubmit = false
+    @State private var submissionDelegation: LyssnaDelegation?
     @State private var submitting = false
     @State private var dirty = false
     @State private var undoEdits = [EditSnapshot]()
@@ -197,9 +198,11 @@ struct CreatorScreen: View {
                                 cancel: "Cancel", destructive: true) { clearWordTimes(id) }
         }
         if showSubmit {
-            return LyssnaPrompt(title: "Submit lyrics to Lyssna?",
+            let delegation = submissionDelegation
+            let title = delegation.map { "Submit lyrics as \($0.account.username)?" } ?? "Submit lyrics to Lyssna?"
+            return LyssnaPrompt(title: title,
                                 message: "This uploads the timed lyrics and Spotify song metadata to Lyssna for publication or review.",
-                                button: "Submit to Lyssna", cancel: "Cancel") { send() }
+                                button: "Submit to Lyssna", cancel: "Cancel") { send(as: delegation) }
         }
         return notice.map { LyssnaPrompt(title: "TTML Creator", message: $0) }
     }
@@ -207,7 +210,7 @@ struct CreatorScreen: View {
     private func dismissPrompt() {
         if removingTake != nil { removingTake = nil }
         else if resetWordsLine != nil { resetWordsLine = nil }
-        else if showSubmit { showSubmit = false }
+        else if showSubmit { showSubmit = false; submissionDelegation = nil }
         else { notice = nil }
     }
 
@@ -648,7 +651,10 @@ struct CreatorScreen: View {
             if !session.preview {
                 creatorAction("Submit to Lyssna", "paperplane") {
                     guard outputDocument() != nil else { return }
-                    showSubmit = true
+                    Task {
+                        submissionDelegation = await session.service.activeDelegation()
+                        showSubmit = true
+                    }
                 }
                 .disabled(document.timing == .text || !document.usable || submitting)
             }
@@ -1159,14 +1165,14 @@ struct CreatorScreen: View {
         }
     }
 
-    private func send() {
+    private func send(as delegation: LyssnaDelegation?) {
         guard let song, !submitting, let result = outputDocument() else { return }
         saveDraft()
         submitting = true
         Task {
             defer { submitting = false }
             do {
-                let response = try await session.service.submit(result, for: song)
+                let response = try await session.service.submit(result, for: song, as: delegation)
                 notice = response.message
                 if response.approved { session.reload(clearSavedLookups: true) }
             } catch { notice = error.localizedDescription }

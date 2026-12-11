@@ -33,6 +33,12 @@ struct LyssnaAccountScreen: View {
                     if account.canReview {
                         Button("Connect staff access", systemImage: "checkmark.shield") { beginSignIn(staff: true) }
                     }
+                    if account.isAdministrator {
+                        NavigationLink("Act as another user") {
+                            AccountDelegationScreen(service: session.service)
+                                .environment(\.lyssnaPageBack, true)
+                        }
+                    }
                     Button("Sign out", role: .destructive) {
                         perform {
                             try await session.service.signOut()

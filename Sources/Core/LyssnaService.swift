@@ -60,6 +60,7 @@ struct LyssnaSignIn: Sendable {
 }
 
 struct LyssnaProfile: Sendable {
+    var id: UUID?
     var username: String
     var role: String?
     var emailVerified: Bool
@@ -68,6 +69,7 @@ struct LyssnaProfile: Sendable {
     var tierLevel: Int?
 
     var canReview: Bool { ["reviewer", "moderator", "admin"].contains(role?.lowercased() ?? "") }
+    var isAdministrator: Bool { role?.lowercased() == "admin" }
     var canMarkInstrumental: Bool { canReview || role?.lowercased() == "uploader" || (tierLevel ?? 0) >= 3 }
 }
 
@@ -82,6 +84,7 @@ actor LyssnaService {
     private static let apiHost = "api.lyssna.org"
     private static let callback = "https://lyssna.org/connect/code"
     private static let configurationKey = "Lyssna.providers.configuration"
+    private static let delegationKey = "Lyssna.account.delegation"
     private let http = LyricsHTTP()
     private let store = LyssnaCredentialStore()
     private var config: LyssnaConfiguration
@@ -159,6 +162,7 @@ actor LyssnaService {
             credentials = Credentials()
             projectRevision += 1
             accountRevision += 1
+            stopDelegation()
             pendingSignIn = nil
             exchangingCode = nil
             installationTask?.cancel()
@@ -221,6 +225,7 @@ actor LyssnaService {
         try saveCredentials(next)
         pendingSignIn = nil
         accountRevision += 1
+        stopDelegation()
         refreshTask?.cancel()
         refreshTask = nil
         guard let account = try await profile() else { throw LyricsServiceError.signedOut }
@@ -233,10 +238,106 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t load your Lyssna profile.")
         let value = try reply.decode(ProfileReply.self)
         return LyssnaProfile(
-            username: value.user.username, role: value.user.role,
+            id: value.user.id, username: value.user.username, role: value.user.role,
             emailVerified: value.user.emailVerified ?? false, reputation: value.user.reputation,
             tier: value.tier?.name, tierLevel: value.tier?.level
         )
+    }
+
+    func activeDelegation() -> LyssnaDelegation? {
+        guard let data = UserDefaults.standard.data(forKey: Self.delegationKey) else { return nil }
+        guard let value = try? JSONDecoder().decode(LyssnaDelegation.self, from: data), value.expires > Date() else {
+            stopDelegation()
+            return nil
+        }
+        return value
+    }
+
+    func searchAccounts(_ text: String) async throws -> [LyssnaAccountMatch] {
+        let query = String(text.stripped.prefix(80))
+        guard !query.isEmpty else { return [] }
+        let revision = accountRevision
+        _ = try await requireAdministrator()
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let reply = try await accountRequest("/v1/users/act-as", query: [
+            .init(name: "limit", value: "8"), .init(name: "q", value: query)
+        ])
+        try requireSuccess(reply, fallback: "Couldn’t search Lyssna accounts.")
+        return Array(try reply.decode([LyssnaAccountMatch].self).filter { !$0.username.stripped.isEmpty }.prefix(8))
+    }
+
+    func startDelegation(to account: LyssnaAccountMatch) async throws -> LyssnaDelegation {
+        let revision = accountRevision
+        let administrator = try await requireAdministrator()
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let value = LyssnaDelegation(administrator: administrator, account: account, expires: Date().addingTimeInterval(14_400))
+        UserDefaults.standard.set(try JSONEncoder().encode(value), forKey: Self.delegationKey)
+        return value
+    }
+
+    func stopDelegation() {
+        UserDefaults.standard.removeObject(forKey: Self.delegationKey)
+    }
+
+    private func requireAdministrator() async throws -> UUID {
+        guard let profile = try await profile(), profile.isAdministrator, let id = profile.id else {
+            throw LyricsServiceError.unavailable("Connect an administrator account to act as another user.")
+        }
+        return id
+    }
+
+    private func requireDelegation(_ delegation: LyssnaDelegation) async throws {
+        let revision = accountRevision
+        guard activeDelegation() == delegation, try await requireAdministrator() == delegation.administrator,
+              activeDelegation() == delegation, revision == accountRevision else {
+            throw LyricsServiceError.staleConfiguration
+        }
+    }
+
+    func delegatedSubmissions(_ delegation: LyssnaDelegation) async throws -> [ReviewSubmission] {
+        try await requireDelegation(delegation)
+        let limit = URLQueryItem(name: "limit", value: "200")
+        let reply = try await accountRequest("/v1/me/submissions", query: [limit, delegation.query])
+        try requireSuccess(reply, fallback: "Couldn’t load delegated submissions.")
+        var submissions = try reply.decode([ReviewSubmission].self)
+        if submissions.contains(where: { $0.submitterID != delegation.account.id }) {
+            let fallback = try await accountRequest("/v1/submissions", query: [
+                limit, .init(name: "status", value: "all"), .init(name: "q", value: delegation.account.username)
+            ])
+            try requireSuccess(fallback, fallback: "Couldn’t load delegated submissions.")
+            submissions = try fallback.decode([ReviewSubmission].self)
+        }
+        guard activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+        return submissions.filter { $0.submitterID == delegation.account.id }
+    }
+
+    func delegatedSubmission(_ id: UUID, as delegation: LyssnaDelegation) async throws -> (ReviewSubmission, [ReviewComment]) {
+        try await requireDelegation(delegation)
+        let path = "/v1/submissions/\(id.uuidString.lowercased())"
+        let head = try await accountRequest(path, query: [delegation.query])
+        try requireSuccess(head, fallback: "Couldn’t load delegated submission.")
+        let submission = try head.decode(ReviewSubmission.self)
+        guard submission.submitterID == delegation.account.id, activeDelegation() == delegation else {
+            throw LyricsServiceError.staleConfiguration
+        }
+        let timeline = try await accountRequest(path + "/timeline", query: [delegation.query])
+        try requireSuccess(timeline, fallback: "Couldn’t load review timeline.")
+        guard activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+        return (submission, try timeline.decode(DelegatedReviewTimeline.self).comments)
+    }
+
+    func resubmitDelegated(_ submission: ReviewSubmission, ttml: String, as delegation: LyssnaDelegation) async throws -> ReviewSubmission {
+        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+        let (head, _) = try await delegatedSubmission(submission.id, as: delegation)
+        guard head.headRevision == submission.headRevision, head.canResubmit, activeDelegation() == delegation else {
+            throw LyricsServiceError.unavailable("This submission changed. Reopen it before sending your revision.")
+        }
+        let reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]),
+                                             delegation: delegation)
+        try requireSuccess(reply, fallback: "Couldn’t resubmit lyrics.")
+        let result = try reply.decode(ReviewSubmission.self)
+        guard result.submitterID == delegation.account.id else { throw LyricsServiceError.staleConfiguration }
+        return result
     }
 
     func requestLyrics(for trackID: String) async throws -> Int {
@@ -261,7 +362,7 @@ actor LyssnaService {
         return requests
     }
 
-    func notifications(before: UUID?, for expectedAccount: Int?) async throws -> LyssnaNotificationPage {
+    func notifications(before: UUID?, for expectedAccount: Int?, as delegation: LyssnaDelegation? = nil) async throws -> LyssnaNotificationPage {
         let revision = accountRevision
         if let expectedAccount, expectedAccount != revision { throw LyricsServiceError.staleConfiguration }
         let limit = before == nil ? 200 : 50
@@ -270,11 +371,22 @@ actor LyssnaService {
             query.append(.init(name: "before", value: before.uuidString.lowercased()))
             query.append(.init(name: "unread", value: "true"))
         }
+        if let delegation {
+            try await requireDelegation(delegation)
+            guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+            query.append(delegation.query)
+        }
         let reply = try await accountRequest("/v1/me/notifications", query: query)
         try requireSuccess(reply, fallback: "Couldn’t load Lyssna notifications.")
         let entries = try reply.decode([LyssnaNotification].self)
         let unread = reply.response.value(forHTTPHeaderField: "Lyssna-Unread").flatMap(Int.init)
             .flatMap { $0 >= 0 ? $0 : nil }
+        if let delegation {
+            guard activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+            guard unread != nil else {
+                throw LyricsServiceError.unavailable("This Lyssna server doesn’t report delegated notifications.")
+            }
+        }
         let cursor = entries.count == limit && entries.last?.id != before ? entries.last?.id : nil
         return LyssnaNotificationPage(entries: entries, unread: unread, nextUnreadPage: cursor, accountRevision: revision)
     }
@@ -391,6 +503,7 @@ actor LyssnaService {
         previous.tokens = nil
         try saveCredentials(previous)
         accountRevision += 1
+        stopDelegation()
         pendingSignIn = nil
         exchangingCode = nil
         refreshTask?.cancel()
@@ -401,7 +514,7 @@ actor LyssnaService {
         }
     }
 
-    func submit(_ document: LyricDocument, for song: Song) async throws -> LyssnaSubmission {
+    func submit(_ document: LyricDocument, for song: Song, as delegation: LyssnaDelegation? = nil) async throws -> LyssnaSubmission {
         guard !submitting else {
             throw LyricsServiceError.unavailable("A lyric submission is already in progress.")
         }
@@ -430,6 +543,11 @@ actor LyssnaService {
             throw LyricsServiceError.unavailable("Confirm your email on Lyssna before submitting lyrics.")
         }
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        if let delegation {
+            guard profile.isAdministrator, profile.id == delegation.administrator, activeDelegation() == delegation else {
+                throw LyricsServiceError.staleConfiguration
+            }
+        }
 
         var links = [SubmissionBody.Link]()
         if let isrc { links.append(.init(platform: "isrc", externalID: isrc)) }
@@ -444,7 +562,7 @@ actor LyssnaService {
         )
         let reply: LyricsHTTP.Reply
         do {
-            reply = try await accountRequest("/v1/submissions", method: "POST", body: json(input))
+            reply = try await accountRequest("/v1/submissions", method: "POST", body: json(input), delegation: delegation)
         } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
             throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
         }
@@ -455,6 +573,9 @@ actor LyssnaService {
         guard let result = try? reply.decode(SubmissionReply.self),
               ["approved", "pending"].contains(result.status) else {
             throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        if let delegation, let submitter = result.submitterID, submitter != delegation.account.id {
+            throw LyricsServiceError.unavailable("Lyssna reported a different submitter. Check the submission before sending again.")
         }
         let title = result.songTitle ?? song.title
         let approved = result.status == "approved"
@@ -511,17 +632,21 @@ actor LyssnaService {
     }
 
     private func accountRequest(
-        _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil
+        _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
+        delegation: LyssnaDelegation? = nil
     ) async throws -> LyricsHTTP.Reply {
         let revision = accountRevision
+        let query = query + (delegation.map { [$0.query] } ?? [])
         var token = try await accessToken()
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-        var reply = try await api(path, query: query, method: method, body: body, accessToken: token, account: revision)
+        var reply = try await api(path, query: query, method: method, body: body, accessToken: token,
+                                  account: revision, delegation: delegation)
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         if reply.status == 401 && Self.problem(reply)?.error == "unauthorized" {
             token = try await accessToken(rejected: token)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-            reply = try await api(path, query: query, method: method, body: body, accessToken: token, account: revision)
+            reply = try await api(path, query: query, method: method, body: body, accessToken: token,
+                                  account: revision, delegation: delegation)
             guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
         }
         return reply
@@ -568,13 +693,14 @@ actor LyssnaService {
 
     private func api(
         _ path: String, query: [URLQueryItem] = [], method: String = "GET", body: Data? = nil,
-        accessToken: String? = nil, account: Int? = nil
+        accessToken: String? = nil, account: Int? = nil, delegation: LyssnaDelegation? = nil
     ) async throws -> LyricsHTTP.Reply {
         let revision = projectRevision
         let isApple = query.contains { $0.name == "source" && $0.value == "apple_music" }
         try requireProject(isApple: isApple)
         let installation = try await installationID()
         try checkRevision(project: revision, account: account)
+        if let delegation, activeDelegation() != delegation { throw LyricsServiceError.staleConfiguration }
         let reply = try await send(path, query: query, method: method, body: body,
                                    installation: installation, accessToken: accessToken)
         try checkRevision(project: revision, account: account)
@@ -583,6 +709,7 @@ actor LyssnaService {
         if registeredInstallation == installation { registeredInstallation = nil }
         let replacement = try await installationID()
         try checkRevision(project: revision, account: account)
+        if let delegation, activeDelegation() != delegation { throw LyricsServiceError.staleConfiguration }
         let retried = try await send(path, query: query, method: method, body: body,
                                      installation: replacement, accessToken: accessToken)
         try checkRevision(project: revision, account: account)
@@ -860,13 +987,14 @@ actor LyssnaService {
 
     private struct ProfileReply: Decodable {
         struct User: Decodable {
+            var id: UUID?
             var username: String
             var role: String?
             var reputation: Int?
             var emailVerified: Bool?
 
             enum CodingKeys: String, CodingKey {
-                case username, role, reputation, emailVerified = "email_verified"
+                case id, username, role, reputation, emailVerified = "email_verified"
             }
         }
         struct Tier: Decodable { var name: String?; var level: Int? }
@@ -908,8 +1036,9 @@ actor LyssnaService {
     private struct SubmissionReply: Decodable {
         var status: String
         var songTitle: String?
+        var submitterID: UUID?
 
-        enum CodingKeys: String, CodingKey { case status, songTitle = "song_title" }
+        enum CodingKeys: String, CodingKey { case status, songTitle = "song_title", submitterID = "submitter_id" }
     }
 }
 

@@ -3,6 +3,7 @@ import SwiftUI
 struct LyssnaNotificationsScreen: View {
     let service: LyssnaService
     let staff: Bool
+    var delegation: LyssnaDelegation?
     @State private var entries = [LyssnaNotification]()
     @State private var unread = 0
     @State private var cursor: UUID?
@@ -13,6 +14,7 @@ struct LyssnaNotificationsScreen: View {
     var body: some View {
         LyssnaList {
             LyssnaSection(unread > 0 ? "Notifications · \(unread) unread" : "Notifications") {
+                if let delegation { Text("Viewing \(delegation.account.username)’s notifications").font(.caption) }
                 if busy, entries.isEmpty {
                     ProgressView("Loading notifications")
                 } else if entries.isEmpty {
@@ -20,7 +22,11 @@ struct LyssnaNotificationsScreen: View {
                 } else {
                     ForEach(entries) { entry in
                         HStack(alignment: .center) {
-                            if let id = entry.payload?.submissionID {
+                            if let id = entry.payload?.submissionID, let delegation {
+                                NavigationLink {
+                                    DelegatedSubmissionScreen(service: service, delegation: delegation, id: id)
+                                } label: { label(entry) }
+                            } else if let id = entry.payload?.submissionID {
                                 NavigationLink {
                                     NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification)
                                 } label: { label(entry) }
@@ -29,7 +35,7 @@ struct LyssnaNotificationsScreen: View {
                             } else {
                                 label(entry)
                             }
-                            if !entry.read {
+                            if !entry.read && delegation == nil {
                                 Button("Mark as read", systemImage: "checkmark") {
                                     markRead([entry.id])
                                 }
@@ -86,7 +92,7 @@ struct LyssnaNotificationsScreen: View {
         busy = true
         defer { busy = false }
         do {
-            let page = try await service.notifications(before: before, for: before == nil ? nil : accountRevision)
+            let page = try await service.notifications(before: before, for: before == nil ? nil : accountRevision, as: delegation)
             try Task.checkCancellation()
             if before == nil {
                 entries = page.entries

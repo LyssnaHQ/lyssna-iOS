@@ -572,6 +572,7 @@ private struct LyricFilesView: View {
         let song: Song
         let document: LyricDocument
         let filename: String
+        let delegation: LyssnaDelegation?
     }
 
     init(session: LyssnaSession, onClose: (() -> Void)? = nil) {
@@ -683,7 +684,8 @@ private struct LyricFilesView: View {
 
     private var prompt: LyssnaPrompt? {
         if let submission {
-            return LyssnaPrompt(title: "Submit lyrics to Lyssna?",
+            let title = submission.delegation.map { "Submit lyrics as \($0.account.username)?" } ?? "Submit lyrics to Lyssna?"
+            return LyssnaPrompt(title: title,
                                 message: "\(submission.filename) · \(submission.song.displayName)",
                                 button: "Submit", cancel: "Cancel") { submit(submission) }
         }
@@ -743,7 +745,10 @@ private struct LyricFilesView: View {
                 notice = "Choose a TTML file with line or word timing."
                 return
             }
-            submission = FileSubmission(song: song, document: document, filename: url.lastPathComponent)
+            Task {
+                let delegation = await session.service.activeDelegation()
+                submission = FileSubmission(song: song, document: document, filename: url.lastPathComponent, delegation: delegation)
+            }
         } catch {
             notice = error.localizedDescription
         }
@@ -756,7 +761,7 @@ private struct LyricFilesView: View {
         Task {
             defer { submitting = false }
             do {
-                let result = try await session.service.submit(upload.document, for: upload.song)
+                let result = try await session.service.submit(upload.document, for: upload.song, as: upload.delegation)
                 if result.approved { session.refreshCommunityLyrics(for: upload.song) }
                 notice = result.message
             } catch {
