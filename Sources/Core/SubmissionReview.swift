@@ -99,11 +99,13 @@ struct ReviewTimeline: Decodable, Sendable {
         var note: String?
         var avatar: String?
         var at: String?
+        var actorID: UUID?
 
         enum CodingKeys: String, CodingKey {
             case kind, note, at
             case commentID = "comment_id", author = "actor_name"
             case avatar = "avatar_url"
+            case actorID = "actor_id"
         }
     }
 
@@ -143,16 +145,20 @@ struct ReviewMessage: Identifiable {
     let date: Date?
     let avatar: URL?
     let decision: String?
+    var reviewerID: UUID?
 
     static func thread(_ comments: [ReviewComment], decisions: [ReviewTimeline.Event],
                        submission: ReviewSubmission) -> [Self] {
         var notes = decisions
         if notes.isEmpty, let note = submission.decisionNote, !note.stripped.isEmpty {
-            notes = [.init(kind: submission.status, note: note, at: submission.decidedAt)]
+            notes = [.init(kind: submission.status, note: note, at: submission.decidedAt, actorID: submission.decidedBy)]
         }
         let messages = notes.enumerated().map { index, note in
-            Self(id: "decision-\(index)", author: note.author, body: note.note ?? "", date: parse(note.at),
-                 avatar: CreditPortrait.url(note.avatar), decision: note.kind)
+            let matchesLatest = note.kind == submission.status && note.at != nil &&
+                parse(note.at) == parse(submission.decidedAt) && note.note == submission.decisionNote
+            return Self(id: "decision-\(index)", author: note.author, body: note.note ?? "", date: parse(note.at),
+                        avatar: CreditPortrait.url(note.avatar), decision: note.kind,
+                        reviewerID: note.actorID ?? (matchesLatest ? submission.decidedBy : nil))
         } + comments.map { comment in
             Self(id: comment.id.uuidString, author: comment.author, body: comment.body, date: parse(comment.createdAt),
                  avatar: comment.author == nil ? nil : CreditPortrait.url(comment.avatar), decision: nil)
@@ -168,6 +174,24 @@ struct ReviewMessage: Identifiable {
         guard let value else { return nil }
         return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ??
             (try? Date.ISO8601FormatStyle().parse(value))
+    }
+}
+
+struct ReviewProfile: Decodable, Sendable {
+    let username: String
+    let avatar: String?
+
+    enum CodingKeys: String, CodingKey {
+        case username
+        case avatar = "avatar_url"
+    }
+
+    var link: URL? {
+        let name = username.stripped
+        guard !name.isEmpty, name != ".", name != "..",
+              let component = name.addingPercentEncoding(withAllowedCharacters: .alphanumerics.union(CharacterSet(charactersIn: "-._~")))
+        else { return nil }
+        return URL(string: "https://lyssna.org/u/\(component)")
     }
 }
 

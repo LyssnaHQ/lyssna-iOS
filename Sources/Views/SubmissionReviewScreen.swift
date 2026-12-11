@@ -323,6 +323,8 @@ struct SubmissionDetailScreen: View {
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
     @State private var decisions = [ReviewTimeline.Event]()
+    @State private var reviewers = [UUID: ReviewProfile]()
+    @State private var reviewerPage: CreditPage?
     @State private var linkPolicy: ReviewLinkPolicy?
     @State private var account: Int?
     @State private var lock: SubmissionLock?
@@ -411,7 +413,7 @@ struct SubmissionDetailScreen: View {
             if reviewing, submission.awaitingReview, account != nil { reviewControls }
             if let pendingCorrection { savedCorrectionControls(pendingCorrection) }
             LyssnaSection("Review conversation") {
-                ForEach(ReviewMessage.thread(comments, decisions: decisions, submission: submission)) { message in
+                ForEach(conversation) { message in
                     conversationRow(message)
                 }
                 if account != nil {
@@ -504,11 +506,29 @@ struct SubmissionDetailScreen: View {
         }
         .lyssnaPrompt(prompt) { prompt = nil }
         .modifier(SubmissionNoticeModifier(notice: $decisionNotice))
+        .sheet(item: $reviewerPage) { page in CreditPageBrowser(url: page.url) }
+        .task(id: reviewerIDs) {
+            for id in reviewerIDs where reviewers[id] == nil {
+                let reviewer = await service.publicReviewer(id)
+                guard !Task.isCancelled else { return }
+                if let reviewer { reviewers[id] = reviewer }
+            }
+        }
+    }
+
+    private var conversation: [ReviewMessage] {
+        ReviewMessage.thread(comments, decisions: decisions, submission: submission)
+    }
+
+    private var reviewerIDs: [UUID] {
+        var seen = Set<UUID>()
+        return Array(conversation.reversed().compactMap(\.reviewerID).filter { seen.insert($0).inserted }.prefix(12))
     }
 
     private func conversationRow(_ message: ReviewMessage) -> some View {
-        HStack(alignment: .top, spacing: 9) {
-            AsyncImage(url: message.avatar) { image in
+        let reviewer = message.reviewerID.flatMap { reviewers[$0] }
+        return HStack(alignment: .top, spacing: 9) {
+            AsyncImage(url: message.avatar ?? CreditPortrait.url(reviewer?.avatar)) { image in
                 image.resizable().scaledToFill()
             } placeholder: {
                 Image(systemName: "person.crop.circle.fill")
@@ -518,8 +538,15 @@ struct SubmissionDetailScreen: View {
             .clipShape(.circle)
             .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
-                Text(message.author ?? (message.decision == nil ? "Lyssna member" : "Reviewer"))
-                    .font(.caption.weight(.semibold))
+                let name = reviewer?.username.stripped ?? message.author ?? (message.decision == nil ? "Lyssna member" : "Reviewer")
+                if let url = reviewer?.link {
+                    Button { reviewerPage = CreditPage(url: url) } label: {
+                        Label(name, systemImage: "arrow.up.right").font(.caption.weight(.semibold))
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Text(name).font(.caption.weight(.semibold))
+                }
                 if let decision = message.decision {
                     Text(decision.replacingOccurrences(of: "_", with: " ").capitalized)
                         .font(.caption.weight(.medium))
@@ -714,7 +741,7 @@ struct SubmissionDetailScreen: View {
             if let decisionFile { try? SubmissionDrafts.save(nil as SubmissionDecisionDraft?, to: decisionFile) }
             if let note = decided.decisionNote, !note.stripped.isEmpty,
                !decisions.contains(where: { $0.at == decided.decidedAt && $0.kind == decided.status && $0.note == note }) {
-                decisions.append(.init(kind: decided.status, note: note, at: decided.decidedAt))
+                decisions.append(.init(kind: decided.status, note: note, at: decided.decidedAt, actorID: decided.decidedBy))
             }
             lock = nil
             if decided.status == "approved" { session?.reload(clearSavedLookups: true) }

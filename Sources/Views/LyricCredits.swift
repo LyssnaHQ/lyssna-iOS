@@ -319,12 +319,12 @@ private struct ContributorSheet: View {
     }
 }
 
-private struct CreditPage: Identifiable {
+struct CreditPage: Identifiable {
     let url: URL
     var id: URL { url }
 }
 
-private struct CreditPageBrowser: UIViewControllerRepresentable {
+struct CreditPageBrowser: UIViewControllerRepresentable {
     let url: URL
 
     func makeUIViewController(context: Context) -> SFSafariViewController {

@@ -574,6 +574,12 @@ actor LyssnaService {
         return try reply.decode(ReviewSubmission.self)
     }
 
+    func publicReviewer(_ id: UUID) async -> ReviewProfile? {
+        guard let reply = try? await lookup("/v1/users/\(id.uuidString.lowercased())"),
+              let profile = try? reply.decode(ReviewProfile.self), !profile.username.stripped.isEmpty else { return nil }
+        return profile
+    }
+
     func reviewTrackURI(for submission: ReviewSubmission, account: Int) async throws -> String? {
         guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         func uri(_ links: [SubmissionLink]?) -> String? {
