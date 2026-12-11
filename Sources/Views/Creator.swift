@@ -70,6 +70,8 @@ struct CreatorScreen: View {
     @State private var importAudio = false
     @State private var showExport = false
     @State private var export: LyssnaFile?
+    @State private var exportFormat: TimedLyricFormat?
+    @State private var showingExportFormats = false
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
     @State private var notice: String?
@@ -323,8 +325,20 @@ struct CreatorScreen: View {
         .fileImporter(isPresented: $showImport, allowedContentTypes: importAudio ? [.audio] : lyricTypes) { result in
             Task { await readFile(result) }
         }
-        .fileExporter(isPresented: $showExport, document: export, contentType: .xml, defaultFilename: song?.title ?? "Timed Lyrics") { result in
+        .fileExporter(isPresented: $showExport, document: export, contentType: exportFormat?.contentType ?? .xml,
+                      defaultFilename: exportFilename) { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
+        }
+        .confirmationDialog("Export timed lyrics", isPresented: $showingExportFormats, titleVisibility: .visible) {
+            Button("TTML") { exportLyrics() }
+            if document.timing != .text, !document.instrumental {
+                Button("LRC") { exportLyrics(as: .lrc) }
+                if document.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) {
+                    ForEach(TimedLyricFormat.allCases.filter { $0 != .lrc }) { format in
+                        Button(format.title) { exportLyrics(as: format) }
+                    }
+                }
+            }
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
         .modifier(CreatorRecordingExport(request: $recordingExport))
@@ -1430,11 +1444,8 @@ struct CreatorScreen: View {
                 guard let result = outputDocument() else { return }
                 UIPasteboard.general.string = LyricFiles.ttml(result, song: song)
             }.disabled(!document.usable)
-            creatorAction("Export TTML", "square.and.arrow.up") {
-                guard let result = outputDocument() else { return }
-                export = LyssnaFile(Data(LyricFiles.ttml(result, song: song).utf8))
-                showExport = true
-            }.disabled(!document.usable)
+            creatorAction("Export lyrics", "square.and.arrow.up") { showingExportFormats = true }
+                .disabled(!document.usable)
             if !session.preview, review == nil {
                 creatorAction("Submit to Lyssna", "paperplane") {
                     guard outputDocument() != nil else { return }
@@ -2160,10 +2171,32 @@ struct CreatorScreen: View {
                 activeTake = nil
                 useLocalAudio = true
             } else {
-                let data = try externalData(url, maxBytes: 8_000_000)
-                replace(with: try LyricFiles.parse(data, duration: duration))
+                let data = try externalData(url, maxBytes: LyricFiles.byteLimit)
+                replace(with: try LyricFiles.parse(data, duration: duration, filename: url.lastPathComponent))
             }
         } catch { notice = error.localizedDescription }
+    }
+
+    private var exportFilename: String {
+        let title = song?.title ?? "Timed Lyrics"
+        return exportFormat.map { "\(title).\($0.rawValue)" } ?? title
+    }
+
+    private func exportLyrics(as format: TimedLyricFormat? = nil) {
+        guard let result = outputDocument() else { return }
+        let text: String
+        if let format {
+            guard let formatted = format.write(result) else {
+                notice = "No timed lyrics can be exported as \(format.title)."
+                return
+            }
+            text = formatted
+        } else {
+            text = LyricFiles.ttml(result, song: song)
+        }
+        exportFormat = format
+        export = LyssnaFile(Data(text.utf8))
+        showExport = true
     }
 
     private func togglePlayback() {

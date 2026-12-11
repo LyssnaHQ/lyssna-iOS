@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LyssnaFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.xml, .json, .plainText, .png]
+    static let readableContentTypes = lyricTypes + [.png]
     var data: Data
 
     init(_ data: Data) { self.data = data }
@@ -1065,7 +1065,12 @@ private struct SettingsTransferScreen: View {
     }
 }
 
-let lyricTypes: [UTType] = [.xml, .plainText, .json] + ["ttml", "lrc"].compactMap { UTType(filenameExtension: $0) }
+let lyricTypes: [UTType] = [.xml, .plainText, .json] + ["ttml"].compactMap { UTType(filenameExtension: $0) }
+    + TimedLyricFormat.allCases.map(\.contentType)
+
+extension TimedLyricFormat {
+    var contentType: UTType { UTType(filenameExtension: rawValue, conformingTo: .plainText) ?? .plainText }
+}
 
 func externalData(_ url: URL, maxBytes: Int) throws -> Data {
     let accessed = url.startAccessingSecurityScopedResource()

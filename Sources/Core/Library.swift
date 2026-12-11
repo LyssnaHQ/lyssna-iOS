@@ -231,7 +231,7 @@ final class LyricLibrary: ObservableObject {
     }
 
     func load(_ data: Data, name: String, for song: Song, scope: ImportScope) throws {
-        let document = try LyricFiles.parse(data, duration: song.duration)
+        let document = try LyricFiles.parse(data, duration: song.duration, filename: name)
         switch scope {
         case .temporary:
             temporary = (song.uri, document)
@@ -339,7 +339,7 @@ final class LyricLibrary: ObservableObject {
             let name = url.lastPathComponent
             do {
                 let data = try Self.readFile(url, byteLimit: LyricFiles.byteLimit)
-                let document = try LyricFiles.parse(data)
+                let document = try LyricFiles.parse(data, filename: name)
                 guard let song = match(document, filename: name, candidates: candidates) else {
                     result.issues.append(BulkImportIssue(name: name, reason: LibraryError.unknownTrack.localizedDescription, file: url))
                     continue
@@ -359,8 +359,8 @@ final class LyricLibrary: ObservableObject {
         guard let uri = track.spotifyTrackURI else { throw LibraryError.invalidSpotifyTrack }
         let data = try Self.readFile(file, byteLimit: LyricFiles.byteLimit)
         let known = candidates.first { $0.uri == uri } ?? persistent[uri]?.song
-        let document = try LyricFiles.parse(data, duration: known?.duration ?? 0)
         let name = file.lastPathComponent
+        let document = try LyricFiles.parse(data, duration: known?.duration ?? 0, filename: name)
         let song = known ?? inferredSong(uri: uri, document: document, filename: name)
         try store([entry(for: song, document: document, name: name, original: data)])
     }

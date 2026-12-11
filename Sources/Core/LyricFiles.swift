@@ -24,7 +24,8 @@ enum LyricFiles {
     private static let lrcLineTag = try! NSRegularExpression(pattern: #"\[(\d+:\d{2}(?:[.:]\d+)?)\]"#)
     private static let lrcWordTag = try! NSRegularExpression(pattern: #"<(\d+:\d{2}(?:[.:]\d+)?)>"#)
 
-    static func parse(_ data: Data, duration: TimeInterval = 0, source: LyricSource = .local) throws -> LyricDocument {
+    static func parse(_ data: Data, duration: TimeInterval = 0, source: LyricSource = .local,
+                      filename: String? = nil) throws -> LyricDocument {
         guard data.count <= byteLimit else { throw LyricFileError.tooLarge }
         let prefix = Array(data.prefix(4))
         let encoding: String.Encoding
@@ -49,7 +50,10 @@ enum LyricFiles {
         let text = decoded.trimmingCharacters(in: CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "\u{FEFF}")))
         guard !text.utf8.contains(0) else { throw LyricFileError.invalidText }
         let result: LyricDocument
-        if text.hasPrefix("<") {
+        if let filename, let format = TimedLyricFormat(rawValue: URL(fileURLWithPath: filename).pathExtension.lowercased()),
+           format != .lrc {
+            result = format.read(text, duration: duration, origin: source)
+        } else if text.hasPrefix("<") {
             guard text.range(of: "<!DOCTYPE", options: .caseInsensitive) == nil else { throw LyricFileError.invalidTTML }
             result = try TTML.read(data, duration: duration, source: source)
         } else if text.hasPrefix("{") && text.range(of: #""lines"\s*:"#, options: .regularExpression) != nil {
