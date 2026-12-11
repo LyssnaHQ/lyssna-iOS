@@ -250,6 +250,23 @@ final class LyricLibrary: ObservableObject {
 
     func drafts(for song: Song) -> [LyricDraft] { (try? readDrafts(for: song)) ?? [] }
 
+    func creatorBeat(for song: Song) -> CreatorBeat? {
+        let url = draftURL(for: song).deletingPathExtension().appendingPathExtension("beat")
+        guard let data = try? Data(contentsOf: url), let beat = try? JSONDecoder().decode(CreatorBeat.self, from: data),
+              CreatorBeat.range.contains(beat.bpm), beat.anchor.isFinite else { return nil }
+        return beat
+    }
+
+    func saveCreatorBeat(_ beat: CreatorBeat?, for song: Song) throws {
+        let url = draftURL(for: song).deletingPathExtension().appendingPathExtension("beat")
+        if let beat {
+            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try JSONEncoder().encode(beat).write(to: url, options: .atomic)
+        } else if FileManager.default.fileExists(atPath: url.path) {
+            try FileManager.default.removeItem(at: url)
+        }
+    }
+
     func removeDraft(_ id: UUID, for song: Song) throws {
         let versions = try readDrafts(for: song)
         guard versions.contains(where: { $0.id == id }) else { return }

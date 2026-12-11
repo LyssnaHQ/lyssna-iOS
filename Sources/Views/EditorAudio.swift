@@ -6,6 +6,7 @@ import SwiftUI
     private(set) var name: String?
     private(set) var playing = false
     private(set) var waveform: AudioAnalysis?
+    private(set) var sourceVersion = 0
     private var player: AVAudioPlayer?
     private var copy: URL?
     private var analysis: Task<AudioAnalysis?, Never>?
@@ -69,6 +70,20 @@ import SwiftUI
         waveform = nil
         if let copy { try? FileManager.default.removeItem(at: copy) }
         copy = nil
+        sourceVersion &+= 1
+    }
+
+    func findTempos() async throws -> [CreatorTempoAnalysis.Candidate] {
+        guard let file = copy else { return [] }
+        let version = sourceVersion
+        let task = Task.detached(priority: .userInitiated) { try CreatorTempoAnalysis.read(file) }
+        let result = try await withTaskCancellationHandler {
+            try await task.value
+        } onCancel: {
+            task.cancel()
+        }
+        guard sourceVersion == version else { return [] }
+        return result
     }
 
     nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
@@ -139,6 +154,9 @@ struct EditorWaveform: View {
     let analysis: AudioAnalysis
     let spectrogram: Bool
     let progress: Double
+    var beat: CreatorBeat?
+    var timeSpan: ClosedRange<TimeInterval>?
+    var subdivision = 1
 
     var body: some View {
         Canvas { context, size in
@@ -161,6 +179,9 @@ struct EditorWaveform: View {
                     context.fill(Path(roundedRect: rect, cornerRadius: width / 3), with: .color(LyssnaColor.accent.opacity(0.72)))
                 }
             }
+            if let beat, let timeSpan {
+                beatGrid(beat, in: timeSpan, subdividing: subdivision, size: size, context: context)
+            }
             let x = CGFloat(min(max(progress, 0), 1)) * size.width
             context.stroke(Path { path in
                 path.move(to: CGPoint(x: x, y: 0))
@@ -172,4 +193,21 @@ struct EditorWaveform: View {
         .clipShape(.rect(cornerRadius: 9))
         .accessibilityLabel(spectrogram ? "Spectrogram" : "Waveform")
     }
+}
+
+private func beatGrid(_ beat: CreatorBeat, in range: ClosedRange<TimeInterval>, subdividing division: Int,
+                      size: CGSize, context: GraphicsContext) {
+    let duration = range.upperBound - range.lowerBound
+    guard duration.isFinite, duration > 0, size.width > 0, CreatorBeat.range.contains(beat.bpm) else { return }
+    let spacing = beat.period / Double(max(1, division))
+    let step = spacing * max(1, ceil(duration * 6 / Double(size.width) / spacing))
+    var second = beat.anchor + ceil((range.lowerBound - beat.anchor) / step) * step
+    var path = Path()
+    while second <= range.upperBound {
+        let x = (second - range.lowerBound) / duration * size.width
+        path.move(to: CGPoint(x: x, y: 0))
+        path.addLine(to: CGPoint(x: x, y: size.height))
+        second += step
+    }
+    context.stroke(path, with: .color(.white.opacity(0.35)), lineWidth: 1)
 }

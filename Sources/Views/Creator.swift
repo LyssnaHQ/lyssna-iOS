@@ -22,6 +22,11 @@ struct CreatorScreen: View {
     @State private var useLocalAudio = false
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
+    @State private var editorBeat: CreatorBeat?
+    @State private var beatDivision = 1
+    @State private var snapToBeat = false
+    @State private var metronomeEnabled = false
+    @State private var metronome = CreatorMetronome()
     @State private var scrub: Double?
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
@@ -84,6 +89,11 @@ struct CreatorScreen: View {
     private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
     private var lyricTime: TimeInterval { max(0, elapsed - document.offset) }
+    private var markedLyricTime: TimeInterval {
+        guard snapToBeat, let editorBeat else { return lyricTime }
+        let upperLimit = duration > 0 ? duration : 604_800
+        return max(0, editorBeat.snapped(elapsed, dividing: beatDivision, duration: upperLimit) - document.offset)
+    }
     private var timingLimit: TimeInterval { duration > 0 ? min(604_800, max(0, duration - document.offset)) : 604_800 }
     private var selectedIndex: Int? { document.lines.firstIndex { $0.id == selected } }
 
@@ -142,6 +152,22 @@ struct CreatorScreen: View {
         .task(id: session.playback.song?.uri) { start() }
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
+        }
+        .onChange(of: editorBeat) { _, beat in
+            guard let song else { return }
+            do { try session.library.saveCreatorBeat(beat, for: song) }
+            catch { notice = error.localizedDescription }
+        }
+        .task(id: MetronomePlan(beat: editorBeat, enabled: metronomeEnabled && live && !capture.isActive && scenePhase == .active,
+                                source: audio.sourceVersion &+ audioSeekRevision)) {
+            guard let editorBeat, metronomeEnabled, live, !capture.isActive else { return }
+            metronome.stop()
+            defer { metronome.stop() }
+            while !Task.isCancelled && scenePhase == .active {
+                let delay = metronome.update(position: elapsed, beat: editorBeat,
+                                             rate: useLocalAudio ? Double(audio.rate) : session.playback.rate)
+                try? await Task.sleep(for: .seconds(delay))
+            }
         }
         .onChange(of: capture.failure) { _, failure in
             if let failure { finishCapture(play: false); notice = failure }
@@ -236,6 +262,7 @@ struct CreatorScreen: View {
                 trackHeader(song)
                 playbackSourceNotice
                 audioOptions
+                tempoControls
                 playbackTimeline
             }
             LyssnaSection("Start from") { inputActions }
@@ -260,6 +287,7 @@ struct CreatorScreen: View {
                         DisclosureGroup {
                             audioOptions
                         } label: { Label("Audio source", systemImage: "waveform") }
+                        tempoControls
                         DisclosureGroup { inputActions } label: { Label("Start from", systemImage: "doc.badge.plus") }
                     }
                     lineList
@@ -476,11 +504,11 @@ struct CreatorScreen: View {
                 .disabled(!canSeek || !word.hasOnset)
             DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
-                    editWordTime(line.id, index: index, boundary: .start, value: lyricTime, exact: true)
+                    editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime, exact: true)
                 }
                 .disabled(!canControl)
                 Button("End at playhead", systemImage: "flag.checkered") {
-                    editWordTime(line.id, index: index, boundary: .end, value: lyricTime, exact: true)
+                    editWordTime(line.id, index: index, boundary: .end, value: markedLyricTime, exact: true)
                 }
                 .disabled(!canControl)
                 Button("Clear piece timing", systemImage: "eraser", role: .destructive) {
@@ -592,7 +620,9 @@ struct CreatorScreen: View {
             VStack(spacing: 4) {
                 if useLocalAudio, let analysis = audio.waveform {
                     EditorWaveform(analysis: analysis, spectrogram: spectrogram,
-                                   progress: audio.duration > 0 ? (time - audioOffset) / audio.duration : 0)
+                                   progress: audio.duration > 0 ? (time - audioOffset) / audio.duration : 0,
+                                   beat: editorBeat, timeSpan: audioOffset...(audioOffset + audio.duration),
+                                   subdivision: beatDivision)
                 }
                 if transportDuration > 0 {
                     StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
@@ -625,6 +655,18 @@ struct CreatorScreen: View {
                 .disabled(!canControl)
             }
         }
+    }
+
+    private var tempoControls: some View {
+        CreatorTempoControls(audio: audio, elapsed: { elapsed }, playing: live, audioOffset: activeTake?.offset ?? 0,
+                             sourceVersion: audio.sourceVersion &+ audioSeekRevision, beat: $editorBeat,
+                             subdivision: $beatDivision, snap: $snapToBeat, click: $metronomeEnabled)
+    }
+
+    private struct MetronomePlan: Equatable {
+        let beat: CreatorBeat?
+        let enabled: Bool
+        let source: Int
     }
 
     private func actions(maxHeight: CGFloat) -> some View {
@@ -738,6 +780,7 @@ struct CreatorScreen: View {
     private func start() {
         guard song == nil, let current = session.playback.song else { return }
         song = current
+        editorBeat = session.library.creatorBeat(for: current)
         takes = CreatorTake.takes(for: current)
         document = session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument()
         select(document.lines.first)
@@ -803,11 +846,11 @@ struct CreatorScreen: View {
     }
 
     private func markStart() {
-        if let selected { editLineTime(selected, .start, value: lyricTime) }
+        if let selected { editLineTime(selected, .start, value: markedLyricTime) }
     }
 
     private func markEnd() {
-        if let selected { editLineTime(selected, .end, value: lyricTime) }
+        if let selected { editLineTime(selected, .end, value: markedLyricTime) }
     }
 
     private func lineTime(_ line: LyricLine, _ boundary: Boundary) -> Binding<Double> {
@@ -865,7 +908,7 @@ struct CreatorScreen: View {
         guard let line = document.lines.firstIndex(where: { $0.id == id }) else { return }
         var words = document.lines[line].words
         guard let index = nextCapture(in: words) else { return }
-        let mark = lyricTime
+        let mark = markedLyricTime
         let ending = words[index].awaitsEnd
         guard setBoundary(ending ? .end : .start, at: mark, index: index, words: &words, exact: true) else {
             notice = "Move the playhead between the neighboring piece times."
@@ -1099,8 +1142,9 @@ struct CreatorScreen: View {
         if useLocalAudio {
             audio.seek(position - audioOffset)
             audioSeekRevision &+= 1
-        } else if matchesHost, !session.playback.seek(position) {
-            notice = "Spotify seeking is unavailable."
+        } else if matchesHost {
+            if session.playback.seek(position) { audioSeekRevision &+= 1 }
+            else { notice = "Spotify seeking is unavailable." }
         }
     }
 
