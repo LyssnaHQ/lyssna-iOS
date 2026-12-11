@@ -484,7 +484,7 @@ struct CreatorScreen: View {
         .disabled(!matchesHost || session.document == nil)
         Button("Import lyrics", systemImage: "doc.badge.plus") { importAudio = false; showImport = true }
         Button("Paste text", systemImage: "clipboard") {
-            pastedLyrics = document.lines.map(\.text).joined(separator: "\n")
+            pastedLyrics = CreatorLyricText.format(document.lines)
             showTextEditor = true
         }
     }
@@ -754,8 +754,7 @@ struct CreatorScreen: View {
         }
         let text = rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
         let clipboard = session.creatorClipboard
-        let copies = clipboard?.text == text ? clipboard?.lines ?? [] :
-            text.split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.map { LyricLine(text: String($0)) }
+        let copies = clipboard?.text == text ? clipboard?.lines ?? [] : CreatorLyricText.parse(text)
         guard !copies.isEmpty else { return }
         guard copies.count <= remaining else {
             notice = "Creator can hold up to 2,000 lines."
@@ -1448,7 +1447,7 @@ struct CreatorScreen: View {
         tourAction = nil
         switch action {
         case .paste:
-            pastedLyrics = document.lines.map(\.text).joined(separator: "\n")
+            pastedLyrics = CreatorLyricText.format(document.lines)
             showTextEditor = true
         case .audio:
             guard !capture.isActive, !loadingAudio else { return }
@@ -1465,22 +1464,38 @@ struct CreatorScreen: View {
 
     private var pasteSheet: some View {
         NavigationStack {
-            TextEditor(text: $pastedLyrics)
+            VStack(alignment: .leading, spacing: 7) {
+                Text("Use [Verse] for a section, (words) for backing vocals, v2: for a second singer, or | to split syllables.")
+                    .font(.footnote)
+                    .foregroundStyle(.secondary)
+                TextEditor(text: $pastedLyrics)
                 .font(.system(.body, design: .monospaced))
                 .scrollContentBackground(.hidden)
                 .padding(11)
                 .background(LyssnaSurface.field, in: .rect(cornerRadius: LyssnaSurface.corner))
+            }
                 .padding(20)
                 .lyssnaPage("Paste lyrics", close: { showTextEditor = false }) {
-                    Button("Use text") {
-                        let lines = pastedLyrics.split(whereSeparator: \.isNewline).map { LyricLine(text: String($0)) }
-                        replace(with: LyricDocument(lines: lines))
-                        showTextEditor = false
-                    }
+                    Button("Use text", action: applyPastedLyrics)
                     .buttonStyle(LyssnaButtonStyle(primary: true))
                     .disabled(pastedLyrics.stripped.isEmpty)
                 }
         }
+    }
+
+    private func applyPastedLyrics() {
+        if pastedLyrics == CreatorLyricText.format(document.lines) {
+            showTextEditor = false
+            return
+        }
+        guard pastedLyrics.utf8.count <= 1_000_000 else { return }
+        let lines = CreatorLyricText.parse(pastedLyrics, bareSections: false)
+        guard !lines.isEmpty, lines.count <= 2_000 else { return }
+        var updated = document
+        updated.lines = CreatorLyricText.preservingTimings(lines, from: document.lines)
+        updated.instrumental = false
+        replace(with: updated)
+        showTextEditor = false
     }
 
     private var previewSheet: some View {
