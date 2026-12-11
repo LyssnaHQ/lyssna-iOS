@@ -507,7 +507,7 @@ private struct LyricRow: View, Equatable {
     private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
     private var font: Font { (reviewing ? .inter : settings.effectiveLyricFont).sized(points, weight: line.backing ? .semibold : .bold) }
 
-    private var accent: Color { reviewing || !settings.showSingerColors ? .white : LyssnaColor.singer(line.singer) }
+    private var accent: Color { reviewing || settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white }
     private var reading: String { line.romanization }
     private var style: LyricAnimatorStyle {
         LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,
@@ -533,7 +533,9 @@ private struct LyricRow: View, Equatable {
 
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
-            if settings.showSectionHeaders, let section = line.section, !section.isEmpty {
+            if reviewing {
+                ReviewVocalLabels(line: line)
+            } else if settings.showSectionHeaders, let section = line.section, !section.isEmpty {
                 Text(section)
                     .font(settings.effectiveInterfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
@@ -590,5 +592,27 @@ private struct LyricRow: View, Equatable {
         if settings.effects.contains(.romanization) { parts.append(reading) }
         if settings.effects.contains(.translations) { parts.append(line.translation) }
         return parts.filter { !$0.isEmpty }.joined(separator: ". ")
+    }
+}
+
+struct ReviewVocalLabels: View {
+    let line: LyricLine
+    @Environment(\.lyssnaInterfaceFont) private var font
+
+    var body: some View {
+        let singers = Singer.allCases.filter { singer in
+            line.singer == singer || line.words.contains { $0.singer == singer }
+        }
+        if line.section?.isEmpty == false || line.backing || singers.contains(where: { $0 != .lead }) {
+            HStack(spacing: 6) {
+                if let section = line.section, !section.isEmpty { Text(section).foregroundStyle(.secondary) }
+                if line.backing { Text("Backing vocals").foregroundStyle(.secondary) }
+                ForEach(singers) { singer in
+                    Text(singer.title).foregroundStyle(LyssnaColor.singer(singer))
+                }
+            }
+            .font(font.styled(.caption, size: 12, weight: .semibold))
+            .accessibilityElement(children: .combine)
+        }
     }
 }

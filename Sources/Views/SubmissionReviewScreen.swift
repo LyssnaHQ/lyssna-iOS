@@ -900,6 +900,7 @@ struct SubmissionDetailScreen: View {
                 LyssnaSection(submission.songTitle) {
                     ForEach(preview.lines) { line in
                         VStack(alignment: .leading, spacing: 4) {
+                            if reviewing { ReviewVocalLabels(line: line) }
                             if document.timing != .text {
                                 Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                             }

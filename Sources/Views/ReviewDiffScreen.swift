@@ -16,6 +16,11 @@ struct ReviewDiffScreen: View {
                         Text(diff.changes.map(\.rawValue).joined(separator: " · "))
                             .foregroundStyle(.secondary)
                     }
+                    if diff.offsetChanged {
+                        Text("Lyric offset \(timestamp(diff.earlierOffset)) → \(timestamp(diff.submittedOffset))")
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
                     Toggle("Include unchanged lines", isOn: $showUnchanged)
                 } header: {
                     Text(title)
@@ -50,6 +55,10 @@ struct ReviewDiffScreen: View {
                 Text("Start \(timestamp(start)) to \(timestamp(end))")
                     .font(.caption.monospacedDigit())
                     .foregroundStyle(.secondary)
+            }
+            if row.changes.contains(.sections) || row.changes.contains(.singers) || row.changes.contains(.backing) {
+                if let before = row.before { ReviewVocalLabels(line: before) }
+                if let after = row.after { ReviewVocalLabels(line: after) }
             }
             if !row.changes.isEmpty {
                 Text(row.changes.map(\.rawValue).joined(separator: " · "))

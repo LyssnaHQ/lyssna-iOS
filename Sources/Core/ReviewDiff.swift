@@ -4,6 +4,7 @@ struct ReviewDiff: Sendable {
     enum Change: String, CaseIterable, Sendable {
         case lyrics = "Lyrics"
         case timing = "Timing"
+        case offset = "Lyric offset"
         case syllables = "Syllables"
         case sections = "Sections"
         case singers = "Singers"
@@ -24,9 +25,14 @@ struct ReviewDiff: Sendable {
 
     let rows: [Row]
     let truncated: Bool
+    let earlierOffset: TimeInterval
+    let submittedOffset: TimeInterval
+
+    var offsetChanged: Bool { abs(earlierOffset - submittedOffset) >= 0.000_5 }
 
     var changes: [Change] {
-        let all = Set(rows.flatMap(\.changes))
+        var all = Set(rows.flatMap(\.changes))
+        if offsetChanged { all.insert(.offset) }
         return Change.allCases.filter(all.contains)
     }
 
@@ -66,7 +72,7 @@ struct ReviewDiff: Sendable {
                 column += 1
             }
         }
-        return ReviewDiff(rows: result, truncated: truncated)
+        return ReviewDiff(rows: result, truncated: truncated, earlierOffset: earlier.offset, submittedOffset: submitted.offset)
     }
 
     private static func differences(_ a: LyricLine, _ b: LyricLine) -> [Change] {
