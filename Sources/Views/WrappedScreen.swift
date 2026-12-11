@@ -292,10 +292,13 @@ struct WrappedScreen: View {
                     Text([song.title, song.artists].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 19, weight: .medium))
                 }
+            } else if let ranking = story.ranking {
+                lines(Array(ranking.introduction.prefix(8)))
+                rankedEntries(ranking.entries.prefix(5), interactive: false)
             } else {
                 lines(Array((story.lines ?? []).prefix(8)))
             }
-            if story.timeMachine == nil, let tracks = story.songs {
+            if story.timeMachine == nil, story.ranking == nil, let tracks = story.songs {
                 ForEach(Array(tracks.prefix(5).enumerated()), id: \.offset) { _, item in
                     Text([item.title, item.artists].compactMap { $0 }.joined(separator: " · "))
                         .font(.system(size: 19, weight: .medium))
@@ -328,7 +331,7 @@ struct WrappedScreen: View {
                     .frame(height: 290)
             } else if let video = story.videoURL {
                 WrappedVideoPlayer(url: video).aspectRatio(16 / 9, contentMode: .fit)
-            } else if story.timeMachine == nil, artistPack == nil, let artwork = story.artwork {
+            } else if story.timeMachine == nil, story.ranking == nil, artistPack == nil, let artwork = story.artwork {
                 image(artwork, alt: story.pictures?.first?.alt).frame(maxHeight: 320)
             }
             if let summary = story.summary, !summary.stripped.isEmpty, story.quiz == nil || answer != nil {
@@ -342,6 +345,9 @@ struct WrappedScreen: View {
             if let timeline = story.timeMachine {
                 lines(timeline.introduction(for: yearIndex))
                 yearTimeline(timeline, accent: color(story.accent) ?? LyssnaColor.accent)
+            } else if let ranking = story.ranking, artistPack == nil, !story.hasListeningPlaceScene {
+                lines(ranking.introduction)
+                rankedEntries(ranking.entries.prefix(30), interactive: true)
             } else {
                 lines(story.lines)
             }
@@ -362,7 +368,7 @@ struct WrappedScreen: View {
                 }
             }
             if !story.hasListeningPlaceScene, story.timeMachine == nil, artistPack == nil {
-                tracks(story.songs ?? story.scene?.tracks ?? [])
+                if story.ranking == nil { tracks(story.songs ?? story.scene?.tracks ?? []) }
                 if story.quiz == nil, story.videoURL == nil, recap?.campaignClip(at: index) == nil,
                    let track = recap?.soundtrack(at: index) { soundtrackButton(track) }
             }
@@ -381,6 +387,43 @@ struct WrappedScreen: View {
         .frame(maxWidth: .infinity)
         .foregroundStyle(.white)
         .tint(color(story.accent) ?? LyssnaColor.accent)
+    }
+
+    private func rankedEntries(_ entries: ArraySlice<WrappedRecap.Ranking.Entry>, interactive: Bool) -> some View {
+        ForEach(Array(entries.enumerated()), id: \.offset) { _, entry in
+            let active = soundtrack != nil && soundtrack?.uri == entry.song?.uri
+            let content = HStack(alignment: .top, spacing: 12) {
+                Text("#\(entry.rank)").font(.callout.weight(.bold).monospacedDigit())
+                    .frame(minWidth: 32, alignment: .leading)
+                if interactive, let artwork = WrappedRecap.media(entry.artwork) {
+                    image(artwork, alt: nil).frame(width: 48, height: 48)
+                }
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(entry.title).font(.headline)
+                    if let subtitle = entry.subtitle { Text(subtitle).font(.subheadline) }
+                    if let note = entry.note { Text(note).font(.footnote).foregroundStyle(.secondary) }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+            }
+            if interactive, let song = entry.song,
+               (song.link != nil && playback.playTrack != nil) || WrappedRecap.media(song.preview) != nil {
+                Button {
+                    if active { stopSoundtrack() }
+                    else { playStoryTrack(song) }
+                } label: {
+                    HStack {
+                        content
+                        Image(systemName: active ? "stop.fill" : "play.fill").accessibilityHidden(true)
+                    }
+                    .frame(minHeight: 44)
+                    .contentShape(.rect)
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint(active ? "Stops soundtrack" : "Plays soundtrack")
+            } else {
+                content
+            }
+        }
     }
 
     private func selectedYear(in timeline: WrappedRecap.TimeMachine) -> WrappedRecap.TimeMachine.Entry {

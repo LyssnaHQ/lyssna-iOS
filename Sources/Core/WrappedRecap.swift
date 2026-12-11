@@ -63,6 +63,7 @@ struct WrappedRecap: Decodable, Equatable {
         var save: Playlist?
         var cards: [Pack.Card]?
         private(set) var timeMachine: TimeMachine?
+        private(set) var ranking: Ranking?
 
         enum CodingKeys: String, CodingKey {
             case id, label, summary, background, accent, number, texture, lines, facts, songs, pictures, tiers
@@ -122,7 +123,12 @@ struct WrappedRecap: Decodable, Equatable {
         mutating func normalize() {
             if id.lowercased().hasPrefix("listening-age"), quiz == nil { restoreListeningAgeQuiz() }
             if id.lowercased().hasPrefix("minutes-listened"), number != nil { restoreListeningTiers() }
-            if let lines { timeMachine = TimeMachine(lines: lines, pictures: pictures ?? [], songs: songs ?? []) }
+            if let lines {
+                timeMachine = TimeMachine(lines: lines, pictures: pictures ?? [], songs: songs ?? [])
+                if timeMachine == nil, quiz == nil, !id.hasPrefix("summary") {
+                    ranking = Ranking(storyID: id, lines: lines, pictures: pictures ?? [], songs: songs ?? [])
+                }
+            }
         }
 
         private mutating func restoreListeningAgeQuiz() {
@@ -170,6 +176,69 @@ struct WrappedRecap: Decodable, Equatable {
             guard tags.count >= 2 else { return }
             tiers = Array(tags)
             self.lines = Array(lines.prefix(header + 1)) + lines.dropFirst(header + 1 + tags.count)
+        }
+    }
+
+    struct Ranking: Equatable {
+        struct Entry: Equatable {
+            let rank: Int
+            let title: String
+            let artwork: String?
+            let song: Track?
+            var subtitle: String?
+            var note: String?
+        }
+
+        let introduction: [Line]
+        let entries: [Entry]
+
+        init?(storyID: String, lines: [Line], pictures: [Picture], songs: [Track]) {
+            let playlistHeading = #/(?:your\s+)?top playlists/#.ignoresCase()
+            let isPlaylists = storyID.firstMatch(of: #/^top-playlists?(?:-|$)/#.ignoresCase()) != nil ||
+                lines.contains { $0.text.stripped.wholeMatch(of: playlistHeading) != nil }
+            var content: [Line] = []
+            var ranks: [Int: Int] = [:]
+            let source = Array(lines.prefix(80))
+            for (index, line) in source.enumerated() {
+                if let rank = line.text.stripped.wholeMatch(of: #/#?([1-9][0-9]?)/#), let number = Int(rank.1),
+                   source.indices.contains(index + 1), source[index + 1].size == 17 {
+                    ranks[content.count] = number
+                } else {
+                    content.append(line)
+                }
+            }
+            let starts = content.indices.filter { index in
+                let line = content[index]
+                return line.size == 17 && !line.text.stripped.isEmpty &&
+                    !(isPlaylists && line.text.stripped.wholeMatch(of: playlistHeading) != nil)
+            }
+            guard starts.count >= (isPlaylists ? 1 : 3), let first = starts.first else { return nil }
+            introduction = Array(content[..<first])
+            var entries: [Entry] = []
+            let tracks = Dictionary(grouping: songs, by: { $0.title.stripped })
+            for (index, start) in starts.enumerated() {
+                let title = content[start].text.stripped
+                let matches = tracks[title] ?? []
+                let song = Set(matches.map(\.uri)).count == 1 ? matches.first : nil
+                let namedImage = pictures.first { $0.alt?.stripped == title }?.url
+                let artwork = song?.image ?? namedImage ?? (pictures.count == starts.count ? pictures[index].url : nil)
+                var entry = Entry(rank: ranks[start] ?? index + 1, title: title, artwork: artwork, song: song)
+                let end = starts.indices.contains(index + 1) ? starts[index + 1] : content.count
+                var notes: [String] = []
+                for line in content[(start + 1)..<end] {
+                    let text = line.text.stripped
+                    guard !text.isEmpty else { continue }
+                    if entry.subtitle == nil && (text == song?.artists || text.split(whereSeparator: \.isWhitespace).count <= 6) {
+                        entry.subtitle = text
+                    } else {
+                        notes.append(text)
+                    }
+                }
+                entry.subtitle = entry.subtitle ?? song?.artists
+                entry.note = notes.isEmpty ? nil : notes.joined(separator: " ")
+                entries.append(entry)
+            }
+            self.entries = entries.sorted { $0.rank < $1.rank }
         }
     }
 
