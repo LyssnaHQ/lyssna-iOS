@@ -28,15 +28,21 @@ struct LyricReader: View {
             let timed = document.timing != .text
             let reading = timing.prepare(document.lines, timed: timed)
             let focusTime = time + (reviewing ? 0 : settings.followLead)
+            let followsPlayback = timed && following && settings.follow
+            let scrollSample = timing.followSample(for: reading.revision, position: time, focusTime: focusTime,
+                                                   frame: frame, following: followsPlayback)
             let foreground = timed ? reading.activeLead(at: time) : nil
             let lead = timed ? reading.lead(at: focusTime) : nil
-            let activeGap = timed && !reviewing ? reading.gaps.last { $0.includesAnimation(at: time) } : nil
-            let destination: ReaderTarget? = if let activeGap, time < activeGap.end {
+            let activeGap = timed && !reviewing ? reading.gaps.last {
+                $0.includesAnimation(at: scrollSample.position)
+            } : nil
+            let scrollTarget: ReaderTarget? = if !followsPlayback {
+                nil
+            } else if let activeGap, scrollSample.position < activeGap.end {
                 .countdown(activeGap.nextID)
             } else {
-                lead.map { .lyric(reading.lines[$0].id) }
+                reading.lead(at: scrollSample.focusTime).map { .lyric(reading.lines[$0].id) }
             }
-            let scrollTarget = following && settings.follow ? destination : nil
             let canResume = timed && settings.follow && !following && reading.hasActiveLine(onScreen: visibleLines, at: time)
             let spacing = reviewing || inCard || settings.compactLyrics ? 14.0 : 23.0
 
@@ -50,7 +56,7 @@ struct LyricReader: View {
                                 if let gap = item.gap {
                                     VStack(spacing: 0) {
                                         if gap.nextID == activeGap?.nextID {
-                                            countdown(gap)
+                                            countdown(gap, at: scrollSample.position)
                                         }
                                     }
                                     .allowsHitTesting(false)
@@ -82,6 +88,7 @@ struct LyricReader: View {
                         if timed { following = false }
                     })
                     .mask { readerMask(timed: timed) }
+                    .onChange(of: scrollSample, initial: true) { _, sample in timing.lastFollowSample = sample }
                     .onChange(of: scrollTarget, initial: true) { before, next in
                         guard let next else { return }
                         let jump = before.flatMap { reading.targetIndices[$0] }.map { old in
@@ -154,10 +161,10 @@ struct LyricReader: View {
         }
     }
 
-    private func countdown(_ gap: ReaderGap) -> some View {
+    private func countdown(_ gap: ReaderGap, at position: TimeInterval) -> some View {
         let trailing = settings.lyricAlignment == .trailing ||
             (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
-        return CountdownDots(gap: gap, time: time, frame: frame, simple: settings.simpleLyrics,
+        return CountdownDots(gap: gap, time: position, frame: frame, simple: settings.simpleLyrics,
                              fontSize: settings.fontSize, inCard: inCard)
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
     }
@@ -189,7 +196,10 @@ struct LyricReader: View {
             : 0
         Group {
             if let seek, timed {
-                Button { seek(line.start) } label: { row.contentShape(Rectangle()) }
+                Button {
+                    timing.lineSeekUntil = ProcessInfo.processInfo.systemUptime + 0.75
+                    seek(line.start)
+                } label: { row.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
                     .hoverEffect(.highlight, isEnabled: settings.showLyricHover)
                     .accessibilityLabel(Text(verbatim: line.text))
@@ -336,6 +346,12 @@ private struct ReaderGap {
 }
 
 private final class ReaderTiming {
+    struct FollowSample: Equatable {
+        let revision: Int
+        let position: TimeInterval
+        let focusTime: TimeInterval
+    }
+
     struct Item: Identifiable {
         let id: ReaderTarget
         let index: Int
@@ -343,6 +359,7 @@ private final class ReaderTiming {
     }
 
     struct Prepared {
+        let revision: Int
         var lines: [LyricLine]
         var ends: [TimeInterval]
         var nextMarkerStarts: [TimeInterval?]
@@ -385,6 +402,18 @@ private final class ReaderTiming {
     }
 
     private var current: Prepared?
+    var lastFollowSample: FollowSample?
+    var lineSeekUntil: TimeInterval = 0
+
+    func followSample(for revision: Int, position: TimeInterval, focusTime: TimeInterval,
+                      frame: TimeInterval, following: Bool) -> FollowSample {
+        if following, let lastFollowSample, lastFollowSample.revision == revision, frame >= lineSeekUntil {
+            let rewind = lastFollowSample.position - position
+            // Keep the scroll target while word animation follows the actual playback clock.
+            if rewind > 0, rewind <= 1.5 { return lastFollowSample }
+        }
+        return FollowSample(revision: revision, position: position, focusTime: focusTime)
+    }
 
     func prepare(_ lines: [LyricLine], timed: Bool) -> Prepared {
         if let current, current.lines == lines, current.timed == timed { return current }
@@ -421,7 +450,8 @@ private final class ReaderTiming {
             priorEnd = max(priorEnd, ends[index])
         }
         let leadSingers = Dictionary(lines.filter { !$0.backing }.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
-        let prepared = Prepared(lines: lines, ends: ends, nextMarkerStarts: nextMarkerStarts, items: items,
+        let prepared = Prepared(revision: (current?.revision ?? 0) &+ 1, lines: lines, ends: ends,
+                                nextMarkerStarts: nextMarkerStarts, items: items,
                                 gaps: gaps, targetIndices: targets, leadSingers: leadSingers,
                                 duet: lines.contains { $0.singer == .duet && !$0.backing }, timed: timed)
         current = prepared
