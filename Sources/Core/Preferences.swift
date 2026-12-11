@@ -89,6 +89,7 @@ struct LyssnaSettings: Codable, Equatable {
     var motionPresets = [String: MotionPreset]()
     var declutter: Set<DeclutterItem> = [.homePromos, .homePreviews, .playerExtras, .playerAssistant, .searchPreviews]
     var cleanLinks = true
+    var spotifyShareActions = true
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
@@ -193,6 +194,7 @@ struct LyssnaSettings: Codable, Equatable {
         motionPresets = value(.motionPresets, motionPresets)
         declutter = value(.declutter, declutter)
         cleanLinks = value(.cleanLinks, cleanLinks)
+        spotifyShareActions = value(.spotifyShareActions, spotifyShareActions)
         reviewer = value(.reviewer, reviewer)
         normalize()
     }
@@ -284,6 +286,9 @@ final class LyssnaPreferences: ObservableObject {
         }
         if defaults.object(forKey: "Lyssna.cleanLinks") as? Bool != settings.cleanLinks {
             defaults.set(settings.cleanLinks, forKey: "Lyssna.cleanLinks")
+        }
+        if defaults.object(forKey: "Lyssna.spotifyShareActions") as? Bool != settings.spotifyShareActions {
+            defaults.set(settings.spotifyShareActions, forKey: "Lyssna.spotifyShareActions")
         }
     }
 }

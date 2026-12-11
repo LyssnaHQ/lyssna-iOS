@@ -1180,9 +1180,103 @@ static void pasteItems(id board, SEL selector, NSArray *items, NSDictionary *opt
 
 typedef id (*ShareInitializer)(__attribute__((ns_consumed)) id, SEL, id, id) __attribute__((ns_returns_retained));
 
+@interface LyssnaShareCopy : UIActivity
+@property (nonatomic, copy) NSString *key;
+@property (nonatomic, copy) NSString *title;
+@property (nonatomic, copy) NSString *symbol;
+@property (nonatomic, copy) NSString *value;
+- (instancetype)initWithKey:(NSString *)key title:(NSString *)title symbol:(NSString *)symbol value:(NSString *)value;
+@end
+
+@implementation LyssnaShareCopy
+- (instancetype)initWithKey:(NSString *)key title:(NSString *)title symbol:(NSString *)symbol value:(NSString *)value {
+    self = [super init];
+    if (self) {
+        _key = [key copy];
+        _title = [title copy];
+        _symbol = [symbol copy];
+        _value = [value copy];
+    }
+    return self;
+}
++ (UIActivityCategory)activityCategory { return UIActivityCategoryAction; }
+- (UIActivityType)activityType { return [@"org.lyssna.copy." stringByAppendingString:self.key]; }
+- (NSString *)activityTitle { return self.title; }
+- (UIImage *)activityImage { return [UIImage systemImageNamed:self.symbol]; }
+- (BOOL)canPerformWithActivityItems:(NSArray *)activityItems { return self.value.length > 0; }
+- (void)performActivity {
+    UIPasteboard.generalPasteboard.string = self.value;
+    [self activityDidFinish:YES];
+}
+@end
+
+static NSURL *spotifyShareTarget(NSArray *items) {
+    static NSSet<NSString *> *kinds;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{
+        kinds = [NSSet setWithArray:@[@"track", @"artist", @"album", @"playlist", @"show", @"episode", @"audiobook", @"user"]];
+    });
+    NSURL *target = nil;
+    for (id item in items) {
+        NSURL *url = nil;
+        if ([item isKindOfClass:NSURL.class]) url = item;
+        else if ([item isKindOfClass:NSString.class]) url = [NSURL URLWithString:item];
+        if (![url.scheme.lowercaseString isEqualToString:@"https"] ||
+            ![url.host.lowercaseString isEqualToString:@"open.spotify.com"] ||
+            url.user || url.password || url.port) continue;
+        NSArray<NSString *> *parts = url.pathComponents;
+        if (parts.count < 3 || parts.count > 4) continue;
+        NSString *kind = parts[parts.count - 2];
+        NSString *identifier = parts.lastObject;
+        if (![kinds containsObject:kind] || [identifier rangeOfString:@"^[A-Za-z0-9_-]{1,100}$" options:NSRegularExpressionSearch].location == NSNotFound) continue;
+        if (![kind isEqualToString:@"user"] && identifier.length != 22) continue;
+        if (parts.count == 4 && ![parts[1] hasPrefix:@"intl-"]) continue;
+        NSURL *canonical = [NSURL URLWithString:[NSString stringWithFormat:@"https://open.spotify.com/%@/%@", kind, identifier]];
+        if (target && ![target isEqual:canonical]) return nil;
+        target = canonical;
+    }
+    return target;
+}
+
+static NSArray<UIActivity *> *spotifyShareActivities(NSArray *items, NSArray *existing) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    if ([defaults objectForKey:@"Lyssna.spotifyShareActions"] && ![defaults boolForKey:@"Lyssna.spotifyShareActions"]) return existing;
+    NSURL *target = spotifyShareTarget(items);
+    if (!target) return existing;
+
+    NSMutableArray<UIActivity *> *activities = [existing mutableCopy] ?: [NSMutableArray array];
+    [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"clean-link" title:@"Copy Clean Spotify Link"
+                                                     symbol:@"link" value:target.absoluteString]];
+    NSString *kind = target.pathComponents[1];
+    NSString *identifier = target.lastPathComponent;
+    if (![kind isEqualToString:@"user"]) {
+        NSString *embed = [NSString stringWithFormat:@"<iframe src=\"https://open.spotify.com/embed/%@/%@\" width=\"100%%\" height=\"152\" allow=\"autoplay; clipboard-write; encrypted-media; fullscreen; picture-in-picture\" loading=\"lazy\"></iframe>", kind, identifier];
+        [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"embed" title:@"Copy Spotify Embed Code" symbol:@"chevron.left.forwardslash.chevron.right" value:embed]];
+    }
+    if (![kind isEqualToString:@"track"]) return activities;
+
+    [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"track-id" title:@"Copy Track ID" symbol:@"number" value:identifier]];
+    NSDictionary *playing = NSThread.isMainThread ? currentTrack : nil;
+    NSString *trackURI = [@"spotify:track:" stringByAppendingString:identifier];
+    if ([playing[@"uri"] isEqualToString:trackURI]) {
+        NSString *title = playing[@"title"];
+        NSString *artist = playing[@"artist"];
+        if (title.length && artist.length) {
+            NSString *name = [NSString stringWithFormat:@"%@ - %@", title, artist];
+            [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"song" title:@"Copy Song Name and Artist" symbol:@"music.note" value:name]];
+        }
+        NSString *isrc = [[playing[@"isrc"] stringByReplacingOccurrencesOfString:@"-" withString:@""] uppercaseString];
+        if (isrc.length && [isrc rangeOfString:@"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$" options:NSRegularExpressionSearch].location != NSNotFound) {
+            [activities addObject:[[LyssnaShareCopy alloc] initWithKey:@"isrc" title:@"Copy ISRC" symbol:@"barcode" value:isrc]];
+        }
+    }
+    return activities;
+}
+
 static id shareSheet(__attribute__((ns_consumed)) id object, SEL selector, NSArray *items, NSArray *activities)
     __attribute__((ns_returns_retained)) {
-    return ((ShareInitializer)originalShareInit)(object, selector, cleanLinks() ? cleanItems(items, NO) : items, activities);
+    return ((ShareInitializer)originalShareInit)(object, selector, cleanLinks() ? cleanItems(items, NO) : items,
+                                                 spotifyShareActivities(items, activities));
 }
 
 #pragma mark - Stock lyrics

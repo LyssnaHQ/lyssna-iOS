@@ -329,6 +329,7 @@ struct SettingsScreen: View {
             }
             LyssnaSection("Sharing") {
                 Toggle("Clean Spotify links", isOn: $preferences.values.cleanLinks)
+                Toggle("Show copy actions in Spotify share sheets", isOn: $preferences.values.spotifyShareActions)
             }
         }
         .lyssnaPage("Declutter")
