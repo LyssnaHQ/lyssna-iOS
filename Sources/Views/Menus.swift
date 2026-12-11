@@ -91,6 +91,7 @@ struct SettingsScreen: View {
         case .timing: timing
         case .sources: sources
         case .library: LyricFilesView(session: session)
+        case .storage: StoredDataScreen(session: session)
         case .declutter: declutter
         case .connect: ConnectSettingsScreen()
         case .account: LyssnaAccountScreen(session: session)
@@ -102,6 +103,7 @@ struct SettingsScreen: View {
     private enum SettingsPage: String, CaseIterable, Identifiable {
         case appearance = "Appearance", timing = "Timing and review", sources = "Sources"
         case library = "Lyrics library", declutter = "Spotify declutter"
+        case storage = "Manage stored data"
         case connect = "Spotify Connect"
         case account = "Account and providers", transfer = "Settings transfer"
         case wrapped = "Wrapped"
@@ -113,6 +115,7 @@ struct SettingsScreen: View {
             case .timing: return "metronome"
             case .sources: return "square.stack"
             case .library: return "folder"
+            case .storage: return "internaldrive"
             case .declutter: return "line.3.horizontal.decrease"
             case .connect: return "hifispeaker"
             case .account: return "person.crop.circle"

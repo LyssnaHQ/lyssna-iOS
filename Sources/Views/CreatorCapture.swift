@@ -9,6 +9,10 @@ struct CreatorTake: Equatable, Identifiable {
 
     var id: URL { url }
     var size: Int { (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0 }
+    var date: Date {
+        let name = url.lastPathComponent.split(separator: "_").first.flatMap { Double($0) } ?? 0
+        return Date(timeIntervalSince1970: name / 1_000)
+    }
 
     static func directory(for song: Song) -> URL {
         let key = SHA256.hash(data: Data(song.uri.utf8)).map { String(format: "%02x", $0) }.joined()
@@ -20,7 +24,11 @@ struct CreatorTake: Equatable, Identifiable {
     }
 
     static func takes(for song: Song) -> [CreatorTake] {
-        let files = (try? FileManager.default.contentsOfDirectory(at: directory(for: song),
+        takes(in: directory(for: song))
+    }
+
+    static func takes(in directory: URL) -> [CreatorTake] {
+        let files = (try? FileManager.default.contentsOfDirectory(at: directory,
                          includingPropertiesForKeys: nil, options: .skipsHiddenFiles)) ?? []
         return files.compactMap { url -> CreatorTake? in
             let fields = url.deletingPathExtension().lastPathComponent.split(separator: "_")
@@ -28,6 +36,17 @@ struct CreatorTake: Equatable, Identifiable {
                   let timestamp = Int64(fields[0]), timestamp > 0, let offset = Int(fields[1]), offset >= 0 else { return nil }
             return CreatorTake(url: url, offset: Double(offset) / 1_000)
         }.sorted { $0.url.lastPathComponent > $1.url.lastPathComponent }
+    }
+
+    static func storage() -> [(song: Song?, take: CreatorTake)] {
+        let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
+                         options: .skipsHiddenFiles)) ?? []
+        return folders.flatMap { folder -> [(Song?, CreatorTake)] in
+            guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return [] }
+            let data = try? Data(contentsOf: folder.appending(path: "Song.json"))
+            let song = data.flatMap { try? JSONDecoder().decode(Song.self, from: $0) }
+            return takes(in: folder).map { (song, $0) }
+        }.sorted { $0.take.date > $1.take.date }
     }
 }
 
@@ -110,6 +129,8 @@ struct CreatorTake: Equatable, Identifiable {
         defer { try? FileManager.default.removeItem(at: file) }
         let folder = CreatorTake.directory(for: song)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let metadata = try JSONEncoder().encode(song)
+        try metadata.write(to: folder.appending(path: "Song.json"), options: .atomic)
         let firstSampleOffset = startOffset + max(0, firstSampleClock - startClock)
         let start = Int(max(0, min(firstSampleOffset, 604_800)) * 1_000)
         let clock = Int64((Date().timeIntervalSince1970 * 1_000).rounded())

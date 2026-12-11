@@ -1,0 +1,77 @@
+import SwiftUI
+
+struct StoredDataScreen: View {
+    let session: LyssnaSession
+    @State private var recordings = [Recording]()
+    @State private var prompt: LyssnaPrompt?
+
+    private struct Recording: Identifiable {
+        var song: Song?
+        var take: CreatorTake
+        var id: URL { take.url }
+    }
+
+    var body: some View {
+        LyssnaList {
+            LyssnaSection("Creator audio") {
+                LabeledContent("Stored recordings", value: recordings.count.formatted())
+                LabeledContent("Disk usage", value: byteCount(recordings.reduce(0) { $0 + $1.take.size }))
+                ForEach(recordings) { recording in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(recording.song?.displayName ?? "Spotify recording").font(.subheadline.weight(.semibold))
+                        Text(recordingDetail(recording.take)).font(.caption).foregroundStyle(.secondary)
+                        HStack {
+                            ShareLink(item: recording.take.url) {
+                                Label("Export", systemImage: "square.and.arrow.up")
+                            }
+                            Spacer()
+                            Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete([recording]) }
+                        }
+                        .buttonStyle(.borderless)
+                    }
+                    .padding(.vertical, 3)
+                }
+                if recordings.count > 1 {
+                    Button("Delete all recordings", systemImage: "trash", role: .destructive) { confirmDelete(recordings) }
+                }
+            }
+            LyssnaSection("Lyrics data") {
+                NavigationLink("Saved lyrics") { LyricFilesScreen(session: session) }
+                Button("Clear lyric provider cache", systemImage: "tray") { session.reload(clearSavedLookups: true) }
+            }
+        }
+        .lyssnaPage("Manage stored data")
+        .task { refresh() }
+        .refreshable { refresh() }
+        .lyssnaPrompt(prompt) { prompt = nil }
+    }
+
+    private func refresh() {
+        recordings = CreatorTake.storage().map { Recording(song: $0.song, take: $0.take) }
+    }
+
+    private func byteCount(_ value: Int) -> String {
+        ByteCountFormatter.string(fromByteCount: Int64(value), countStyle: .file)
+    }
+
+    private func recordingDetail(_ take: CreatorTake) -> String {
+        let date = take.date.formatted(.dateTime.month(.abbreviated).day().year())
+        return "\(date) · \(clockText(take.offset)) · \(byteCount(take.size))"
+    }
+
+    private func confirmDelete(_ selected: [Recording]) {
+        let title = selected.count > 1 ? "Delete all saved recordings?" : "Delete saved recording?"
+        prompt = LyssnaPrompt(title: title, message: byteCount(selected.reduce(0) { $0 + $1.take.size }),
+                              button: "Delete", cancel: "Cancel", destructive: true) {
+            var failures = 0
+            for recording in selected {
+                do { try FileManager.default.removeItem(at: recording.take.url) }
+                catch { failures += 1 }
+            }
+            refresh()
+            if failures > 0 {
+                prompt = LyssnaPrompt(title: "Couldn’t delete recordings", message: "\(failures) recordings could not be removed.")
+            }
+        }
+    }
+}
