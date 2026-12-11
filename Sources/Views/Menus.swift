@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LyssnaFile: FileDocument {
-    static let readableContentTypes: [UTType] = [.xml, .json, .plainText]
+    static let readableContentTypes: [UTType] = [.xml, .json, .plainText, .png]
     var data: Data
 
     init(_ data: Data) { self.data = data }
@@ -232,7 +232,7 @@ struct SettingsScreen: View {
     private func confirmReset(data: Bool) {
         settingsPrompt = LyssnaPrompt(
             title: data ? "Reset settings and lyrics data?" : "Restore default settings?",
-            message: data ? "Deletes saved lyric files, Creator drafts, recordings, and animator presets from this device."
+            message: data ? "Deletes saved lyric files, Creator drafts, recordings, Wrapped recaps, and animator presets from this device."
                           : "Restores Lyssna preferences and Spotify controls. Saved lyrics, drafts, and presets stay available.",
             button: "Reset", cancel: "Cancel", destructive: data
         ) {

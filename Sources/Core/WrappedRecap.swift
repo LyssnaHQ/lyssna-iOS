@@ -40,6 +40,12 @@ struct WrappedRecap: Decodable, Equatable {
         var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
         var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
         var artistCards: [Pack.Card] { cards ?? pack?.cards ?? [] }
+        var duration: TimeInterval {
+            if let milliseconds = scene?.video?.ms ?? video?.ms, (1_000...120_000).contains(milliseconds) {
+                return milliseconds / 1_000
+            }
+            return 12
+        }
     }
 
     struct Line: Decodable, Equatable {
@@ -76,7 +82,10 @@ struct WrappedRecap: Decodable, Equatable {
         var link: URL? { uri.spotifyCatalogLink(kind: "track") }
     }
 
-    struct Video: Decodable, Equatable { var url: String? }
+    struct Video: Decodable, Equatable {
+        var url: String?
+        var ms: Double?
+    }
     struct Scene: Decodable, Equatable { var video: Video?; var tracks: [Track]? }
     struct Playlist: Decodable, Equatable {
         var uri: String
@@ -132,6 +141,29 @@ struct WrappedRecap: Decodable, Equatable {
     }
 
     static let byteLimit = 1_048_576
+    private static var cacheURL: URL {
+        URL.applicationSupportDirectory.appending(path: "Lyssna/Wrapped", directoryHint: .isDirectory)
+            .appending(path: "recap.json")
+    }
+
+    static func restore() throws -> Self? {
+        guard FileManager.default.fileExists(atPath: cacheURL.path) else { return nil }
+        let handle = try FileHandle(forReadingFrom: cacheURL)
+        defer { try? handle.close() }
+        return try parse(handle.read(upToCount: byteLimit + 1) ?? Data())
+    }
+
+    static func save(_ data: Data) throws -> Self {
+        let recap = try parse(data)
+        let folder = cacheURL.deletingLastPathComponent()
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        try data.write(to: cacheURL, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        return recap
+    }
+
+    static func removeSaved() throws {
+        if FileManager.default.fileExists(atPath: cacheURL.path) { try FileManager.default.removeItem(at: cacheURL) }
+    }
 
     static func parse(_ data: Data) throws -> WrappedRecap {
         guard data.count <= byteLimit,

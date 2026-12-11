@@ -3,6 +3,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct WrappedScreen: View {
+    @Environment(\.openURL) private var openURL
+    @Environment(\.scenePhase) private var phase
     @State private var recap: WrappedRecap?
     @State private var index = 0
     @State private var importing = false
@@ -11,8 +13,14 @@ struct WrappedScreen: View {
     @State private var player: AVPlayer?
     @State private var playingPreview = false
     @State private var playingStories = false
+    @State private var removing = false
+    @State private var exporting = false
+    @State private var exportedStory: LyssnaFile?
 
-    private var story: WrappedRecap.Story? { recap?.stories[index] }
+    private var story: WrappedRecap.Story? {
+        guard let recap, recap.stories.indices.contains(index) else { return nil }
+        return recap.stories[index]
+    }
 
     var body: some View {
         Group {
@@ -28,9 +36,7 @@ struct WrappedScreen: View {
                 LyssnaList {
                     LyssnaSection("Spotify Wrapped") {
                         Button("Import Lyssna recap", systemImage: "square.and.arrow.down") { importing = true }
-                        Link(destination: LyricsHTTP.url(host: "www.spotify.com", path: "/wrapped/")) {
-                            Label("Open Spotify Wrapped", systemImage: "arrow.up.right")
-                        }
+                        Button("Open Spotify Wrapped", systemImage: "arrow.up.right", action: openSpotifyWrapped)
                     }
                 }
             }
@@ -39,9 +45,14 @@ struct WrappedScreen: View {
             if recap != nil {
                 Menu {
                     Button("Import another recap", systemImage: "square.and.arrow.down") { importing = true }
+                    if let story {
+                        Button("Export story image", systemImage: "photo", action: { export(story) })
+                    }
                     Button(playingStories ? "Pause stories" : "Play stories", systemImage: playingStories ? "pause" : "play") {
                         playingStories.toggle()
                     }
+                    Button("Open Spotify Wrapped", systemImage: "arrow.up.right", action: openSpotifyWrapped)
+                    Button("Delete saved recap", systemImage: "trash", role: .destructive) { removing = true }
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 44, height: 44).accessibilityLabel("Wrapped options")
                 }
@@ -51,7 +62,7 @@ struct WrappedScreen: View {
             do {
                 let url = try result.get()
                 let data = try externalData(url, maxBytes: WrappedRecap.byteLimit)
-                let imported = try WrappedRecap.parse(data)
+                let imported = try WrappedRecap.save(data)
                 index = 0
                 recap = imported
                 resetPlayback()
@@ -59,14 +70,31 @@ struct WrappedScreen: View {
                 notice = error.localizedDescription
             }
         }
-        .task(id: StoryClock(index: index, enabled: playingStories)) {
-            guard playingStories, story?.quiz == nil, story?.videoURL == nil else { return }
-            try? await Task.sleep(for: .seconds(12))
+        .fileExporter(isPresented: $exporting, document: exportedStory, contentType: .png, defaultFilename: "Wrapped Story") { result in
+            if case .failure(let error) = result { notice = error.localizedDescription }
+        }
+        .task {
+            guard recap == nil else { return }
+            do { recap = try WrappedRecap.restore() }
+            catch { notice = error.localizedDescription }
+        }
+        .task(id: StoryClock(index: index, enabled: playingStories && phase == .active)) {
+            guard playingStories, phase == .active, let story, story.quiz == nil, story.videoURL == nil else { return }
+            try? await Task.sleep(for: .seconds(story.duration))
             guard !Task.isCancelled else { return }
             if let recap, index + 1 < recap.stories.count { move(1) }
             else { playingStories = false }
         }
+        .onChange(of: phase) { _, phase in
+            if phase != .active {
+                player?.pause()
+                playingPreview = false
+            }
+        }
         .onDisappear { resetPlayback() }
+        .confirmationDialog("Delete saved Wrapped recap?", isPresented: $removing, titleVisibility: .visible) {
+            Button("Delete", role: .destructive, action: deleteRecap)
+        }
         .lyssnaNotice("Wrapped", message: $notice)
     }
 
@@ -79,17 +107,23 @@ struct WrappedScreen: View {
         HStack {
             Button { move(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .accessibilityLabel("Previous story")
+                .keyboardShortcut(.leftArrow, modifiers: [])
                 .disabled(index == 0)
             Spacer()
             Text("\(index + 1) of \(recap?.stories.count ?? 1)").font(.footnote.monospacedDigit())
             Spacer()
             Button { move(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
                 .accessibilityLabel("Next story")
+                .keyboardShortcut(.rightArrow, modifiers: [])
                 .disabled(index + 1 >= (recap?.stories.count ?? 0))
         }
         .padding(.horizontal, 10)
         .foregroundStyle(LyssnaColor.paper)
         .background(LyssnaColor.ink)
+        .gesture(DragGesture(minimumDistance: 36).onEnded { drag in
+            guard abs(drag.translation.width) > abs(drag.translation.height) else { return }
+            move(drag.translation.width < 0 ? 1 : -1)
+        })
     }
 
     private func move(_ step: Int) {
@@ -103,6 +137,49 @@ struct WrappedScreen: View {
         player = nil
         playingPreview = false
         answer = nil
+    }
+
+    private func openSpotifyWrapped() {
+        openURL(URL(string: "spotify:datastories:wrapped")!) { accepted in
+            if !accepted { openURL(LyricsHTTP.url(host: "www.spotify.com", path: "/wrapped/")) }
+        }
+    }
+
+    private func deleteRecap() {
+        do {
+            try WrappedRecap.removeSaved()
+            recap = nil
+            index = 0
+            playingStories = false
+            resetPlayback()
+        } catch { notice = error.localizedDescription }
+    }
+
+    @MainActor private func export(_ story: WrappedRecap.Story) {
+        let snapshot = VStack(alignment: .leading, spacing: 16) {
+            if let label = story.label { Text(label).font(.system(size: 39, weight: .heavy)) }
+            if let number = story.number { Text(number.formatted()).font(.system(size: 60, weight: .heavy)) }
+            if let summary = story.summary { Text(summary).font(.system(size: 24, weight: .semibold)) }
+            lines(Array((story.lines ?? []).prefix(8)))
+            if let tracks = story.songs {
+                ForEach(Array(tracks.prefix(5).enumerated()), id: \.offset) { _, item in
+                    Text([item.title, item.artists].compactMap { $0 }.joined(separator: " · "))
+                        .font(.system(size: 19, weight: .medium))
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .padding(34)
+        .frame(width: 520, alignment: .leading)
+        .background(color(story.background) ?? LyssnaColor.panel)
+        let renderer = ImageRenderer(content: snapshot)
+        renderer.scale = 2
+        guard let data = renderer.uiImage?.pngData() else {
+            notice = "Couldn’t export this story."
+            return
+        }
+        exportedStory = LyssnaFile(data)
+        exporting = true
     }
 
     private func storyContent(_ story: WrappedRecap.Story) -> some View {

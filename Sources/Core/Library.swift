@@ -151,7 +151,8 @@ final class LyricLibrary: ObservableObject {
     func resetStoredLyricsAndAudio() throws {
         let manager = FileManager.default
         let original = [storageURL, directory.appending(path: "Drafts", directoryHint: .isDirectory),
-                        directory.appending(path: "Recordings", directoryHint: .isDirectory)]
+                        directory.appending(path: "Recordings", directoryHint: .isDirectory),
+                        directory.appending(path: "Wrapped", directoryHint: .isDirectory)]
             .filter { manager.fileExists(atPath: $0.path) }
         let staging = directory.appending(path: ".reset-\(UUID().uuidString)", directoryHint: .isDirectory)
         if !original.isEmpty {
