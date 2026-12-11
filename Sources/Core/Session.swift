@@ -881,6 +881,11 @@ import OSLog
         }
     }
 
+    func recordDiagnostic(_ category: String, _ status: String, started: Date = Date(), details: [String: String] = [:]) {
+        guard preferences.values.collectLyricDiagnostics else { return }
+        diagnostics.record(category: category, status: status, started: started, details: details)
+    }
+
     private func recordLookup(_ source: LyricSource, status: String, started: Date) {
         if preferences.values.collectLyricDiagnostics {
             diagnostics.record(provider: source, status: status, started: started)

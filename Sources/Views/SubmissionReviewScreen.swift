@@ -766,7 +766,7 @@ struct SubmissionDetailScreen: View {
     }
 
     private func acquireLock(takeover: Bool = false) {
-        run { revision in
+        run(diagnostic: takeover ? "Take over review lock" : "Acquire review lock") { revision in
             let item = submission
             let acquired = try await service.reviewLock(for: item, takeover: takeover, account: revision)
             if visible {
@@ -786,7 +786,7 @@ struct SubmissionDetailScreen: View {
     }
 
     private func saveDecision(_ selected: SubmissionDecision) {
-        run { revision in
+        run(diagnostic: selected.title) { revision in
             let item = submission
             let decisionFile = drafts?.decision
             let edit = selected == .approve ? correction : nil
@@ -1027,7 +1027,7 @@ struct SubmissionDetailScreen: View {
     }
 
     private func compare(base: UUID, head: UUID) {
-        run { revision in
+        run(diagnostic: "Compare revisions") { revision in
             async let earlier = service.revisionTTML(base, account: revision)
             async let pending = service.revisionTTML(head, account: revision)
             let (baseFile, headFile) = try await (earlier, pending)
@@ -1075,13 +1075,19 @@ struct SubmissionDetailScreen: View {
         }
     }
 
-    private func run(_ operation: @escaping @MainActor (Int) async throws -> Void) {
+    private func run(diagnostic: String? = nil, _ operation: @escaping @MainActor (Int) async throws -> Void) {
         guard !busy, let account else { return }
         busy = true
         Task {
             defer { busy = false }
-            do { try await operation(account) }
-            catch { show(error) }
+            let started = Date()
+            do {
+                try await operation(account)
+                if let diagnostic { session?.recordDiagnostic("Review", diagnostic, started: started, details: ["result": "completed"]) }
+            } catch {
+                if let diagnostic { session?.recordDiagnostic("Review", diagnostic, started: started, details: ["result": "failed"]) }
+                show(error)
+            }
         }
     }
 

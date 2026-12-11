@@ -1712,9 +1712,11 @@ struct CreatorScreen: View {
         let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
         let time = markedPieceTime(edge, row: row, word: word, assisted: assisted)
         guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
+            logTimingMark(edge, row: row, word: word, at: time, input: "keyboard", applied: false)
             notice = "Move the playhead between the neighboring piece times."
             return
         }
+        logTimingMark(edge, row: row, word: word, at: time, input: "keyboard", applied: true)
         let target = advance && edge == .end ? adjacentPiece(row: row, word: word, step: 1) : nil
         recordEdit()
         if let target, target.row == row, !words[target.word].hasOnset {
@@ -2589,11 +2591,14 @@ struct CreatorScreen: View {
         var words = document.lines[line].words
         guard let index = nextCapture(in: words) else { return }
         let ending = words[index].awaitsEnd
-        let mark = markedPieceTime(ending ? .end : .start, row: line, word: index)
-        guard setBoundary(ending ? .end : .start, at: mark, index: index, words: &words, exact: true) else {
+        let edge: Boundary = ending ? .end : .start
+        let mark = markedPieceTime(edge, row: line, word: index)
+        guard setBoundary(edge, at: mark, index: index, words: &words, exact: true) else {
+            logTimingMark(edge, row: line, word: index, at: mark, input: "touch", applied: false)
             notice = "Move the playhead between the neighboring piece times."
             return
         }
+        logTimingMark(edge, row: line, word: index, at: mark, input: "touch", applied: true)
         recordEdit()
         let next = index + 1
         if ending, words.indices.contains(next), !words[next].hasOnset,
@@ -2603,6 +2608,15 @@ struct CreatorScreen: View {
             selectedWord = index
         }
         replaceWords(words, line: line)
+    }
+
+    private func logTimingMark(_ edge: Boundary, row: Int, word: Int, at position: TimeInterval, input: String, applied: Bool) {
+        guard session.preferences.values.collectLyricDiagnostics else { return }
+        session.recordDiagnostic("Creator", applied ? "Timing mark applied" : "Timing mark rejected", details: [
+            "input": input, "boundary": edge == .start ? "start" : "end", "line": String(row + 1),
+            "piece": String(word + 1), "positionMs": position.isFinite ? String(format: "%.0f", position * 1_000) : "invalid",
+            "mode": timingMode.rawValue, "audio": useLocalAudio ? "local" : "spotify"
+        ])
     }
 
     private func wordTime(_ line: LyricLine, index: Int, boundary: Boundary) -> Binding<Double> {
