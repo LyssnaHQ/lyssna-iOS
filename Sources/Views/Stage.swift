@@ -5,7 +5,7 @@ enum LyssnaScreen {
 }
 
 enum StageSheet: String, Identifiable {
-    case settings, files, creator, track, djPrompt, autoRecord, notifications
+    case settings, files, creator, track, djPrompt, autoRecord, notifications, spicyPull
 
     var id: Self { self }
 }
@@ -22,6 +22,7 @@ struct LyssnaRoot: View {
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
     @State private var notificationBadge: NotificationBadge?
+    @State private var spicyPullAccount: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var scenePhase
     @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
@@ -62,6 +63,19 @@ struct LyssnaRoot: View {
                                 LyssnaNotificationsScreen(service: session.service, staff: notificationBadge?.staff == true,
                                                           playback: session.playback, session: session, close: { self.sheet = nil },
                                                           onUnreadChange: { notificationBadge?.unread = $0 })
+                            }
+                        case .spicyPull:
+                            if let account = spicyPullAccount {
+                                NavigationStack {
+                                    LyssnaList {
+                                        SpicyPullNoticeSection(account: account) { self.sheet = nil }
+                                    }
+                                    .lyssnaPage("Spicy Lyrics syncs", close: {
+                                        SpicyPullNotice.dismiss(for: account)
+                                        self.sheet = nil
+                                    })
+                                }
+                                .interactiveDismissDisabled()
                             }
                         }
                     }
@@ -118,6 +132,12 @@ struct LyssnaRoot: View {
             let unread = try await session.service.unreadNotificationCount(account: account)
             try Task.checkCancellation()
             notificationBadge = NotificationBadge(staff: profile.canReview, unread: unread)
+            if sheet == nil, let id = profile.id,
+               (try? await session.service.shouldShowSpicyPull(for: id, account: account)) == true,
+               !Task.isCancelled, sheet == nil {
+                spicyPullAccount = id
+                sheet = .spicyPull
+            }
         } catch LyricsServiceError.signedOut {
             if !Task.isCancelled { notificationBadge = nil }
         } catch LyricsServiceError.staleConfiguration {

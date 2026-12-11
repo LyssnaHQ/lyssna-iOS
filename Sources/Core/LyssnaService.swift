@@ -91,6 +91,7 @@ actor LyssnaService {
     private var credentials: Credentials?
     private var projectRevision = 0
     private var accountRevision = 0
+    private var spicyPullStatus: (revision: Int, affected: Bool)?
     private var pendingSignIn: String?
     private var exchangingCode: String?
     private var installationTask: Task<String, Error>?
@@ -400,6 +401,51 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t load Lyssna notifications.")
         if let value = reply.response.value(forHTTPHeaderField: "Lyssna-Unread").flatMap(Int.init), value >= 0 { return value }
         return try reply.decode([LyssnaNotification].self).filter { !$0.read }.count
+    }
+
+    func shouldShowSpicyPull(for id: UUID, account revision: Int, from notifications: [LyssnaNotification] = []) async throws -> Bool {
+        struct Contribution: Decodable {
+            struct Pull: Decodable {
+                let id: UUID?
+                let author: UUID?
+                enum CodingKeys: String, CodingKey {
+                    case id = "pull_id", author = "author_id"
+                }
+            }
+
+            let pull: Pull?
+        }
+
+        guard revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) else { return false }
+        if notifications.contains(where: \.isSpicyPull) {
+            spicyPullStatus = (revision, true)
+            return true
+        }
+        if let status = spicyPullStatus, status.revision == revision { return status.affected }
+
+        let limit = 200
+        var offset = 0
+        while revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) {
+            try Task.checkCancellation()
+            let reply = try await accountRequest("/v1/users/\(id.uuidString.lowercased())/contributions", query: [
+                .init(name: "limit", value: String(limit)), .init(name: "offset", value: String(offset))
+            ])
+            try Task.checkCancellation()
+            guard revision == accountRevision, activeDelegation() == nil, !SpicyPullNotice.wasDismissed(for: id) else { return false }
+            try requireSuccess(reply, fallback: "Couldn’t check contributions.")
+            let page = try reply.decode([Contribution].self)
+            if page.contains(where: { $0.pull?.id == SpicyPullNotice.id && $0.pull?.author == id }) {
+                spicyPullStatus = (revision, true)
+                return true
+            }
+            if let status = spicyPullStatus, status.revision == revision { return status.affected }
+            if page.count < limit {
+                spicyPullStatus = (revision, false)
+                return false
+            }
+            offset += limit
+        }
+        return false
     }
 
     func reviewIdentity() async throws -> (LyssnaProfile, Int) {
