@@ -39,7 +39,7 @@ struct LocalRecordingMatchSection: View {
                        systemImage: "magnifyingglass", action: beginSearch)
                     .disabled(search != nil)
                 if input.stripped.isEmpty {
-                    Text("Searches Lyssna by title and artist, then MusicBrainz with the duration if needed.")
+                    Text("Searches Lyssna and Spotify by title and artist, with MusicBrainz as a fallback.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }
@@ -59,7 +59,8 @@ struct LocalRecordingMatchSection: View {
             guard let request = search else { return }
             defer { if search == request { search = nil } }
             do {
-                let match = try await LocalRecordingMatch.find(song, input: request.input, service: session.service)
+                let match = try await LocalRecordingMatch.find(song, input: request.input,
+                                                               service: session.service, playback: session.playback)
                 guard !Task.isCancelled, search == request else { return }
                 candidate = match
                 if match == nil { message = "No single recording matched this title, artist, and duration." }

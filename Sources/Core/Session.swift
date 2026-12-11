@@ -438,7 +438,7 @@ import OSLog
             return entry.code
         }
         guard isCurrent(request) else { return nil }
-        let match = try? await LocalRecordingMatch.find(song, input: "", service: service)
+        let match = try? await LocalRecordingMatch.find(song, input: "", service: service, playback: playback)
         guard isCurrent(request) else { return nil }
         if localRecordingCache[song.uri] == nil, localRecordingCache.count >= 96,
            let oldest = localRecordingCache.min(by: { $0.value.expires < $1.value.expires })?.key {

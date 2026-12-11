@@ -75,7 +75,8 @@ struct LocalRecordingMatch: Sendable {
         let code: String
     }
 
-    static func find(_ song: Song, input: String, service: LyssnaService) async throws -> Self? {
+    @MainActor
+    static func find(_ song: Song, input: String, service: LyssnaService, playback: Playback) async throws -> Self? {
         guard let identity = Identity(song) else { return nil }
         let value = input.stripped
         let requestedCode = value.normalizedISRC
@@ -87,6 +88,28 @@ struct LocalRecordingMatch: Sendable {
             let candidates = sameAlbum.isEmpty ? matches : sameAlbum
             if candidates.contains(where: { $0.isrcs?.contains { $0.normalizedISRC != nil } == true }) {
                 return uniqueMatch(candidates)
+            }
+            if await service.configuration().lyricsAvailable, let search = playback.searchRecordings {
+                let rows: [[String: String]] = await withCheckedContinuation { continuation in
+                    if !search(query, { continuation.resume(returning: $0) }) {
+                        continuation.resume(returning: [])
+                    }
+                }
+                try Task.checkCancellation()
+                let trackIDs = Set(rows.compactMap { row -> String? in
+                    guard Identity.name(row["title"]) == Identity.name(identity.title),
+                          let uri = row["uri"], uri.spotifyCatalogLink(kind: "track") != nil else { return nil }
+                    return String(uri.dropFirst("spotify:track:".count))
+                })
+                if !trackIDs.isEmpty, trackIDs.count <= 5 {
+                    let matches = await spotifyMatches(trackIDs, identity: identity, service: service)
+                    try Task.checkCancellation()
+                    let sameAlbum = matches.filter(identity.sameAlbum)
+                    let candidates = sameAlbum.isEmpty ? matches : sameAlbum
+                    if candidates.contains(where: { $0.isrcs?.contains { $0.normalizedISRC != nil } == true }) {
+                        return uniqueMatch(candidates)
+                    }
+                }
             }
             return try await MusicBrainz.shared.match(identity)
         }
@@ -114,6 +137,27 @@ struct LocalRecordingMatch: Sendable {
     private static func catalogueMatches(_ query: String, identity: Identity, service: LyssnaService) async throws -> [Candidate] {
         let reply = try await service.lookup("/v1/tracks/resolve", query: [URLQueryItem(name: "q", value: query)])
         return try reply?.decode(Response.self).tracks?.filter(identity.fits) ?? []
+    }
+
+    private static func spotifyMatches(_ trackIDs: Set<String>, identity: Identity, service: LyssnaService) async -> [Candidate] {
+        await withTaskGroup(of: [Candidate]?.self) { group in
+            for id in trackIDs {
+                group.addTask {
+                    let reply = try? await service.lookup("/v1/tracks/resolve", query: [URLQueryItem(name: "q", value: id)])
+                    guard let tracks = try? reply?.decode(Response.self).tracks, !tracks.isEmpty else { return nil }
+                    return tracks.filter(identity.fits)
+                }
+            }
+            var candidates: [Candidate] = []
+            for await matches in group {
+                guard let matches else {
+                    group.cancelAll()
+                    return []
+                }
+                candidates.append(contentsOf: matches)
+            }
+            return candidates
+        }
     }
 
     private static func uniqueMatch(_ candidates: [Candidate], limit: Int = 5) -> Self? {

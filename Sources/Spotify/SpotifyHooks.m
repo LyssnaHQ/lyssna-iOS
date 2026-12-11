@@ -10,6 +10,7 @@
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
++ (void)bindRecordingSearch:(BOOL (^)(NSString *, void (^)(NSArray *)))search;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
 + (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send start:(BOOL (^)(NSString *))start;
@@ -249,6 +250,7 @@ static NSDictionary *trackPayload(id track, double duration) {
 
 static __weak id activePlayer;
 static __weak id playlistContentService;
+static __weak id recordingSearchService;
 static NSMapTable *playbackControllers;
 static NSDictionary *currentTrack;
 static NSString *narrationURI;
@@ -349,6 +351,44 @@ static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
         dispatch_async(dispatch_get_main_queue(), ^{ completion(rows); });
     };
     ((void (*)(id, SEL, id, id, id, id))resolveMethod)(controller, resolve, playlist, options, nil, receive);
+    return YES;
+}
+
+static BOOL searchSpotifyRecordings(NSString *query, void (^completion)(NSArray *)) {
+    if (!query.length || query.length > 1025 || !completion) return NO;
+    id controller = readObject(recordingSearchService, NSSelectorFromString(@"provideSearchController"));
+    SEL selector = NSSelectorFromString(@"searchWithQuery:limit:offset:completionHandler:");
+    IMP search = checkedImplementation(controller, selector, "v@:@QQ@");
+    NSString *trackSection = stringValue(readObject(NSClassFromString(@"SPTExternalIntegrationSearchConstants"),
+                                                    NSSelectorFromString(@"tracks")));
+    if (!search || !trackSection.length) return NO;
+
+    __block BOOL finished = NO;
+    void (^finish)(NSArray *) = ^(NSArray *rows) {
+        if (finished) return;
+        finished = YES;
+        completion(rows);
+    };
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(@[]); });
+    void (^receive)(id, id) = ^(id response, id error) {
+        NSMutableArray *rows = [NSMutableArray array];
+        id sections = error ? nil : readObject(response, NSSelectorFromString(@"sections"));
+        if ([sections isKindOfClass:NSArray.class] && [sections count] <= 12) {
+            for (id section in sections) {
+                if (![stringValue(readObject(section, NSSelectorFromString(@"type"))) isEqualToString:trackSection]) continue;
+                id items = readObject(section, NSSelectorFromString(@"items"));
+                if (![items isKindOfClass:NSArray.class] || [items count] > 10) continue;
+                for (id item in items) {
+                    NSString *uri = stringValue(readObject(item, NSSelectorFromString(@"URI")));
+                    NSString *title = stringValue(readObject(item, NSSelectorFromString(@"title")));
+                    if (![uri hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(uri) || !title.length) continue;
+                    [rows addObject:@{@"uri": uri, @"title": title}];
+                }
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(rows); });
+    };
+    ((void (*)(id, SEL, id, NSUInteger, NSUInteger, id))search)(controller, selector, query, 10, 0, receive);
     return YES;
 }
 
@@ -560,6 +600,9 @@ static void bindPlayback(void) {
             return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0);
         }];
         if (usesStateRestrictions) {
+            [LyssnaSpotifyBridge bindRecordingSearch:^BOOL(NSString *query, void (^completion)(NSArray *)) {
+                return searchSpotifyRecordings(query, completion);
+            }];
             [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
                 id player = activePlayer;
                 return session.length && parameters.length && [promptSession(controlledState(player)) isEqualToString:session] &&
@@ -1821,6 +1864,17 @@ static void hookPlaylistReader(void) {
     if (!installMethod(cls, selector, "@@:", replacement, &original)) imp_removeBlock(replacement);
 }
 
+static void hookRecordingSearch(void) {
+    Class cls = NSClassFromString(@"_TtC32ExternalIntegration_ServicesImpl36ExternalIntegrationSearchServiceImpl");
+    SEL selector = NSSelectorFromString(@"_injectDependenciesWithProvider:");
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(id object, id provider) {
+        ((void (*)(id, SEL, id))original)(object, selector, provider);
+        recordingSearchService = object;
+    });
+    if (!installMethod(cls, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
+}
+
 static void hookArtworkColors(void) {
     Class cls = NSClassFromString(@"SPTImageLoaderImplementation");
     SEL selector = NSSelectorFromString(@"dispatchSuccessCallbackWithImage:forURL:startTime:context:");
@@ -1853,6 +1907,7 @@ static void installLyssna(void) {
         hookPlaylistReader();
         if (usesStateRestrictions) hookArtworkColors();
         if (usesStateRestrictions) {
+            hookRecordingSearch();
             hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
                 [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];
             });
