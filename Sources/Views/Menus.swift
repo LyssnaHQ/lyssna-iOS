@@ -519,6 +519,9 @@ struct TrackScreen: View {
                 }
                 if let document = session.document {
                     LyssnaSection("Lyrics credits") { LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont) }
+                } else if !session.preview, session.state == .unavailable,
+                          let song = session.playback.song, song.spotifyID != nil {
+                    LyssnaSection("Community lyrics") { MissingLyricActions(session: session, song: song).id(song.uri) }
                 }
             }
             .lyssnaPage("Track", close: { dismiss() })

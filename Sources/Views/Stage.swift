@@ -548,7 +548,12 @@ private struct StageView: View {
         case .unavailable:
             if settings.showUnavailableLyrics {
                 LyssnaMessage(title: "Lyrics unavailable", icon: "text.quote", detail: "Load a file or try another source.") {
-                    Button("Load lyrics") { show(.files) }.buttonStyle(LyssnaButtonStyle(primary: true))
+                    VStack(spacing: 8) {
+                        Button("Load lyrics") { show(.files) }.buttonStyle(LyssnaButtonStyle(primary: true))
+                        if !session.preview, let song, song.spotifyID != nil {
+                            MissingLyricActions(session: session, song: song).id(song.uri)
+                        }
+                    }
                 }
             } else {
                 Color.clear.accessibilityHidden(true)

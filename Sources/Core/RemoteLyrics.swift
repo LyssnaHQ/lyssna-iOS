@@ -262,7 +262,7 @@ actor RemoteLyrics {
         return document
     }
 
-    private func recordingCodes(for song: Song) async throws -> [String] {
+    func recordingCodes(for song: Song) async throws -> [String] {
         if let code = song.recordingCode { return [code] }
         guard let id = song.spotifyID, await lyssna.configuration().lyricsAvailable else { return [] }
         if let cached = recordingCodeCache[id], cached.expires > Date() { return cached.codes }

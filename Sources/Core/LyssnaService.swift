@@ -65,8 +65,10 @@ struct LyssnaProfile: Sendable {
     var emailVerified: Bool
     var reputation: Int?
     var tier: String?
+    var tierLevel: Int?
 
     var canReview: Bool { ["reviewer", "moderator", "admin"].contains(role?.lowercased() ?? "") }
+    var canMarkInstrumental: Bool { canReview || role?.lowercased() == "uploader" || (tierLevel ?? 0) >= 3 }
 }
 
 struct LyssnaSubmission: Sendable {
@@ -232,8 +234,31 @@ actor LyssnaService {
         let value = try reply.decode(ProfileReply.self)
         return LyssnaProfile(
             username: value.user.username, role: value.user.role,
-            emailVerified: value.user.emailVerified ?? false, reputation: value.user.reputation, tier: value.tier?.name
+            emailVerified: value.user.emailVerified ?? false, reputation: value.user.reputation,
+            tier: value.tier?.name, tierLevel: value.tier?.level
         )
+    }
+
+    func requestLyrics(for trackID: String) async throws -> Int {
+        struct Result: Decodable { var requests: Int? }
+        guard trackID.isSpotifyTrackID else { throw LyricsServiceError.unavailable("Choose a Spotify track to request lyrics.") }
+        let path = "/v1/tracks/spotify/\(trackID)/request"
+        let body = try json([String: String]())
+        let reply: LyricsHTTP.Reply
+        if (try? loadCredentials().tokens) != nil {
+            reply = try await accountRequest(path, method: "POST", body: body)
+        } else {
+            reply = try await api(path, method: "POST", body: body)
+        }
+        switch Self.problem(reply)?.error {
+        case "has_lyrics": throw LyricsServiceError.unavailable("This song already has lyrics on Lyssna.")
+        case "instrumental": throw LyricsServiceError.unavailable("Lyssna has this song marked instrumental.")
+        default: try requireSuccess(reply, fallback: "Couldn’t request lyrics.")
+        }
+        guard let requests = try reply.decode(Result.self).requests, requests >= 0 else {
+            throw LyricsServiceError.unavailable("Lyssna returned an invalid request count.")
+        }
+        return requests
     }
 
     func notifications(before: UUID?, for expectedAccount: Int?) async throws -> LyssnaNotificationPage {
@@ -844,7 +869,7 @@ actor LyssnaService {
                 case username, role, reputation, emailVerified = "email_verified"
             }
         }
-        struct Tier: Decodable { var name: String? }
+        struct Tier: Decodable { var name: String?; var level: Int? }
 
         var user: User
         var tier: Tier?

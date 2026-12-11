@@ -277,6 +277,17 @@ import OSLog
         if playback.song?.uri == song.uri { invalidateLoad() }
     }
 
+    func markInstrumental(_ song: Song) async throws -> LyssnaSubmission {
+        guard !preview, song.spotifyID != nil, try await service.profile()?.canMarkInstrumental == true else {
+            throw LyricsServiceError.unavailable("This account can’t mark Spotify tracks as instrumental.")
+        }
+        var identified = song
+        if identified.recordingCode == nil { identified.isrc = try await remote.recordingCodes(for: song).first }
+        let result = try await service.submit(LyricDocument(instrumental: true), for: identified)
+        if result.approved { refreshCommunityLyrics(for: song) }
+        return result
+    }
+
     var alternateSync: LyricSource? {
         guard let syncVersions, syncVersions.songURI == playback.song?.uri, let document else { return nil }
         return syncVersions.alternate(to: document.source)?.source
