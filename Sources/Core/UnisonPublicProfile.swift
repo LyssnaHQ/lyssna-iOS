@@ -29,8 +29,13 @@ struct UnisonPublicProfile: Decodable, Sendable {
         var song: String
         var artist: String?
         var album: String?
+        var duration: Double?
         var hidden: Bool?
         var syncType: String?
+
+        var artwork: URL {
+            LyricsHTTP.url(host: UnisonPublicProfile.host, path: "/artwork/image", query: [.init(name: "v", value: videoId)])
+        }
 
         var timing: String? {
             switch syncType {
@@ -78,6 +83,15 @@ struct UnisonPublicProfile: Decodable, Sendable {
         return Array((result.data?.submissions ?? []).filter {
             $0.hidden != true && $0.id >= 0 && !$0.song.stripped.isEmpty && $0.videoId.wholeMatch(of: #/[A-Za-z0-9_-]{11}/#) != nil
         }.prefix(4))
+    }
+
+    static func recordingCode(for submission: Submission) async -> String? {
+        struct Details: Decodable { let videoId: String?; let isrc: String? }
+        let url = LyricsHTTP.url(host: host, path: "/lyrics/\(submission.id)")
+        guard let reply = try? await LyricsHTTP().request(url), reply.succeeded,
+              let envelope = try? reply.decode(Envelope<Details>.self), envelope.success == true,
+              envelope.data?.videoId == submission.videoId else { return nil }
+        return envelope.data?.isrc?.normalizedISRC
     }
 
     var profileURL: URL {

@@ -600,7 +600,8 @@ private struct StageView: View {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
                                               animatesWhilePaused: rainbowLyrics && !reviewing) { frame in
                             LyricReader(document: document, time: session.playback.time(at: frame) - offset,
-                                        settings: settings, frame: frame, reviewing: reviewing, showsEndCredits: true, seek: seek)
+                                        settings: settings, frame: frame, reviewing: reviewing, showsEndCredits: true,
+                                        playback: session.playback, seek: seek)
                         }
                     }
                 }
@@ -638,7 +639,7 @@ private struct StageView: View {
         if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
             LyricCredits(document: document, interfaceFont: settings.interfaceFont,
-                         showsWriters: settings.pinnedWriters, alignment: alignment)
+                         showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback)
                 .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
                 .padding(.horizontal, 4)
                 .padding(.bottom, 2)
@@ -811,7 +812,7 @@ struct LyricPanel<Handle: View>: View {
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false)
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false, playback: session.playback)
             }
         }
         .padding(.horizontal, 15)

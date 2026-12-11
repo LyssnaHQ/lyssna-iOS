@@ -20,6 +20,7 @@ struct LyricCredits: View {
     var interfaceFont: StageFont = .metropolis
     var showsWriters = true
     var alignment: HorizontalAlignment = .leading
+    var playback: Playback?
 
     @State private var creditedRevision: UUID?
     @State private var showContributors = false
@@ -72,7 +73,7 @@ struct LyricCredits: View {
         }
         .sheet(item: $unisonCredit) { credit in
             if let identity = UnisonPublicProfile.identity(from: credit.url) {
-                UnisonProfileScreen(identity: identity, credit: credit).preferredColorScheme(.dark)
+                UnisonProfileScreen(identity: identity, credit: credit, playback: playback).preferredColorScheme(.dark)
             }
         }
     }

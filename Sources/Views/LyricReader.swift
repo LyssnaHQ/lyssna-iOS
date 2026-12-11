@@ -8,6 +8,7 @@ struct LyricReader: View {
     var reviewing = false
     var showsEndCredits = false
     var inCard = false
+    var playback: Playback?
     var seek: ((TimeInterval) -> Void)?
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -127,7 +128,7 @@ struct LyricReader: View {
         Group {
             switch settings.pinnedCreditMode {
             case .off:
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, alignment: alignment)
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, alignment: alignment, playback: playback)
             case .contributors:
                 if !document.writers.isEmpty {
                     LyricWriters(names: document.writers, interfaceFont: settings.interfaceFont, alignment: alignment)

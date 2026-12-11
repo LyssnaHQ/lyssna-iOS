@@ -411,7 +411,12 @@ static BOOL searchSpotifyRecordings(NSString *query, void (^completion)(NSArray 
                     NSString *uri = stringValue(readObject(item, NSSelectorFromString(@"URI")));
                     NSString *title = stringValue(readObject(item, NSSelectorFromString(@"title")));
                     if (![uri hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(uri) || !title.length) continue;
-                    [rows addObject:@{@"uri": uri, @"title": title}];
+                    NSMutableDictionary *row = [@{@"uri": uri, @"title": title} mutableCopy];
+                    setText(row, @"artist", stringValue(readObject(item, NSSelectorFromString(@"subtitle"))));
+                    setText(row, @"album", stringValue(readObject(item, NSSelectorFromString(@"albumName"))));
+                    setText(row, @"isrc", stringValue(readObject(item, NSSelectorFromString(@"isrc"))));
+                    setText(row, @"duration_ms", stringValue(readObject(item, NSSelectorFromString(@"durationMs"))));
+                    [rows addObject:row];
                 }
             }
         }

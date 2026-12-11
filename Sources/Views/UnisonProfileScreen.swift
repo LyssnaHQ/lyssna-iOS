@@ -3,10 +3,13 @@ import SwiftUI
 struct UnisonProfileScreen: View {
     let identity: String
     let credit: LyricCreditLink
+    var playback: Playback?
     @Environment(\.dismiss) private var dismiss
     @State private var profile: UnisonPublicProfile?
     @State private var submissions = [UnisonPublicProfile.Submission]()
     @State private var loading = true
+    @State private var selection: UnisonPublicProfile.Submission?
+    @State private var playFailure: Int?
 
     var body: some View {
         NavigationStack {
@@ -55,6 +58,18 @@ struct UnisonProfileScreen: View {
             submissions = await recent ?? []
             loading = false
         }
+        .task(id: selection?.id) {
+            guard let selection, let playback else { return }
+            playFailure = nil
+            let uri = await UnisonSpotifyMatch.find(selection, playback: playback, service: .shared)
+            guard !Task.isCancelled else { return }
+            if let uri, playback.playTrack?(uri) == true {
+                dismiss()
+            } else {
+                playFailure = selection.id
+                self.selection = nil
+            }
+        }
     }
 
     @ViewBuilder private func stat(_ label: String, value: Int?) -> some View {
@@ -62,19 +77,48 @@ struct UnisonProfileScreen: View {
     }
 
     private func submissionRow(_ item: UnisonPublicProfile.Submission) -> some View {
-        VStack(alignment: .leading, spacing: 5) {
-            let song = LyricsHTTP.url(host: UnisonPublicProfile.host, path: "/song/\(item.videoId)")
-            Link(destination: song) {
-                Text(item.song).font(.subheadline.weight(.semibold))
+        HStack(alignment: .top, spacing: 12) {
+            AsyncImage(url: item.artwork) { phase in
+                if let image = phase.image {
+                    image.resizable().scaledToFill()
+                } else {
+                    Image(systemName: "music.note").foregroundStyle(.secondary)
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(LyssnaSurface.field)
+                }
             }
-            let details = [item.artist, item.album, item.timing].compactMap { $0?.stripped }.filter { !$0.isEmpty }
-            if !details.isEmpty {
-                Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+            .frame(width: 45, height: 45)
+            .clipShape(.rect(cornerRadius: 5))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                let song = LyricsHTTP.url(host: UnisonPublicProfile.host, path: "/song/\(item.videoId)")
+                Link(destination: song) {
+                    Text(item.song).font(.subheadline.weight(.semibold))
+                }
+                let details = [item.artist, item.album, item.timing].compactMap { $0?.stripped }.filter { !$0.isEmpty }
+                if !details.isEmpty {
+                    Text(details.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                }
+                if playFailure == item.id || playback?.searchRecordings == nil || playback?.playTrack == nil {
+                    let search = [item.song, item.artist].compactMap { $0 }.joined(separator: " ")
+                    Link(destination: LyricsHTTP.url(host: "open.spotify.com", path: "/search/\(search.replacingOccurrences(of: "/", with: " "))")) {
+                        Label("Find in Spotify", systemImage: "magnifyingglass")
+                            .font(.caption)
+                    }
+                }
             }
-            let search = [item.song, item.artist].compactMap { $0 }.joined(separator: " ")
-            Link(destination: LyricsHTTP.url(host: "open.spotify.com", path: "/search/\(search.replacingOccurrences(of: "/", with: " "))")) {
-                Label("Find in Spotify", systemImage: "magnifyingglass")
-                    .font(.caption)
+            Spacer(minLength: 0)
+            if playback?.searchRecordings != nil, playback?.playTrack != nil {
+                if selection?.id == item.id { ProgressView().frame(width: 44, height: 44) }
+                else {
+                    Button {
+                        selection = item
+                    } label: {
+                        Image(systemName: "play.fill").frame(width: 44, height: 44)
+                    }
+                    .buttonStyle(.borderless)
+                    .accessibilityLabel("Play \(item.song) in Spotify")
+                }
             }
         }
     }
