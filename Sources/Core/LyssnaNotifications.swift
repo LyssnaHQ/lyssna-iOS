@@ -62,6 +62,23 @@ struct LyssnaNotification: Decodable, Identifiable, Sendable {
         kind == "submission.reply" || (kind == "submission.edited" && payload?.resubmitted == true)
     }
 
+    enum FeedbackSection: String, CaseIterable, Identifiable {
+        case toReview = "To review"
+        case changes = "Changes requested"
+        case other = "Other activity"
+        case approved = "Approved"
+
+        var id: Self { self }
+    }
+
+    var feedbackSection: FeedbackSection {
+        guard payload?.submissionID != nil else { return .other }
+        if isReviewerNotification { return .toReview }
+        if kind == "submission.changes_requested" { return .changes }
+        if kind == "submission.approved" { return .approved }
+        return .other
+    }
+
     var date: Date? {
         (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(createdAt))
             ?? (try? Date.ISO8601FormatStyle().parse(createdAt))

@@ -27,41 +27,28 @@ struct LyssnaNotificationsScreen: View {
                     ProgressView("Loading notifications")
                 } else if entries.isEmpty {
                     Text("No notifications").foregroundStyle(.secondary)
-                } else {
-                    ForEach(entries) { entry in
-                        HStack(alignment: .center) {
-                            if let id = entry.payload?.submissionID, let delegation {
-                                NavigationLink {
-                                    DelegatedSubmissionScreen(service: service, delegation: delegation, id: id)
-                                } label: { label(entry) }
-                            } else if let id = entry.payload?.submissionID {
-                                NavigationLink {
-                                    NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification,
-                                                           playback: playback, session: session)
-                                } label: { label(entry) }
-                            } else if let url = entry.siteURL, delegation == nil || !entry.isSpicyPull {
-                                Link(destination: url) { label(entry) }
-                            } else {
-                                label(entry)
-                            }
-                            if !entry.read && delegation == nil {
-                                Button("Mark as read", systemImage: "checkmark") {
-                                    markRead([entry.id])
-                                }
-                                .labelStyle(.iconOnly)
-                                .buttonStyle(.borderless)
+                }
+            }
+            let grouped = Dictionary(grouping: entries, by: \.feedbackSection)
+            ForEach(LyssnaNotification.FeedbackSection.allCases) { section in
+                let items = grouped[section] ?? []
+                let canClear = section == .approved && delegation == nil &&
+                    accountRevision != nil && (items.contains { !$0.read } || cursor != nil)
+                if !items.isEmpty || canClear {
+                    LyssnaSection(section.rawValue) {
+                        if canClear {
+                            Button("Mark all approvals as read", systemImage: "checkmark.circle", action: markApprovals)
                                 .disabled(busy)
-                                .accessibilityLabel("Mark \(entry.title) as read")
-                            }
                         }
-                    }
-                    if let cursor {
-                        Button("Load older unread notifications") {
-                            Task { await load(before: cursor) }
-                        }
-                        .disabled(busy)
+                        ForEach(items) { notificationRow($0) }
                     }
                 }
+            }
+            if let cursor {
+                Button("Load older unread notifications") {
+                    Task { await load(before: cursor) }
+                }
+                .disabled(busy)
             }
         }
         .lyssnaPage("What’s new", close: close) {
@@ -76,6 +63,33 @@ struct LyssnaNotificationsScreen: View {
         .task { await load() }
         .onChange(of: unread) { _, value in onUnreadChange?(value) }
         .lyssnaNotice("Notifications", message: $notice)
+    }
+
+    private func notificationRow(_ entry: LyssnaNotification) -> some View {
+        HStack(alignment: .center) {
+            if let id = entry.payload?.submissionID, let delegation {
+                NavigationLink {
+                    DelegatedSubmissionScreen(service: service, delegation: delegation, id: id)
+                } label: { label(entry) }
+            } else if let id = entry.payload?.submissionID {
+                let ids = entries.filter { !$0.read && $0.payload?.submissionID == id }.map(\.id)
+                NavigationLink {
+                    NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification,
+                                           playback: playback, session: session, acknowledge: ids.isEmpty ? nil : { await acknowledge(ids) })
+                } label: { label(entry) }
+            } else if let url = entry.siteURL, delegation == nil || !entry.isSpicyPull {
+                Link(destination: url) { label(entry) }
+            } else {
+                label(entry)
+            }
+            if !entry.read && delegation == nil {
+                Button("Mark as read", systemImage: "checkmark") { Task { _ = await acknowledge([entry.id]) } }
+                    .labelStyle(.iconOnly)
+                    .buttonStyle(.borderless)
+                    .disabled(busy)
+                    .accessibilityLabel("Mark \(entry.title) as read")
+            }
+        }
     }
 
     private func label(_ entry: LyssnaNotification) -> some View {
@@ -129,22 +143,37 @@ struct LyssnaNotificationsScreen: View {
         }
     }
 
-    private func markRead(_ ids: [UUID]) {
-        guard !busy, let accountRevision else { return }
+    private func acknowledge(_ ids: [UUID]) async -> Bool {
+        guard !busy, delegation == nil, let accountRevision else { return false }
+        let selected = Set(ids.filter { id in entries.contains { $0.id == id && !$0.read } })
+        guard !selected.isEmpty else { return true }
+        busy = true
+        defer { busy = false }
+        do {
+            try await service.markNotificationsRead(Array(selected), for: accountRevision)
+            for index in entries.indices where !entries[index].read && selected.contains(entries[index].id) {
+                entries[index].read = true
+                unread = max(0, unread - 1)
+            }
+            if unread <= entries.filter({ !$0.read }).count { cursor = nil }
+            return true
+        } catch {
+            notice = error.localizedDescription
+            return false
+        }
+    }
+
+    private func markApprovals() {
+        guard !busy, let accountRevision, delegation == nil else { return }
         busy = true
         Task {
-            defer { busy = false }
             do {
-                try await service.markNotificationsRead(ids, for: accountRevision)
-                let selected = Set(ids)
-                for index in entries.indices where !entries[index].read && selected.contains(entries[index].id) {
-                    entries[index].read = true
-                    unread = max(0, unread - 1)
-                }
-                if unread <= entries.filter({ !$0.read }).count { cursor = nil }
+                try await service.markApprovalNotificationsRead(for: accountRevision)
             } catch {
                 notice = error.localizedDescription
             }
+            busy = false
+            await load()
         }
     }
 }
@@ -181,13 +210,15 @@ private struct NotificationSubmission: View {
     let reviewing: Bool
     let playback: Playback?
     let session: LyssnaSession?
+    var acknowledge: (() async -> Bool)?
     @State private var item: ReviewSubmission?
     @State private var failure: String?
 
     var body: some View {
         Group {
             if let item {
-                SubmissionDetailScreen(service: service, item: item, reviewing: reviewing, playback: playback, session: session)
+                SubmissionDetailScreen(service: service, item: item, reviewing: reviewing, playback: playback,
+                                       session: session, acknowledgeFeedback: acknowledge)
             } else if let failure {
                 Text(failure).frame(maxWidth: .infinity, maxHeight: .infinity).lyssnaPage("Submission")
             } else {

@@ -397,6 +397,29 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t mark Lyssna notifications as read.")
     }
 
+    func markApprovalNotificationsRead(for account: Int) async throws {
+        var page = try await notifications(before: nil, for: account)
+        var approvals = Set<UUID>()
+        var seen = Set<UUID>()
+        var remaining = page.unread
+        while true {
+            try Task.checkCancellation()
+            let unread = page.entries.filter { !$0.read && seen.insert($0.id).inserted }
+            approvals.formUnion(unread.filter { $0.feedbackSection == .approved }.map(\.id))
+            remaining = remaining.map { max(0, $0 - unread.count) }
+            guard remaining != 0, let cursor = page.nextUnreadPage else { break }
+            if unread.isEmpty && seen.contains(cursor) { break }
+            page = try await notifications(before: cursor, for: account)
+        }
+        var ids = Array(approvals)
+        while !ids.isEmpty {
+            try Task.checkCancellation()
+            let batch = Array(ids.suffix(50))
+            try await markNotificationsRead(batch, for: account)
+            ids.removeLast(batch.count)
+        }
+    }
+
     func unreadNotificationCount(account expectedAccount: Int? = nil) async throws -> Int {
         if let expectedAccount, expectedAccount != accountRevision { throw LyricsServiceError.staleConfiguration }
         let reply = try await accountRequest("/v1/me/notifications", query: [.init(name: "limit", value: "1")])

@@ -338,6 +338,7 @@ struct SubmissionDetailScreen: View {
     var playback: Playback? = nil
     var session: LyssnaSession? = nil
     var onDecided: ((ReviewSubmission, SubmissionNotice) -> Void)?
+    var acknowledgeFeedback: (() async -> Bool)?
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @State private var loaded: ReviewSubmission?
@@ -345,6 +346,8 @@ struct SubmissionDetailScreen: View {
     @State private var decisions = [ReviewTimeline.Event]()
     @State private var reviewers = [UUID: ReviewProfile]()
     @State private var reviewerPage: CreditPage?
+    @State private var markingFeedback = false
+    @State private var feedbackRead = false
     @State private var linkPolicy: ReviewLinkPolicy?
     @State private var account: Int?
     @State private var lock: SubmissionLock?
@@ -392,6 +395,17 @@ struct SubmissionDetailScreen: View {
         LyssnaList {
             LyssnaSection(submission.songTitle) {
                 LabeledContent("Status", value: submission.statusText)
+                if let acknowledgeFeedback, !feedbackRead {
+                    Button("Mark feedback as read", systemImage: "checkmark") {
+                        markingFeedback = true
+                        Task {
+                            feedbackRead = await acknowledgeFeedback()
+                            markingFeedback = false
+                            if !feedbackRead { prompt = LyssnaPrompt(title: "Couldn’t mark feedback as read") }
+                        }
+                    }
+                    .disabled(markingFeedback)
+                }
                 ReviewTrackLabel(item: submission, service: service) {
                     if let author = submission.submitterName {
                         Text([author, submission.submitterRole].compactMap { $0 }.joined(separator: " · "))
