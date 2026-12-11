@@ -6,9 +6,9 @@ import UIKit
 
 struct CreatorRecordingExport: ViewModifier {
     enum Format: String, CaseIterable, Identifiable, Sendable {
-        case wav, flac
+        case wav, flac, mp3, ogg
         var id: Self { self }
-        var title: String { rawValue.uppercased() }
+        var title: String { self == .ogg ? "Ogg Vorbis" : rawValue.uppercased() }
     }
 
     struct Request: Equatable, Sendable {
@@ -125,20 +125,60 @@ private enum CreatorRecordingEncoder {
         let stem = [title.isEmpty ? "Spotify recording" : title, clockText(request.take.offset)].joined(separator: " - ")
         let safeName = stem.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
         let url = folder.appending(path: String(safeName.prefix(120)) + "." + request.format.rawValue)
-        let raw = folder.appending(path: ".audio." + request.format.rawValue)
-        try transcode(request.take.url, to: raw, format: request.format)
-        defer { try? FileManager.default.removeItem(at: raw) }
         let cover = await artwork(embeddedCover, url: request.song?.artwork)
         try Task.checkCancellation()
         let tags = metadata(request)
+        if request.format == .mp3 || request.format == .ogg {
+            try encodeCompressed(request, tags: tags, cover: cover, to: url)
+            return url
+        }
+        let raw = folder.appending(path: ".audio." + request.format.rawValue)
+        try transcode(request.take.url, to: raw, format: request.format)
+        defer { try? FileManager.default.removeItem(at: raw) }
         switch request.format {
         case .wav:
             try appendWAV(tags, cover: cover, to: raw)
             try FileManager.default.moveItem(at: raw, to: url)
         case .flac:
             try writeFLAC(tags, cover: cover, from: raw, to: url)
+        case .mp3, .ogg:
+            break
         }
         return url
+    }
+
+    private static func encodeCompressed(_ request: CreatorRecordingExport.Request, tags: [Tag], cover: Cover?, to url: URL) throws {
+        let input = try AVAudioFile(forReading: request.take.url, commonFormat: .pcmFormatFloat32, interleaved: false)
+        let rate = input.processingFormat.sampleRate
+        let channels = Int32(input.processingFormat.channelCount)
+        let vorbis = request.format == .ogg
+        let error = LyricsServiceError.unavailable("Couldn’t encode this recording as \(request.format.title).")
+        guard rate.isFinite, rate > 0, rate <= Double(Int32.max), (1...2).contains(channels), input.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 8_192) else { throw error }
+        if !vorbis { try id3Tag(tags, cover: cover).write(to: url) }
+        guard let encoder = url.withUnsafeFileSystemRepresentation({ path in
+            path.flatMap { lyssna_audio_encoder_open($0, vorbis ? 1 : 0, channels, Int32(rate.rounded())) }
+        }) else { throw error }
+        defer { lyssna_audio_encoder_close(encoder) }
+        if vorbis {
+            var comments = tags
+            if let cover { comments.append(Tag(name: "METADATA_BLOCK_PICTURE", value: picture(cover).base64EncodedString())) }
+            for tag in comments {
+                guard lyssna_audio_encoder_tag(encoder, tag.name, tag.value) == 1 else { throw error }
+            }
+        }
+        guard lyssna_audio_encoder_begin(encoder) == 1 else { throw error }
+        var written = false
+        while input.framePosition < input.length {
+            try Task.checkCancellation()
+            try input.read(into: buffer)
+            guard buffer.frameLength > 0, let data = buffer.floatChannelData else { break }
+            guard lyssna_audio_encoder_write(encoder, data[0], data[channels == 2 ? 1 : 0], Int32(buffer.frameLength)) == 1 else {
+                throw error
+            }
+            written = true
+        }
+        guard written, lyssna_audio_encoder_finish(encoder) == 1 else { throw error }
     }
 
     private static func transcode(_ source: URL, to target: URL, format: CreatorRecordingExport.Format) throws {
@@ -219,9 +259,21 @@ private enum CreatorRecordingEncoder {
         }
         let length = try file.seekToEnd()
         var info = Data("INFO".utf8)
-        var frames = Data()
         for tag in tags {
             if let riff = tag.riff { info.append(chunk(riff, Data((tag.value + "\0").utf8))) }
+        }
+        let chunks = chunk("LIST", info) + chunk("id3 ", id3Tag(tags, cover: cover))
+        guard let size = UInt32(exactly: length + UInt64(chunks.count) - 8) else {
+            throw LyricsServiceError.unavailable("The recording is too large for WAV.")
+        }
+        try file.write(contentsOf: chunks)
+        try file.seek(toOffset: 4)
+        try file.write(contentsOf: bytes(size.littleEndian))
+    }
+
+    private static func id3Tag(_ tags: [Tag], cover: Cover?) -> Data {
+        var frames = Data()
+        for tag in tags {
             let id = tag.id3 ?? "TXXX"
             let payload: Data
             if id.hasPrefix("W") {
@@ -235,14 +287,7 @@ private enum CreatorRecordingEncoder {
         if let cover {
             frames.append(frame("APIC", Data([3]) + Data((Cover.mime + "\0").utf8) + Data([3, 0]) + cover.bytes))
         }
-        let id3 = Data("ID3".utf8) + Data([4, 0, 0]) + syncsafe(frames.count) + frames
-        let chunks = chunk("LIST", info) + chunk("id3 ", id3)
-        guard let size = UInt32(exactly: length + UInt64(chunks.count) - 8) else {
-            throw LyricsServiceError.unavailable("The recording is too large for WAV.")
-        }
-        try file.write(contentsOf: chunks)
-        try file.seek(toOffset: 4)
-        try file.write(contentsOf: bytes(size.littleEndian))
+        return Data("ID3".utf8) + Data([4, 0, 0]) + syncsafe(frames.count) + frames
     }
 
     private static func writeFLAC(_ tags: [Tag], cover: Cover?, from source: URL, to target: URL) throws {
@@ -273,19 +318,21 @@ private enum CreatorRecordingEncoder {
             comments.append(bytes(UInt32(data.count).littleEndian) + data)
         }
         try writer.write(contentsOf: block(4, comments, last: cover == nil))
-        if let cover {
-            let mime = Data(Cover.mime.utf8)
-            var picture = bytes(UInt32(3).bigEndian) + bytes(UInt32(mime.count).bigEndian) + mime
-            for entry in [0, cover.width, cover.height, 24, 0, cover.bytes.count] {
-                picture.append(bytes(UInt32(entry).bigEndian))
-            }
-            picture.append(cover.bytes)
-            try writer.write(contentsOf: block(6, picture, last: true))
-        }
+        if let cover { try writer.write(contentsOf: block(6, picture(cover), last: true)) }
         while let data = try reader.read(upToCount: 65_536), !data.isEmpty {
             try Task.checkCancellation()
             try writer.write(contentsOf: data)
         }
+    }
+
+    private static func picture(_ cover: Cover) -> Data {
+        let mime = Data(Cover.mime.utf8)
+        var block = bytes(UInt32(3).bigEndian) + bytes(UInt32(mime.count).bigEndian) + mime
+        for entry in [0, cover.width, cover.height, 24, 0, cover.bytes.count] {
+            block.append(bytes(UInt32(entry).bigEndian))
+        }
+        block.append(cover.bytes)
+        return block
     }
 
     private static func bytes(_ value: UInt32) -> Data {

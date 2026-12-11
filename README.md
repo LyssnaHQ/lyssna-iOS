@@ -33,6 +33,8 @@ Open **Lyrics** from Now Playing. Open **Lyssna** from Spotify’s profile or se
 
 Use Xcode with the iOS 26 SDK or newer. The deployment target is iOS 17. Lyssna uses native Liquid Glass on iOS 26 and later, with a material fallback on earlier versions.
 
+The first build downloads checksum-pinned LAME, libogg, and libvorbis source archives for Creator audio export. The build links them into the replaceable `LyssnaAudioCodecs.dylib` and includes their license notices in the app.
+
 ### Simulator preview
 
 Boot an iPhone or iPad Simulator in Xcode, then run:

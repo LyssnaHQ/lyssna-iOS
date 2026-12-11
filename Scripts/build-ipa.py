@@ -174,6 +174,8 @@ def stamp_archive(staged, packaged, bundle, version, work, minimum_ios, library)
             for path in resources.rglob("*") if path.is_file() and not path.name.startswith(".")
         })
         files[f"{bundle}/Frameworks/Lyssna.dylib"] = pathlib.Path(library)
+        files[f"{bundle}/Frameworks/LyssnaAudioCodecs.dylib"] = pathlib.Path(library).with_name("LyssnaAudioCodecs.dylib")
+        files[f"{bundle}/LyssnaResources/LyssnaAudioCodecs.txt"] = pathlib.Path(library).with_name("LyssnaAudioCodecs.txt")
         for entry in source.infolist():
             if is_watch_entry(entry.filename, bundle) or replaced_launch_resource(entry.filename, bundle, files):
                 continue
