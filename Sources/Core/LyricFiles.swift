@@ -218,6 +218,7 @@ enum LyricFiles {
             line.end += delay
             line.words = shifted(line.words)
             line.romanizedWords = line.romanizedWords.map(shifted)
+            line.translationWords = line.translationWords.map(shifted)
             return line
         }
         return ttml(portable, song: song)
@@ -282,7 +283,8 @@ enum LyricFiles {
             }.joined()
         }
         func notes(_ line: LyricLine, timedReading: String? = nil) -> String {
-            let translation = line.translation.isEmpty ? "" : "<span ttm:role=\"x-translation\">\(xml(line.translation))</span>"
+            let translatedText = LyricWording.authoredTranslationWords(for: line).map(spans) ?? xml(line.translation)
+            let translation = translatedText.isEmpty ? "" : "<span ttm:role=\"x-translation\">\(translatedText)</span>"
             let reading = timedReading ?? xml(line.romanization)
             let romanization = reading.isEmpty ? "" : "<span ttm:role=\"x-roman\">\(reading)</span>"
             return translation + romanization
@@ -405,6 +407,7 @@ private struct TTML {
     private struct Vocal {
         var parts = [Part]()
         var translation = ""
+        var translationWords = [LyricWord]()
         var romanization = ""
         var reading = [LyricWord]()
         var backgrounds = [(XMLNode, Timing, Singer)]()
@@ -413,12 +416,16 @@ private struct TTML {
     private struct Annotation {
         var translation = ""
         var translationRank = 0
+        var translationWords = [LyricWord]()
         var romanization = ""
         var reading = [LyricWord]()
 
         func applied(to source: LyricLine) -> LyricLine {
             var line = source
-            if line.translation.isEmpty { line.translation = translation }
+            if line.translation.isEmpty {
+                line.translation = translation
+                if !translationWords.isEmpty { line.translationWords = translationWords }
+            }
             if line.romanization.isEmpty { line.romanization = romanization }
             if line.romanizedWords == nil && !reading.isEmpty { line.romanizedWords = reading }
             return line
@@ -677,6 +684,7 @@ private struct TTML {
             } else if rank > entry.translationRank {
                 entry.translation = value
                 entry.translationRank = rank
+                entry.translationWords = readings(node, timing: Timing())
             }
         }
 
@@ -750,6 +758,7 @@ private struct TTML {
                         vocal.reading = readings(child, timing: position)
                     } else if child.isTranslation {
                         vocal.translation = child.text.stripped
+                        vocal.translationWords = readings(child, timing: position)
                     } else if child.name == "br" {
                         vocal.parts.append(.text(" "))
                     } else if child.name == "span", position.explicit, !child.hasTimedDescendant {
@@ -802,7 +811,9 @@ private struct TTML {
         let end = max(start, timing.end ?? start, words.map(\.end).max() ?? start)
         return LyricLine(text: text, start: start, end: end, words: words,
                          translation: vocal.translation, romanization: reading,
-                         romanizedWords: vocal.reading.isEmpty ? nil : vocal.reading, singer: singer, backing: backing)
+                         romanizedWords: vocal.reading.isEmpty ? nil : vocal.reading,
+                         translationWords: vocal.translationWords.isEmpty ? nil : vocal.translationWords,
+                         singer: singer, backing: backing)
     }
 
     private func outerBrackets(_ value: String) -> (Character, Character)? {

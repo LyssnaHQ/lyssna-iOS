@@ -125,6 +125,7 @@ struct LyricLine: Codable, Equatable, Identifiable, Sendable {
     var translation = ""
     var romanization = ""
     var romanizedWords: [LyricWord]?
+    var translationWords: [LyricWord]?
     var displayTranslationWords: [LyricWord]?
     var singer: Singer = .lead
     var backing = false

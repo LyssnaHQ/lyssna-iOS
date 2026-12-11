@@ -904,12 +904,14 @@ struct CreatorScreen: View {
                 line.end = 0
                 for index in line.words.indices { line.words[index].start = 0; line.words[index].end = 0 }
                 line.romanizedWords = nil
+                line.translationWords = nil
                 line.displayTranslationWords = nil
             }
         case .shift:
             let bounds = document.lines.lazy.filter { ids.contains($0.id) }.compactMap { line -> ClosedRange<Double>? in
                 var times = line.end > line.start || line.start > 0 ? [line.start, line.end].filter { $0 >= line.start } : []
-                for piece in line.words + (line.romanizedWords ?? []) + (line.displayTranslationWords ?? []) where piece.hasOnset {
+                let pieces = line.words + (line.romanizedWords ?? []) + (line.translationWords ?? [])
+                for piece in pieces where piece.hasOnset {
                     times.append(piece.start)
                     if piece.hasTiming { times.append(piece.end) }
                 }
@@ -932,6 +934,7 @@ struct CreatorScreen: View {
                 else if line.start > 0 { line.start = max(0, line.start + shift) }
                 line.words = line.words.map(moved)
                 line.romanizedWords = line.romanizedWords?.map(moved)
+                line.translationWords = line.translationWords?.map(moved)
                 line.displayTranslationWords = line.displayTranslationWords?.map(moved)
             }
         }

@@ -565,7 +565,7 @@ private struct LyricRow: View, Equatable {
                 if timed, let words = line.displayTranslationWords, !words.isEmpty {
                     TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16),
                               em: 16, accent: accent, alignment: alignment, highlight: false,
-                              style: readingStyle, estimated: true, sung: past)
+                              style: readingStyle, estimated: LyricWording.authoredTranslationWords(for: line) == nil, sung: past)
                 } else {
                     Text(line.translation)
                         .font(settings.interfaceFont.styled(.callout, size: 16))

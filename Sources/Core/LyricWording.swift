@@ -56,7 +56,8 @@ struct LyricWording: Equatable {
         }
 
         if translation != .off, !original.translation.stripped.isEmpty {
-            let words = Self.timedWords(for: original.translation, from: original.words)
+            let words = Self.authoredTranslationWords(for: original)
+                ?? Self.timedWords(for: original.translation, from: original.words, preferWholeWords: true)
             if translation == .replace {
                 line.text = original.translation
                 line.words = words
@@ -69,19 +70,41 @@ struct LyricWording: Equatable {
         return line
     }
 
+    static func authoredTranslationWords(for line: LyricLine) -> [LyricWord]? {
+        guard let words = line.translationWords, words.contains(where: \.hasTiming),
+              words.map(\.text).joined().split(whereSeparator: \.isWhitespace) ==
+                line.translation.split(whereSeparator: \.isWhitespace) else { return nil }
+        return words
+    }
+
     static func generatedReading(_ text: String) -> String? {
         guard let transformed = text.applyingTransform(.toLatin, reverse: false)?.stripped,
               transformed != text.stripped else { return nil }
         return transformed
     }
 
-    static func timedWords(for text: String, from cues: [LyricWord]) -> [LyricWord] {
-        let spans = cues.filter(\.hasTiming).sorted { $0.start < $1.start }
-        guard let end = spans.map(\.end).max() else { return [] }
+    static func timedWords(for text: String, from cues: [LyricWord], preferWholeWords: Bool = false) -> [LyricWord] {
         let tokenizer = NLTokenizer(unit: .word)
         tokenizer.string = text
         let starts = tokenizer.tokens(for: text.startIndex..<text.endIndex).map(\.lowerBound)
         guard !starts.isEmpty else { return [] }
+        let timed = cues.filter(\.hasTiming)
+        var spans = timed
+        if preferWholeWords {
+            var groups = [LyricWord]()
+            var priorEndsWithSpace = true
+            for word in timed {
+                if let index = groups.indices.last, !priorEndsWithSpace, word.text.first?.isWhitespace != true {
+                    groups[index].end = max(groups[index].end, word.end)
+                } else {
+                    groups.append(word)
+                }
+                priorEndsWithSpace = word.text.last?.isWhitespace == true
+            }
+            if groups.count == starts.count { spans = groups }
+        }
+        spans.sort { $0.start < $1.start }
+        guard let end = spans.map(\.end).max() else { return [] }
 
         // Map tokens onto the original vocal spans, retaining gaps at span boundaries.
         func time(at boundary: Int, ending: Bool) -> TimeInterval {
