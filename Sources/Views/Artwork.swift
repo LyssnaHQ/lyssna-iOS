@@ -218,7 +218,7 @@ struct LyricPulse: View {
     }
 }
 
-private struct ArtworkLoop: UIViewRepresentable {
+struct ArtworkLoop: UIViewRepresentable {
     let url: URL
     var playing = true
 

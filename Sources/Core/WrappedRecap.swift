@@ -43,6 +43,29 @@ struct WrappedRecap: Decodable, Equatable {
         }
         var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
         var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
+        var listeningPlace: Bool {
+            id == "wrapped-places-2" || (id.hasPrefix("wrapped-places-") && listeningPlaceHeading != nil)
+        }
+        private var listeningPlaceHeading: Int? {
+            lines?.firstIndex { $0.text.stripped.lowercased() == "your listening place" }
+        }
+        var listeningPlacePanorama: URL? {
+            guard listeningPlace else { return nil }
+            if let thumbnail = WrappedRecap.media(scene?.thumbnail ?? scene?.video?.thumbnail ?? video?.thumbnail) {
+                return thumbnail
+            }
+            guard let lines, let heading = listeningPlaceHeading, lines.indices.contains(heading + 1),
+                  lines[heading + 1].text.firstMatch(of: #/\bboat\b/#.ignoresCase()) != nil else { return nil }
+            return LyssnaResources.url("wrapped-boat", extension: "webp")
+        }
+        var hasListeningPlaceScene: Bool { listeningPlace && (listeningPlacePanorama != nil || videoURL != nil) }
+        var listeningPlaceTracks: [Track] {
+            let entries = [scene?.tracks, songs, audio.map { [$0] }].compactMap { $0 }.flatMap { $0 }
+            var seen = Set<String>()
+            return Array(entries.filter {
+                ($0.link != nil || WrappedRecap.media($0.preview) != nil) && seen.insert($0.uri).inserted
+            }.prefix(2))
+        }
         var artistCards: [Pack.Card] { cards ?? pack?.cards ?? [] }
         var duration: TimeInterval {
             if let milliseconds = scene?.video?.ms ?? video?.ms, (1_000...120_000).contains(milliseconds) {
@@ -144,8 +167,13 @@ struct WrappedRecap: Decodable, Equatable {
     struct Video: Decodable, Equatable {
         var url: String?
         var ms: Double?
+        var thumbnail: String?
     }
-    struct Scene: Decodable, Equatable { var video: Video?; var tracks: [Track]? }
+    struct Scene: Decodable, Equatable {
+        var video: Video?
+        var thumbnail: String?
+        var tracks: [Track]?
+    }
     struct Playlist: Decodable, Equatable {
         var uri: String
         var label: String?

@@ -140,7 +140,7 @@ struct WrappedScreen: View {
 
     private var timedStory: Bool {
         guard let story else { return false }
-        return story.videoURL == nil && (story.quiz == nil || answer != nil)
+        return !story.hasListeningPlaceScene && story.videoURL == nil && (story.quiz == nil || answer != nil)
     }
 
     private var navigation: some View {
@@ -207,7 +207,7 @@ struct WrappedScreen: View {
 
     private func startStoryAudio() {
         guard playStorySoundtracks, phase == .active, soundtrack == nil, !playingPreview,
-              let story, story.videoURL == nil, story.quiz == nil || answer != nil else { return }
+              let story, !story.hasListeningPlaceScene, story.videoURL == nil, story.quiz == nil || answer != nil else { return }
         let track = story.quiz?.revealSong ?? story.soundtrack
         if let track, track.link != nil, playback.playTrack != nil {
             soundtrack = track
@@ -279,7 +279,12 @@ struct WrappedScreen: View {
             if let label = story.label, !label.isEmpty {
                 Text(label).font(.largeTitle.weight(.heavy)).accessibilityAddTraits(.isHeader)
             }
-            if let video = story.videoURL {
+            if story.hasListeningPlaceScene {
+                WrappedListeningPlace(panorama: story.listeningPlacePanorama, video: story.videoURL,
+                                      tracks: story.listeningPlaceTracks, playingURI: soundtrack?.uri,
+                                      onFocus: playListeningPlaceTrack)
+                    .frame(height: 290)
+            } else if let video = story.videoURL {
                 WrappedVideoPlayer(url: video).aspectRatio(16 / 9, contentMode: .fit)
             } else if let artwork = story.artwork {
                 image(artwork, alt: story.pictures?.first?.alt).frame(maxHeight: 320)
@@ -306,8 +311,10 @@ struct WrappedScreen: View {
                     LabeledContent(fact.name, value: fact.value.formatted())
                 }
             }
-            tracks(story.songs ?? story.scene?.tracks ?? [])
-            if story.quiz == nil, story.videoURL == nil, let track = story.soundtrack { soundtrackButton(track) }
+            if !story.hasListeningPlaceScene {
+                tracks(story.songs ?? story.scene?.tracks ?? [])
+                if story.quiz == nil, story.videoURL == nil, let track = story.soundtrack { soundtrackButton(track) }
+            }
             if let audio = story.preview {
                 Button(playingPreview ? "Pause preview" : "Play preview", systemImage: playingPreview ? "pause" : "play") {
                     togglePreview(audio)
@@ -322,6 +329,19 @@ struct WrappedScreen: View {
         .frame(maxWidth: .infinity)
         .foregroundStyle(.white)
         .tint(color(story.accent) ?? LyssnaColor.accent)
+    }
+
+    private func playListeningPlaceTrack(_ track: WrappedRecap.Track?) {
+        if let track, soundtrack?.uri == track.uri { return }
+        stopSoundtrack()
+        player?.pause()
+        playingPreview = false
+        guard let track else { return }
+        if track.link != nil, playback.playTrack != nil {
+            soundtrack = track
+        } else if let preview = WrappedRecap.media(track.preview) {
+            togglePreview(preview)
+        }
     }
 
     private func lines(_ lines: [WrappedRecap.Line]?) -> some View {
@@ -641,6 +661,130 @@ private struct WrappedSoundtrackCaptions: View {
                 Text(line.translation).font(.caption).foregroundStyle(.secondary).lineLimit(2)
             }
         }
+    }
+}
+
+private struct WrappedListeningPlace: View {
+    let panorama: URL?
+    let video: URL?
+    let tracks: [WrappedRecap.Track]
+    let playingURI: String?
+    let onFocus: (WrappedRecap.Track?) -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
+    @GestureState private var translation: CGSize = .zero
+    @State private var camera = CGPoint.zero
+    @State private var focusedURI: String?
+    @State private var still: UIImage?
+
+    var body: some View {
+        GeometryReader { geometry in
+            let size = geometry.size
+            let look = panned(from: camera, by: translation, in: size)
+            ZStack {
+                Color.black
+                backdrop
+                    .frame(width: size.width * 1.42, height: size.height * 1.42)
+                    .clipped()
+                    .offset(x: look.x * size.width * 0.20, y: look.y * size.height * 0.20)
+                    .accessibilityHidden(true)
+                LinearGradient(colors: [.black.opacity(0.35), .clear, .black.opacity(0.55)],
+                               startPoint: .top, endPoint: .bottom)
+                    .allowsHitTesting(false)
+                ForEach(Array(tracks.enumerated()), id: \.element.uri) { index, track in
+                    let anchor = point(for: index)
+                    let x = (anchor.x + 0.24 * look.x) * size.width
+                    let y = (anchor.y + 0.24 * look.y) * size.height
+                    Button {
+                        center(index)
+                    } label: {
+                        HStack(spacing: 7) {
+                            Image(systemName: playingURI == track.uri ? "waveform" : "play.fill")
+                            Text(track.title).lineLimit(1)
+                        }
+                        .font(.caption.weight(.semibold))
+                        .frame(maxWidth: .infinity, minHeight: 44)
+                        .padding(.horizontal, 8)
+                        .background(.black.opacity(0.74), in: .capsule)
+                    }
+                    .buttonStyle(.plain)
+                    .foregroundStyle(.white)
+                    .frame(width: min(156, size.width * 0.44))
+                    .position(x: min(size.width * 0.76, max(size.width * 0.24, x)),
+                              y: min(size.height - 24, max(24, y)))
+                    .accessibilityLabel("Play \(track.title)")
+                    .accessibilityAddTraits(playingURI == track.uri ? .isSelected : [])
+                }
+            }
+            .frame(width: size.width, height: size.height)
+            .clipShape(.rect(cornerRadius: 12))
+            .contentShape(.rect)
+            .simultaneousGesture(DragGesture(minimumDistance: 9)
+                .updating($translation) { gesture, offset, _ in offset = gesture.translation }
+                .onEnded { gesture in
+                    camera = panned(from: camera, by: gesture.translation, in: size)
+                    updateFocus()
+                })
+        }
+        .task(id: panorama) {
+            still = panorama.flatMap { $0.isFileURL ? UIImage(contentsOfFile: $0.path) : nil }
+        }
+    }
+
+    private var backdrop: some View {
+        ZStack {
+            if let still {
+                Image(uiImage: still).resizable().scaledToFill()
+            } else if let panorama, !panorama.isFileURL {
+                AsyncImage(url: panorama) { image in
+                    image.resizable().scaledToFill()
+                } placeholder: {
+                    Color.black
+                }
+            }
+            if let video, !reduceMotion || panorama == nil {
+                ArtworkLoop(url: video, playing: phase == .active && !reduceMotion)
+                    .allowsHitTesting(false)
+            }
+        }
+    }
+
+    private func point(for index: Int) -> CGPoint {
+        index == 0 ? CGPoint(x: 0.28, y: 0.54) : CGPoint(x: 0.72, y: 0.67)
+    }
+
+    private func panned(from origin: CGPoint, by offset: CGSize, in size: CGSize) -> CGPoint {
+        CGPoint(x: min(1, max(-1, origin.x + offset.width / max(1, size.width * 0.32))),
+                y: min(1, max(-1, origin.y + offset.height / max(1, size.height * 0.32))))
+    }
+
+    private func center(_ index: Int) {
+        let anchor = point(for: index)
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            camera = CGPoint(x: (0.5 - anchor.x) / 0.24, y: (0.5 - anchor.y) / 0.24)
+        }
+        let track = tracks[index]
+        focusedURI = track.uri
+        onFocus(track)
+    }
+
+    private func updateFocus() {
+        var nearest: WrappedRecap.Track?
+        var nearestDistance = CGFloat.infinity
+        for (index, track) in tracks.enumerated() {
+            let anchor = point(for: index)
+            let x: CGFloat = (anchor.x + 0.24 * camera.x - 0.5) / 0.14
+            let y: CGFloat = (anchor.y + 0.24 * camera.y - 0.5) / 0.18
+            let distance = (x * x + y * y).squareRoot()
+            let threshold: CGFloat = track.uri == focusedURI ? 1.12 : 0.9
+            if distance <= threshold, distance < nearestDistance {
+                nearestDistance = distance
+                nearest = track
+            }
+        }
+        guard nearest?.uri != focusedURI else { return }
+        focusedURI = nearest?.uri
+        onFocus(nearest)
     }
 }
 
