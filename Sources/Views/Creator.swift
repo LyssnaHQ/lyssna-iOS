@@ -14,6 +14,7 @@ struct CreatorScreen: View {
     @State private var removingTake: CreatorTake?
     @State private var loadingAudio = false
     @State private var document = LyricDocument()
+    @State private var timingLanes = CreatorTimingLanes()
     @State private var song: Song?
     @State private var selected: UUID?
     @State private var selectedWord: Int?
@@ -176,6 +177,16 @@ struct CreatorScreen: View {
         }
         .preferredColorScheme(.dark)
         .task(id: session.playback.song?.uri) { start() }
+        .task(id: document.lines) {
+            let lines = document.lines
+            let work = Task.detached(priority: .userInitiated) { CreatorTimingLanes(lines: lines) }
+            let lanes = await withTaskCancellationHandler {
+                await work.value
+            } onCancel: {
+                work.cancel()
+            }
+            if !Task.isCancelled { timingLanes = lanes }
+        }
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
         }
@@ -732,7 +743,9 @@ struct CreatorScreen: View {
                 if useLocalAudio, audio.loaded {
                     CreatorAudioTimeline(audio: audio, position: time - audioOffset, offset: audioOffset,
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
-                                         seek: canSeek ? { seek($0) } : nil)
+                                         seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
+                                         selection: selected.map { .init(line: $0, word: selectedWord) },
+                                         lyricOffset: document.offset, selectSegment: selectTimingSegment, editSegment: editTimingSegment)
                 }
                 if transportDuration > 0 {
                     StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
@@ -1131,6 +1144,72 @@ struct CreatorScreen: View {
         recordEdit()
         document.lines[index] = line
         changed()
+    }
+
+    private func selectTimingSegment(_ target: CreatorTimingLanes.Selection) {
+        guard let line = document.lines.first(where: { $0.id == target.line }) else { return }
+        if selected != target.line { select(line) }
+        selectedWord = target.word
+    }
+
+    private func editTimingSegment(_ target: CreatorTimingLanes.Selection, _ edge: CreatorTimingLanes.Edge,
+                                   _ shift: TimeInterval, _ snap: Bool, _ link: Bool) {
+        guard canSeek, shift.isFinite, shift != 0,
+              let row = document.lines.firstIndex(where: { $0.id == target.line }) else { return }
+        let line = document.lines[row]
+        guard let index = target.word else {
+            guard edge != .move else { return }
+            let boundary: Boundary = edge == .start ? .start : .end
+            let time = (edge == .start ? line.start : line.end) + shift
+            editLineTime(line.id, boundary, value: adjustedDragTime(time, edge: edge, snap: snap))
+            return
+        }
+        var words = line.words
+        guard words.indices.contains(index), words[index].hasTiming else { return }
+        let original = words[index]
+        let previous = words[..<index].lastIndex(where: \.hasOnset)
+        let next = words.dropFirst(index + 1).firstIndex(where: \.hasOnset)
+        let minimum = Self.minimumSpan
+        let linkedStart = link && previous.map { words[$0].hasTiming && abs(words[$0].end - original.start) < minimum / 2 } == true
+        let linkedEnd = link && next.map { words[$0].hasTiming && abs(words[$0].start - original.end) < minimum / 2 } == true
+        let lower = previous.map {
+            linkedStart || !words[$0].hasTiming ? words[$0].start + minimum : words[$0].end
+        } ?? 0
+        let upper = min(timingLimit, next.map { linkedEnd ? words[$0].end - minimum : words[$0].start } ?? timingLimit)
+
+        switch edge {
+        case .start:
+            let last = original.end - minimum
+            guard last >= lower else { return }
+            words[index].start = min(last, max(lower, adjustedDragTime(original.start + shift, edge: edge, snap: snap)))
+        case .end:
+            let first = original.start + minimum
+            guard upper >= first else { return }
+            words[index].end = max(first, min(upper, adjustedDragTime(original.end + shift, edge: edge, snap: snap)))
+        case .move:
+            let width = original.end - original.start
+            guard upper - width >= lower else { return }
+            words[index].start = min(upper - width, max(lower, adjustedDragTime(original.start + shift, edge: edge, snap: snap)))
+            words[index].end = words[index].start + width
+        }
+        if linkedStart, let previous { words[previous].end = words[index].start }
+        if linkedEnd, let next { words[next].start = words[index].end }
+        guard words != line.words else { return }
+        recordEdit()
+        replaceWords(words, line: row)
+    }
+
+    private func adjustedDragTime(_ time: TimeInterval, edge: CreatorTimingLanes.Edge, snap: Bool) -> TimeInterval {
+        guard snap else { return time }
+        let position = time + document.offset
+        if timingMode == .beat, let snapped = editorBeat?.snapped(position, dividing: beatDivision, duration: duration) {
+            return snapped - document.offset
+        }
+        if timingMode == .spectrum, let adjusted = audio.assistedTime(position - audioOffset, ending: edge == .end,
+                                                                     settings: timingAssistance) {
+            return adjusted + audioOffset - document.offset
+        }
+        return abs(elapsed - position) <= 0.08 ? elapsed - document.offset : time
     }
 
     private func prepareWords() {

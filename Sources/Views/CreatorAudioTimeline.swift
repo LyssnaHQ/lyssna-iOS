@@ -8,12 +8,22 @@ struct CreatorAudioTimeline: View {
     let beat: CreatorBeat?
     let subdivision: Int
     let seek: ((TimeInterval) -> Void)?
+    let lanes: CreatorTimingLanes
+    let selection: CreatorTimingLanes.Selection?
+    let lyricOffset: TimeInterval
+    let selectSegment: (CreatorTimingLanes.Selection) -> Void
+    let editSegment: (CreatorTimingLanes.Selection, CreatorTimingLanes.Edge, TimeInterval, Bool, Bool) -> Void
 
     @AppStorage("Lyssna.creator.spectrum.zoom") private var zoom = Zoom.track
     @AppStorage("Lyssna.creator.spectrum.voice") private var voice = false
     @AppStorage("Lyssna.creator.spectrum.follow") private var follow = true
     @AppStorage("Lyssna.creator.spectrum.center") private var centered = false
+    @AppStorage("Lyssna.creator.spectrum.lyricLanes") private var showLanes = true
+    @AppStorage("Lyssna.creator.spectrum.everyLine") private var showAllLines = true
+    @AppStorage("Lyssna.creator.spectrum.snapEdits") private var snapEdits = false
+    @AppStorage("Lyssna.creator.spectrum.linkEdges") private var linkEdges = true
     @State private var heldStart: TimeInterval?
+    @State private var frozenWindow: ClosedRange<TimeInterval>?
     @State private var detail: Detail?
 
     private enum Zoom: String, CaseIterable, Identifiable {
@@ -45,6 +55,7 @@ struct CreatorAudioTimeline: View {
     private var length: TimeInterval { min(audio.duration, zoom.seconds ?? audio.duration) }
     private var viewport: ClosedRange<TimeInterval> {
         let duration = audio.duration
+        if let frozenWindow { return frozenWindow }
         guard length > 0, length < duration else { return 0...duration }
         let page = floor(position / length) * length
         let desired = centered ? position - length / 2 : heldStart ?? page
@@ -72,6 +83,13 @@ struct CreatorAudioTimeline: View {
         VStack(spacing: 4) {
             if let analysis = visibleDetail?.audio ?? audio.waveform {
                 let range = visibleDetail?.request.range ?? (0...audio.duration)
+                if showLanes {
+                    CreatorTimingLaneView(lanes: lanes, selection: selection, timeSpan: shifted(view),
+                                          offset: lyricOffset, showAll: showAllLines, canEdit: seek != nil,
+                                          select: selectSegment, freeze: { frozenWindow = $0 ? view : nil }) { target, edge, delta in
+                        editSegment(target, edge, delta, snapEdits, linkEdges)
+                    }
+                }
                 EditorWaveform(analysis: analysis, spectrumStyle: spectrumStyle,
                                progress: (position - view.lowerBound) / max(0.001, length),
                                beat: beat, timeSpan: shifted(view), dataSpan: shifted(range), subdivision: subdivision)
@@ -115,6 +133,14 @@ struct CreatorAudioTimeline: View {
                     Toggle("Follow playback", isOn: $follow)
                     Toggle("Center playhead", isOn: $centered)
                     if spectrumStyle != nil { Toggle("Voice view", isOn: $voice) }
+                    Section("Lyric timing") {
+                        Toggle("Show lyric lanes", isOn: $showLanes)
+                        if showLanes {
+                            Toggle("Show every line", isOn: $showAllLines)
+                            Toggle("Snap timing edits", isOn: $snapEdits)
+                            Toggle("Link touching boundaries", isOn: $linkEdges)
+                        }
+                    }
                 }
                 .labelStyle(.iconOnly)
             }
@@ -133,6 +159,7 @@ struct CreatorAudioTimeline: View {
         }
         .onChange(of: audio.sourceVersion) { _, _ in
             detail = nil
+            frozenWindow = nil
             heldStart = follow ? nil : viewport.lowerBound
         }
         .task(id: request) {
