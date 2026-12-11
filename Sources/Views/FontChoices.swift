@@ -9,12 +9,20 @@ struct FontChoices: View {
     @State private var failure: String?
 
     var body: some View {
-        Toggle("Use custom lyrics font", isOn: $preferences.values.customLyricsFont)
-        LyssnaFontPicker(title: "Lyrics font", field: \.font, enabled: preferences.values.customLyricsFont,
-                         preferences: preferences, library: library)
-        Toggle("Use custom interface font", isOn: $preferences.values.customInterfaceFont)
-        LyssnaFontPicker(title: "Interface font", field: \.interfaceFont, enabled: preferences.values.customInterfaceFont,
-                         preferences: preferences, library: library)
+        HideableSetting(id: "lyric_font", title: "Lyrics font", preferences: preferences) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Use custom lyrics font", isOn: $preferences.values.customLyricsFont)
+                LyssnaFontPicker(title: "Lyrics font", field: \.font, enabled: preferences.values.customLyricsFont,
+                                 preferences: preferences, library: library)
+            }
+        }
+        HideableSetting(id: "ui_font", title: "Interface font", preferences: preferences) {
+            VStack(alignment: .leading, spacing: 8) {
+                Toggle("Use custom interface font", isOn: $preferences.values.customInterfaceFont)
+                LyssnaFontPicker(title: "Interface font", field: \.interfaceFont, enabled: preferences.values.customInterfaceFont,
+                                 preferences: preferences, library: library)
+            }
+        }
         DisclosureGroup("Import font from URL") {
             TextField("https://example.com/font.ttf", text: $address)
                 .accessibilityLabel("Font URL")

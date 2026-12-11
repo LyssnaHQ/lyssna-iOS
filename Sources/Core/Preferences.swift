@@ -116,6 +116,8 @@ struct LyssnaSettings: Codable, Equatable {
     var rememberSettingsPage = true
     var allowHiddenSettings = false
     var hiddenSettingsPages = Set<String>()
+    var hiddenSettingsControls = [String: String]()
+    var showSettingsHideButtons = true
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
@@ -260,6 +262,8 @@ struct LyssnaSettings: Codable, Equatable {
         rememberSettingsPage = value(.rememberSettingsPage, rememberSettingsPage)
         allowHiddenSettings = value(.allowHiddenSettings, allowHiddenSettings)
         hiddenSettingsPages = value(.hiddenSettingsPages, hiddenSettingsPages)
+        hiddenSettingsControls = value(.hiddenSettingsControls, hiddenSettingsControls)
+        showSettingsHideButtons = value(.showSettingsHideButtons, showSettingsHideButtons)
         reviewer = value(.reviewer, reviewer)
         normalize()
     }
@@ -273,6 +277,9 @@ struct LyssnaSettings: Codable, Equatable {
         fontSize = bounded(fontSize, within: 0.5...2, fallback: 1)
         var seenFonts = Set<StageFont>()
         recentFonts = Array(recentFonts.filter { $0 != .system && seenFonts.insert($0).inserted }.prefix(12))
+        hiddenSettingsControls = hiddenSettingsControls.filter {
+            $0.key.utf8.count <= 100 && $0.key.wholeMatch(of: #/[A-Za-z0-9_.:-]+/#) != nil && $0.value.utf8.count <= 160
+        }
         backgroundBrightness = bounded(backgroundBrightness, within: 0.2...1.5, fallback: 1)
         backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)
         followLead = bounded(followLead, within: 0...1, fallback: 0.2)
@@ -447,6 +454,10 @@ enum DesktopPreferences {
             "lyrics_font_enabled": settings.customLyricsFont && settings.font != .system,
             "custom_fonts_enabled": settings.customInterfaceFont && settings.interfaceFont != .system,
             "font_history": settings.recentFonts.compactMap { desktopFonts[$0] },
+            "settings_remember_place": settings.rememberSettingsPage,
+            "settings_allow_hiding": settings.allowHiddenSettings,
+            "settings_hide_buttons": settings.showSettingsHideButtons,
+            "hidden_settings": settings.hiddenSettingsControls.keys.filter { !$0.hasPrefix("ios:") }.sorted(),
             "lyric_offset_ms": -settings.offset * 1_000,
             "lyric_song_offsets": settings.songOffsets.mapValues { -$0 * 1_000 },
             "lyrics_pinned_footer": !settings.pinnedCredits ? "off" : (settings.pinnedWriters ? "full" : "no_writers"),
@@ -623,6 +634,16 @@ enum DesktopPreferences {
         if let history = strings(values["font_history"]) {
             let imported = history.prefix(12).compactMap { font(from: $0, default: .system) }
             settings.recentFonts = imported + settings.recentFonts
+        }
+        if let enabled = values["settings_remember_place"] as? Bool { settings.rememberSettingsPage = enabled }
+        if let enabled = values["settings_allow_hiding"] as? Bool { settings.allowHiddenSettings = enabled }
+        if let enabled = values["settings_hide_buttons"] as? Bool { settings.showSettingsHideButtons = enabled }
+        if let hidden = strings(values["hidden_settings"]) {
+            let existing = settings.hiddenSettingsControls
+            settings.hiddenSettingsControls = existing.filter { $0.key.hasPrefix("ios:") }
+            for id in hidden.prefix(200) where id != "source-order" && !id.hasPrefix("ios:") {
+                settings.hiddenSettingsControls[id] = existing[id] ?? id.replacingOccurrences(of: "_", with: " ").capitalized
+            }
         }
         if let value = values["lyric_offset_ms"] as? Double { settings.offset = -value / 1_000 }
         if let value = values["lyrics_pinned_footer"] as? String {

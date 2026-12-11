@@ -248,12 +248,11 @@ struct SettingsScreen: View {
                             UserDefaults.standard.removeObject(forKey: LyssnaPreferences.settingsScrollKey)
                         }
                     }
-                Toggle("Allow hiding settings pages", isOn: $preferences.values.allowHiddenSettings)
+                Toggle("Allow hiding settings", isOn: $preferences.values.allowHiddenSettings)
                 if preferences.values.allowHiddenSettings {
-                    ForEach(SettingsPage.allCases.filter(isHidden)) { page in
-                        Button("Restore \(page.rawValue)", systemImage: "eye") {
-                            preferences.values.hiddenSettingsPages.remove(page.rawValue)
-                        }
+                    Toggle("Show hide buttons", isOn: $preferences.values.showSettingsHideButtons)
+                    NavigationLink("Hidden settings") {
+                        hiddenSettings.environment(\.lyssnaPageBack, true)
                     }
                 }
             }
@@ -265,6 +264,43 @@ struct SettingsScreen: View {
             }
         }
         .lyssnaPage("Advanced")
+    }
+
+    private var hiddenSettings: some View {
+        let pages = SettingsPage.allCases.filter(isHidden)
+        let controls = preferences.values.hiddenSettingsControls
+        return LyssnaList {
+            if pages.isEmpty && controls.isEmpty {
+                Text("No hidden settings").foregroundStyle(.secondary)
+            }
+            if !pages.isEmpty {
+                LyssnaSection("Pages") {
+                    ForEach(pages) { page in
+                        Button("Restore \(page.rawValue)", systemImage: "eye") {
+                            preferences.values.hiddenSettingsPages.remove(page.rawValue)
+                        }
+                    }
+                }
+            }
+            if !controls.isEmpty {
+                LyssnaSection("Controls") {
+                    ForEach(controls.keys.sorted { (controls[$0] ?? $0) < (controls[$1] ?? $1) }, id: \.self) { id in
+                        Button("Restore \(controls[id] ?? id)", systemImage: "eye") {
+                            preferences.values.hiddenSettingsControls.removeValue(forKey: id)
+                        }
+                    }
+                }
+            }
+        }
+        .lyssnaPage("Hidden settings")
+    }
+
+    private func setting<Content: View>(_ id: String, _ title: String, @ViewBuilder content: @escaping () -> Content) -> some View {
+        HideableSetting(id: id, title: title, preferences: preferences, content: content)
+    }
+
+    private func settingToggle(_ id: String, _ title: String, isOn: Binding<Bool>) -> some View {
+        setting(id, title) { Toggle(title, isOn: isOn) }
     }
 
     private func confirmReset(data: Bool) {
@@ -299,135 +335,182 @@ struct SettingsScreen: View {
     private var appearance: some View {
         LyssnaList {
             LyssnaSection("Stage") {
-                Picker("Layout", selection: $preferences.values.mode) {
-                    ForEach(StageMode.allCases) { Text($0.title).tag($0) }
+                setting("ios:layout", "Layout") {
+                    Picker("Layout", selection: $preferences.values.mode) {
+                        ForEach(StageMode.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Picker("Background", selection: $preferences.values.background) {
-                    ForEach(StageBackground.allCases) { Text($0.rawValue).tag($0) }
+                setting("lyrics_background", "Background") {
+                    Picker("Background", selection: $preferences.values.background) {
+                        ForEach(StageBackground.allCases) { Text($0.rawValue).tag($0) }
+                    }
                 }
-                Picker("Pinned credits", selection: $preferences.values.pinnedCreditMode) {
-                    ForEach(PinnedCreditMode.allCases) { Text($0.rawValue).tag($0) }
+                setting("lyrics_pinned_footer", "Pinned credits") {
+                    Picker("Pinned credits", selection: $preferences.values.pinnedCreditMode) {
+                        ForEach(PinnedCreditMode.allCases) { Text($0.rawValue).tag($0) }
+                    }
                 }
-                Toggle("Show artwork", isOn: $preferences.values.showArtwork)
-                Toggle("Crossfade artwork", isOn: $preferences.values.coverCrossfade)
-                Toggle("Artwork backdrop in Now Playing", isOn: $preferences.values.nowPlayingAmbience)
-                Toggle("Hide Lyssna lyrics in Now Playing", isOn: $preferences.values.hideNowPlayingLyrics)
+                settingToggle("lyrics_hide_artwork", "Show artwork", isOn: $preferences.values.showArtwork)
+                settingToggle("cover_animation", "Crossfade artwork", isOn: $preferences.values.coverCrossfade)
+                settingToggle("npv_ambience", "Artwork backdrop in Now Playing", isOn: $preferences.values.nowPlayingAmbience)
+                settingToggle("lyrics_hide_npv", "Hide Lyssna lyrics in Now Playing", isOn: $preferences.values.hideNowPlayingLyrics)
                 if !preferences.values.hideNowPlayingLyrics {
-                    Toggle("Hide Lyssna card without lyrics", isOn: $preferences.values.hideEmptyNowPlayingLyrics)
+                    settingToggle("lyrics_hide_npv_empty", "Hide Lyssna card without lyrics", isOn: $preferences.values.hideEmptyNowPlayingLyrics)
                 }
-                Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
-                Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
-                    ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }
+                settingToggle("canvas_lyrics", "Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
+                setting("apple_animated_artwork", "Apple Music animated artwork") {
+                    Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
+                        ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
-                Toggle("Show up next", isOn: $preferences.values.showUpcoming)
-                Toggle("Put lyrics toolbar at bottom", isOn: $preferences.values.toolbarAtBottom)
-                Picker("Release year", selection: $preferences.values.yearPosition) {
-                    ForEach(StageYearPosition.allCases) { Text($0.title).tag($0) }
+                settingToggle("lyrics_artwork_right", "Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
+                settingToggle("lyrics_up_next", "Show up next", isOn: $preferences.values.showUpcoming)
+                settingToggle("lyrics_toolbar_bottom", "Put lyrics toolbar at bottom", isOn: $preferences.values.toolbarAtBottom)
+                setting("lyrics_year_position", "Release year") {
+                    Picker("Release year", selection: $preferences.values.yearPosition) {
+                        ForEach(StageYearPosition.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Picker("Always show in Cinema", selection: $preferences.values.cinemaControls) {
-                    ForEach(CinemaControlVisibility.allCases) { Text($0.title).tag($0) }
+                setting("fullscreen_always_show", "Always show in Cinema") {
+                    Picker("Always show in Cinema", selection: $preferences.values.cinemaControls) {
+                        ForEach(CinemaControlVisibility.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Picker("Stage volume slider", selection: $preferences.values.volumePosition) {
-                    ForEach(StageVolumePosition.allCases) { Text($0.title).tag($0) }
+                setting("fullscreen_volume", "Stage volume slider") {
+                    Picker("Stage volume slider", selection: $preferences.values.volumePosition) {
+                        ForEach(StageVolumePosition.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Toggle("Glass seek bar", isOn: $preferences.values.glassSeekBar)
-                Toggle("Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
-                LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
-                            range: 0.2...1.5, format: percent)
-                LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)
+                settingToggle("glass_seek", "Glass seek bar", isOn: $preferences.values.glassSeekBar)
+                settingToggle("reduce_motion", "Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
+                setting("lyrics_background_brightness", "Background brightness") {
+                    LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
+                                range: 0.2...1.5, format: percent)
+                }
+                setting("lyrics_background_blur", "Background blur") {
+                    LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)
+                }
             }
             LyssnaSection("Floating lyrics") {
-                Toggle("Liquid Glass", isOn: $preferences.values.glass)
+                settingToggle("liquid_glass", "Liquid Glass", isOn: $preferences.values.glass)
             }
 
             LyssnaSection("Type") {
                 FontChoices(preferences: preferences, library: preferences.fonts)
-                LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
-                            range: 0.7...1.7, step: 0.05, format: percent)
-                Picker("Word filter", selection: $preferences.values.wordCase) {
-                    ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
+                setting("lyric_size", "Lyrics size") {
+                    LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
+                                range: 0.7...1.7, step: 0.05, format: percent)
+                }
+                setting("lyrics_word_filter", "Word filter") {
+                    Picker("Word filter", selection: $preferences.values.wordCase) {
+                        ForEach(LyricWordCase.allCases) { Text($0.rawValue).tag($0) }
+                    }
                 }
             }
 
             LyssnaSection("Lyrics layout") {
-                Picker("Align lyrics", selection: $preferences.values.lyricAlignment) {
-                    ForEach(LyricAlignment.allCases) { Text($0.rawValue).tag($0) }
+                setting("lyrics_right_align", "Align lyrics") {
+                    Picker("Align lyrics", selection: $preferences.values.lyricAlignment) {
+                        ForEach(LyricAlignment.allCases) { Text($0.rawValue).tag($0) }
+                    }
                 }
-                Toggle("Flip duet sides", isOn: $preferences.values.flipDuet)
-                Picker("Sections and singers", selection: $preferences.values.sectionDisplay) {
-                    ForEach(LyricSectionDisplay.allCases) { Text($0.title).tag($0) }
+                settingToggle("lyrics_flip_duet", "Flip duet sides", isOn: $preferences.values.flipDuet)
+                setting("lyrics_section_display", "Sections and singers") {
+                    Picker("Sections and singers", selection: $preferences.values.sectionDisplay) {
+                        ForEach(LyricSectionDisplay.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Toggle("Credits follow lyric alignment", isOn: $preferences.values.creditsFollowLyrics)
-                Toggle("Discord usernames in Spicy Lyrics credits", isOn: $preferences.values.discordCreditUsernames)
-                Toggle("Highlight lyrics on pointer hover", isOn: $preferences.values.showLyricHover)
-                Toggle("Show loading animation", isOn: $preferences.values.showLoadingLyrics)
-                Toggle("Show unavailable lyrics notice", isOn: $preferences.values.showUnavailableLyrics)
-                Toggle("Wide duet lines", isOn: $preferences.values.wideDuet)
-                Toggle("Compact spacing", isOn: $preferences.values.compactLyrics)
-                Toggle("Simple word animation", isOn: $preferences.values.simpleLyrics)
-                Toggle("Fade completed lines", isOn: $preferences.values.minimalLyrics)
+                settingToggle("lyrics_credits_follow", "Credits follow lyric alignment", isOn: $preferences.values.creditsFollowLyrics)
+                settingToggle("lyrics_discord_usernames", "Discord usernames in Spicy Lyrics credits", isOn: $preferences.values.discordCreditUsernames)
+                settingToggle("lyrics_line_hover", "Highlight lyrics on pointer hover", isOn: $preferences.values.showLyricHover)
+                settingToggle("lyrics_skeleton", "Show loading animation", isOn: $preferences.values.showLoadingLyrics)
+                settingToggle("lyrics_no_lyrics_notice", "Show unavailable lyrics notice", isOn: $preferences.values.showUnavailableLyrics)
+                settingToggle("lyrics_wide_duet", "Wide duet lines", isOn: $preferences.values.wideDuet)
+                settingToggle("lyrics_compact", "Compact spacing", isOn: $preferences.values.compactLyrics)
+                settingToggle("lyrics_simple", "Simple word animation", isOn: $preferences.values.simpleLyrics)
+                settingToggle("lyrics_minimal", "Fade completed lines", isOn: $preferences.values.minimalLyrics)
                 if preferences.values.minimalLyrics {
-                    Toggle("Keep overlapping lines", isOn: $preferences.values.keepOverlaps)
+                    settingToggle("lyrics_keep_overlaps", "Keep overlapping lines", isOn: $preferences.values.keepOverlaps)
                 }
             }
 
             LyssnaSection("Effects") {
                 ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
-                    Toggle(isOn: membership($preferences.values.effects, effect)) {
-                        HStack {
-                            Label(effect == .pulse ? "Audio visualizer" : effect.rawValue, systemImage: effect.icon)
-                            if effect == .rainbow { SettingsBadge(ids: [.rainbow]) }
+                    let title = effect == .pulse ? "Audio visualizer" : effect.rawValue
+                    setting(effectSettingID(effect), title) {
+                        Toggle(isOn: membership($preferences.values.effects, effect)) {
+                            HStack {
+                                Label(title, systemImage: effect.icon)
+                                if effect == .rainbow { SettingsBadge(ids: [.rainbow]) }
+                            }
                         }
                     }
                 }
-                Picker(selection: $preferences.values.romanizationMode) {
-                    ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-                } label: {
-                    HStack {
-                        Text("Romanization")
-                        SettingsBadge(ids: [.romanization])
+                setting("romanized", "Romanization") {
+                    Picker(selection: $preferences.values.romanizationMode) {
+                        ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+                    } label: {
+                        HStack {
+                            Text("Romanization")
+                            SettingsBadge(ids: [.romanization])
+                        }
                     }
                 }
-                Picker(selection: $preferences.values.translationMode) {
-                    ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-                } label: {
-                    HStack {
-                        Text("Translations")
-                        SettingsBadge(ids: [.translations])
+                setting("lyrics_translations", "Translations") {
+                    Picker(selection: $preferences.values.translationMode) {
+                        ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+                    } label: {
+                        HStack {
+                            Text("Translations")
+                            SettingsBadge(ids: [.translations])
+                        }
                     }
                 }
                 if preferences.values.romanizationMode != .off {
-                    Toggle("Romaji as written", isOn: $preferences.values.romajiAsWritten)
+                    settingToggle("romaji_as_written", "Romaji as written", isOn: $preferences.values.romajiAsWritten)
                 }
                 if preferences.values.translationMode != .off {
-                    Toggle("Translate online lyrics with Google", isOn: $preferences.values.onlineLyricTranslations)
-                    Text("Sends lyric lines with missing translations to Google Translate.")
-                        .font(.caption).foregroundStyle(.secondary)
+                    setting("ios:onlineLyricTranslations", "Translate online lyrics with Google") {
+                        VStack(alignment: .leading, spacing: 4) {
+                            Toggle("Translate online lyrics with Google", isOn: $preferences.values.onlineLyricTranslations)
+                            Text("Sends lyric lines with missing translations to Google Translate.")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
                 }
-                Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
+                setting("lyrics_snowfall", "Seasonal snowfall") {
+                    Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
+                }
                 if preferences.values.effects.contains(.gravity) {
-                    Toggle("Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)
-                    LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150, step: 5) {
-                        "\(Int($0))%"
+                    settingToggle("lyrics_seek_compensation", "Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)
+                    setting("gravity_word_density", "Word density") {
+                        LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150, step: 5) {
+                            "\(Int($0))%"
+                        }
                     }
                 }
                 if preferences.values.effects.contains(.highlighter) {
                     if preferences.values.effects.contains(.gravity) {
-                        Toggle("Connect sung words with ink", isOn: $preferences.values.gravityLinks)
+                        settingToggle("gravity_links", "Connect sung words with ink", isOn: $preferences.values.gravityLinks)
                         if preferences.values.gravityLinks {
-                            LyssnaRange(title: "Connecting line thickness", value: $preferences.values.gravityLinkWidth,
-                                        range: 10...100, step: 5) { "\(Int($0))%" }
+                            setting("gravity_link_width", "Connecting line thickness") {
+                                LyssnaRange(title: "Connecting line thickness", value: $preferences.values.gravityLinkWidth,
+                                            range: 10...100, step: 5) { "\(Int($0))%" }
+                            }
                         }
                     }
-                    Toggle("Use singer colors", isOn: $preferences.values.useSingerColors)
+                    settingToggle("ios:useSingerColors", "Use singer colors", isOn: $preferences.values.useSingerColors)
                     if !preferences.values.useSingerColors {
-                        ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)
+                        setting("lyrics_highlighter_color", "Highlighter color") {
+                            ColorPicker("Highlighter color", selection: markerColor, supportsOpacity: false)
+                        }
                     }
                 }
                 if preferences.values.effects.contains(.pulse) {
-                    LyssnaRange(title: "Visualizer opacity", value: $preferences.values.pulseOpacity,
-                                range: 0...1, step: 0.05, format: percent)
+                    setting("lyrics_visualiser_opacity", "Visualizer opacity") {
+                        LyssnaRange(title: "Visualizer opacity", value: $preferences.values.pulseOpacity,
+                                    range: 0...1, step: 0.05, format: percent)
+                    }
                 }
                 NavigationLink("Pinned effects") {
                     LyssnaList {
@@ -455,6 +538,17 @@ struct SettingsScreen: View {
         value.formatted(.percent.precision(.fractionLength(0)))
     }
 
+    private func effectSettingID(_ effect: LyricEffect) -> String {
+        switch effect {
+        case .highlighter: return "lyrics_highlighter"
+        case .gravity: return "space_gravity"
+        case .pulse: return "lyrics_visualiser"
+        case .translations: return "lyrics_translations"
+        case .romanization: return "romanized"
+        case .rainbow: return "lyrics_rainbow"
+        }
+    }
+
     private var markerColor: Binding<Color> {
         Binding(get: { LyssnaColor.rgb(preferences.values.highlighterRGB) }, set: { color in
             if let rgb = LyssnaColor.rgb(of: color) { preferences.values.highlighterRGB = rgb }
@@ -464,31 +558,43 @@ struct SettingsScreen: View {
     private var timing: some View {
         LyssnaList {
             LyssnaSection("Sync") {
-                Toggle("Follow current line", isOn: $preferences.values.follow)
-                Toggle("Show resume follow button", isOn: $preferences.values.showFollowButton)
-                LyssnaRange(title: "Animation frame rate limit", value: Binding(
-                    get: { Double(preferences.values.animationFrameRate) },
-                    set: { preferences.values.animationFrameRate = Int($0.rounded()) }
-                ), range: 15...60, step: 1) { "\(Int($0)) fps" }
-                Toggle("Spring scrolling", isOn: $preferences.values.smoothScroll)
-                LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
-                    "\(Int(($0 * 1_000).rounded())) ms"
+                settingToggle("ios:follow", "Follow current line", isOn: $preferences.values.follow)
+                settingToggle("lyrics_follow_button", "Show resume follow button", isOn: $preferences.values.showFollowButton)
+                setting("animation_fps_cap", "Animation frame rate limit") {
+                    LyssnaRange(title: "Animation frame rate limit", value: Binding(
+                        get: { Double(preferences.values.animationFrameRate) },
+                        set: { preferences.values.animationFrameRate = Int($0.rounded()) }
+                    ), range: 15...60, step: 1) { "\(Int($0)) fps" }
                 }
-                Toggle("Estimate timing for plain lyrics", isOn: $preferences.values.estimatePlainLines)
-                Toggle("Estimate missing word timing", isOn: $preferences.values.estimateWords)
-                OffsetControl(title: "Global delay", value: $preferences.values.offset)
+                settingToggle("lyrics_smooth_scroll", "Spring scrolling", isOn: $preferences.values.smoothScroll)
+                setting("lyrics_early_scroll_ms", "Scroll lead") {
+                    LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
+                        "\(Int(($0 * 1_000).rounded())) ms"
+                    }
+                }
+                settingToggle("ios:estimatePlainLines", "Estimate timing for plain lyrics", isOn: $preferences.values.estimatePlainLines)
+                settingToggle("experimental_word_sync", "Estimate missing word timing", isOn: $preferences.values.estimateWords)
+                setting("lyric_offset_ms", "Global delay") {
+                    VStack(alignment: .leading) { OffsetControl(title: "Global delay", value: $preferences.values.offset) }
+                }
                 if let song = session.playback.song {
-                    OffsetControl(title: "Delay for \(song.title)", value: Binding(
-                        get: { preferences.values.songOffsets[song.uri] ?? 0 },
-                        set: { preferences.values.songOffsets[song.uri] = $0 }
-                    ))
+                    setting("lyric_song_offsets", "Per-song delay") {
+                        VStack(alignment: .leading) {
+                            OffsetControl(title: "Delay for \(song.title)", value: Binding(
+                                get: { preferences.values.songOffsets[song.uri] ?? 0 },
+                                set: { preferences.values.songOffsets[song.uri] = $0 }
+                            ))
+                        }
+                    }
                 }
             }
             LyssnaSection("Reviewer") {
-                Picker("Default rendering", selection: $preferences.values.reviewer) {
-                    Text("Off").tag(LyricReviewerMode.off)
-                    Text("Temporary imports").tag(LyricReviewerMode.temporary)
-                    Text("Always").tag(LyricReviewerMode.always)
+                setting("ttml_reviewer", "Default rendering") {
+                    Picker("Default rendering", selection: $preferences.values.reviewer) {
+                        Text("Off").tag(LyricReviewerMode.off)
+                        Text("Temporary imports").tag(LyricReviewerMode.temporary)
+                        Text("Always").tag(LyricReviewerMode.always)
+                    }
                 }
             }
         }
@@ -520,22 +626,26 @@ struct SettingsScreen: View {
                 Text("Sources run in order. Edit to rearrange them.")
             }
             LyssnaSection {
-                Picker("Lyssna and Apple Music", selection: $preferences.values.syncPreference) {
-                    ForEach(LyricSyncPreference.allCases) { Text($0.title).tag($0) }
+                setting("lyrics_apple_sync_preference", "Lyssna and Apple Music") {
+                    Picker("Lyssna and Apple Music", selection: $preferences.values.syncPreference) {
+                        ForEach(LyricSyncPreference.allCases) { Text($0.title).tag($0) }
+                    }
                 }
-                Toggle("Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
-                Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
-                Toggle("Find recording matches for local files", isOn: $preferences.values.autoMatchLocalRecordings)
+                settingToggle("lyrics_display_uncurated", "Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
+                settingToggle("lrcred_allow_ai_syncs", "Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
+                settingToggle("ios:autoMatchLocalRecordings", "Find recording matches for local files", isOn: $preferences.values.autoMatchLocalRecordings)
             } header: {
                 Text("Provider options")
             } footer: {
                 Text("Local recording matching searches Lyssna and Spotify by title and artist. MusicBrainz is a fallback and also uses the duration.")
             }
             LyssnaSection("Cache") {
-                Toggle("Show cache action in lyrics menu", isOn: $preferences.values.showLyricCacheButton)
+                settingToggle("lyrics_cache_button", "Show cache action in lyrics menu", isOn: $preferences.values.showLyricCacheButton)
                 if preferences.values.showLyricCacheButton {
-                    Picker("Lyrics menu action", selection: $preferences.values.lyricCacheAction) {
-                        ForEach(LyricCacheAction.allCases) { Text($0.title).tag($0) }
+                    setting("lyrics_cache_action", "Lyrics menu action") {
+                        Picker("Lyrics menu action", selection: $preferences.values.lyricCacheAction) {
+                            ForEach(LyricCacheAction.allCases) { Text($0.title).tag($0) }
+                        }
                     }
                 }
                 Button("Reload current song", systemImage: "arrow.clockwise") { session.reload() }
@@ -569,12 +679,12 @@ struct SettingsScreen: View {
                 Text("Reopen the Spotify page to refresh its layout.")
             }
             LyssnaSection("Sharing") {
-                Toggle("Clean Spotify links", isOn: $preferences.values.cleanLinks)
-                Toggle("Show copy actions in Spotify share sheets", isOn: $preferences.values.spotifyShareActions)
+                settingToggle("ios:cleanLinks", "Clean Spotify links", isOn: $preferences.values.cleanLinks)
+                settingToggle("ios:spotifyShareActions", "Show copy actions in Spotify share sheets", isOn: $preferences.values.spotifyShareActions)
             }
             LyssnaSection("Performance") {
-                Toggle("Pause animated artwork", isOn: $preferences.values.performancePauseCoverArt)
-                Toggle("Pause offscreen animations", isOn: $preferences.values.performancePauseOffscreen)
+                settingToggle("ios:performancePauseCoverArt", "Pause animated artwork", isOn: $preferences.values.performancePauseCoverArt)
+                settingToggle("ios:performancePauseOffscreen", "Pause offscreen animations", isOn: $preferences.values.performancePauseOffscreen)
             }
         }
         .lyssnaPage("Declutter")
