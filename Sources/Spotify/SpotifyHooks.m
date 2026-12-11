@@ -1769,6 +1769,42 @@ static NSArray *unavailableTrackCopyActions(NSArray *existing, id trackURI, NSSt
     return actions.count > existing.count ? actions : existing;
 }
 
+static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id contextURI, id formatType) {
+    if (![metadata isKindOfClass:NSDictionary.class] ||
+        (metadataTitle && ![metadataTitle isKindOfClass:NSString.class])) return metadataTitle;
+    NSString *view = stringValue(viewURI);
+    NSString *context = stringValue(contextURI);
+    BOOL viewPlaylist = validPlaylistURI(view);
+    BOOL contextPlaylist = validPlaylistURI(context);
+    if (viewPlaylist && contextPlaylist && ![view isEqualToString:context]) return metadataTitle;
+    NSString *playlist = contextPlaylist ? context : (viewPlaylist ? view : nil);
+    if (!playlist) return metadataTitle;
+
+    NSDictionary *track = metadata;
+    NSString *format = stringValue(formatType) ?: stringValue(track[@"formatListType"]);
+    BOOL hasListenFormat = format.length && format.length < 80 &&
+        [format rangeOfString:@"^(wrapped-[0-9]{4}-|all-time-)"
+                      options:NSRegularExpressionSearch].location != NSNotFound;
+    if (![playlist isEqualToString:@"spotify:playlist:37i9dQZF1CKMFBxUbxRIAg"] && !hasListenFormat) return metadataTitle;
+
+    id attributes = track[@"formatListAttributes"];
+    NSDictionary *fields = [attributes isKindOfClass:NSDictionary.class] ? attributes : track;
+    NSString *value = stringValue(fields[@"playCount"]);
+    if (!value.length || value.length > 16 ||
+        [value rangeOfString:@"^[0-9]+$" options:NSRegularExpressionSearch].location == NSNotFound) return metadataTitle;
+    long long count = value.longLongValue;
+    if (count > 9007199254740991LL) return metadataTitle;
+
+    NSNumberFormatter *formatter = [NSNumberFormatter new];
+    formatter.numberStyle = NSNumberFormatterDecimalStyle;
+    NSString *number = [formatter stringFromNumber:@(count)] ?: value;
+    NSString *label = [NSString stringWithFormat:count == 1 ? @"%@ listen" : @"%@ listens", number];
+    NSString *existing = metadataTitle;
+    if (!existing.length) return label;
+    if ([existing localizedCaseInsensitiveContainsString:label]) return existing;
+    return [NSString stringWithFormat:@"%@ · %@", existing, label];
+}
+
 static void hookUnavailableTrackMenu(void) {
     Class cls = NSClassFromString(@"SPTContextMenuPresenterFactoryImplementation");
     SEL selector = NSSelectorFromString(@"contextMenuPresenterForTrackWithTrackURI:trackName:trackMetadata:playable:imageURL:artists:albumName:albumURI:viewURI:contextSourceURI:metadataTitle:logContext:options:actions:");
@@ -1778,10 +1814,26 @@ static void hookUnavailableTrackMenu(void) {
                                                        id image, id artists, id album, id albumURI, id viewURI,
                                                        id sourceURI, id metadataTitle, id log, id options, id actions) {
         if (!playable) actions = unavailableTrackCopyActions(actions, uri, stringValue(title), metadata, artists);
+        metadataTitle = playlistListenMetadata(metadata, metadataTitle, viewURI, sourceURI, nil);
         return ((TrackMenuFactory)original)(object, selector, uri, title, metadata, playable, image, artists, album,
                                             albumURI, viewURI, sourceURI, metadataTitle, log, options, actions);
     });
     if (!installMethod(cls, selector, "@@:@@@B@@@@@@@@@@", replacement, &original)) imp_removeBlock(replacement);
+
+    SEL richSelector = NSSelectorFromString(
+        @"contextMenuPresenterForTrackWithTrackURL:trackName:trackMetadata:playable:imageURL:artists:albumName:"
+         "albumURL:viewURL:contextSourceURL:formatListType:metadataTitle:logContextIphone:logContextIpad:options:extraTasks:");
+    typedef id (*FormattedTrackMenuFactory)(id, SEL, id, id, id, BOOL, id, id, id, id, id, id, id, id, id, id, id, id);
+    __block IMP originalRich;
+    IMP formatted = imp_implementationWithBlock(^id(id object, id uri, id title, id metadata, BOOL playable,
+                                                     id image, id artists, id album, id albumURI, id viewURI,
+                                                     id sourceURI, id format, id metadataTitle, id phoneLog,
+                                                     id tabletLog, id options, id tasks) {
+        metadataTitle = playlistListenMetadata(metadata, metadataTitle, viewURI, sourceURI, format);
+        return ((FormattedTrackMenuFactory)originalRich)(object, richSelector, uri, title, metadata, playable, image,
+            artists, album, albumURI, viewURI, sourceURI, format, metadataTitle, phoneLog, tabletLog, options, tasks);
+    });
+    if (!installMethod(cls, richSelector, "@@:@@@B@@@@@@@@@@@@", formatted, &originalRich)) imp_removeBlock(formatted);
 }
 
 #pragma mark - Stock lyrics
