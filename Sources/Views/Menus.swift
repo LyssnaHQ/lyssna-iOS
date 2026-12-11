@@ -375,6 +375,11 @@ struct SettingsScreen: View {
                 if preferences.values.romanizationMode != .off {
                     Toggle("Romaji as written", isOn: $preferences.values.romajiAsWritten)
                 }
+                if preferences.values.translationMode != .off {
+                    Toggle("Translate online lyrics with Google", isOn: $preferences.values.onlineLyricTranslations)
+                    Text("Sends lyric lines with missing translations to Google Translate.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
                 Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
                 if preferences.values.effects.contains(.gravity) {
                     Toggle("Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)

@@ -85,6 +85,7 @@ struct LyssnaSettings: Codable, Equatable {
     var romanizationBelow = true
     var romajiAsWritten = true
     var translationBelow = true
+    var onlineLyricTranslations = false
     var sourceOrder = LyricSource.defaultOrder
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
@@ -216,6 +217,7 @@ struct LyssnaSettings: Codable, Equatable {
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
         romajiAsWritten = value(.romajiAsWritten, romajiAsWritten)
         translationBelow = value(.translationBelow, translationBelow)
+        onlineLyricTranslations = value(.onlineLyricTranslations, onlineLyricTranslations)
         sourceOrder = value(.sourceOrder, sourceOrder)
         if sourceOrder == LyricSource.allCases.filter({ $0 != .unison }) { sourceOrder = LyricSource.defaultOrder }
         disabledSources = value(.disabledSources, disabledSources)
