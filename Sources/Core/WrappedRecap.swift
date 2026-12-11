@@ -64,6 +64,7 @@ struct WrappedRecap: Decodable, Equatable {
         var cards: [Pack.Card]?
         private(set) var timeMachine: TimeMachine?
         private(set) var ranking: Ranking?
+        fileprivate(set) var summaryCards: [SummaryCard] = []
 
         enum CodingKeys: String, CodingKey {
             case id, label, summary, background, accent, number, texture, lines, facts, songs, pictures, tiers
@@ -176,6 +177,71 @@ struct WrappedRecap: Decodable, Equatable {
             guard tags.count >= 2 else { return }
             tiers = Array(tags)
             self.lines = Array(lines.prefix(header + 1)) + lines.dropFirst(header + 1 + tags.count)
+        }
+    }
+
+    struct SummaryCard: Equatable {
+        struct Section: Equatable {
+            let label: String
+            var values: [String] = []
+        }
+
+        let title: String
+        var sections: [Section] = []
+        var artwork: [URL] = []
+
+        static func read(_ story: Story, age: Int?, rankedArtists: [String], artwork: [String: String]) -> [Self] {
+            guard story.id.hasPrefix("summary") else { return [] }
+            var cards: [Self] = []
+            for line in (story.lines ?? []).prefix(80) {
+                let text = line.text.stripped
+                guard !text.isEmpty else { continue }
+                if text.hasPrefix("Your ") || cards.isEmpty {
+                    cards.append(Self(title: text))
+                    continue
+                }
+                let card = cards.count - 1
+                if line.size == 6, text.split(whereSeparator: \.isWhitespace).allSatisfy({ $0.first?.isLowercase != true }) {
+                    cards[card].sections.append(Section(label: text))
+                } else if let section = cards[card].sections.indices.last {
+                    cards[card].sections[section].values.append(text)
+                }
+            }
+            let lists = cards.flatMap(\.sections).filter { $0.values.count > 2 }
+            return cards.filter { !$0.sections.isEmpty }.enumerated().compactMap { index, original in
+                var card = original
+                for sectionIndex in card.sections.indices {
+                    var section = card.sections[sectionIndex]
+                    if section.label.caseInsensitiveCompare("Top Artists") == .orderedSame, !rankedArtists.isEmpty,
+                       rankedArtists.count == 5 || section.values.allSatisfy(rankedArtists.contains) {
+                        section.values = rankedArtists
+                    }
+                    if section.values.count <= 2,
+                       let first = lists.first(where: { $0.label == section.label + "s" })?.values.first,
+                       !section.values.contains(first) {
+                        section.values.insert(first, at: 0)
+                    }
+                    if section.values.isEmpty, section.label.localizedCaseInsensitiveContains("age"), let age {
+                        section.values = [String(age)]
+                    }
+                    card.sections[sectionIndex] = section
+                }
+                card.sections.removeAll { $0.values.isEmpty }
+                guard !card.sections.isEmpty else { return nil }
+                let named = card.sections.compactMap { section -> URL? in
+                    guard section.values.count <= 2, let value = section.values.first else { return nil }
+                    return WrappedRecap.media(artwork[value])
+                }
+                var seen = Set<URL>()
+                let unique = named.filter { seen.insert($0).inserted }
+                if unique.count >= 2 {
+                    card.artwork = Array(unique.prefix(3))
+                } else if let pictures = story.pictures, pictures.indices.contains(index),
+                          let url = WrappedRecap.media(pictures[index].url) {
+                    card.artwork = [url]
+                }
+                return card
+            }
         }
     }
 
@@ -466,11 +532,34 @@ struct WrappedRecap: Decodable, Equatable {
         recap.stories = Array(recap.stories.prefix(100).filter { !$0.id.stripped.isEmpty })
         guard !recap.stories.isEmpty else { throw LyricsServiceError.unavailable("This recap has no stories.") }
         for index in recap.stories.indices { recap.stories[index].normalize() }
+        recap.prepareSummaryCards()
         recap.campaign2026 = recap.stories.contains {
             guard let texture = media($0.texture) else { return false }
             return texture.host == "campaigns-service.spotifycdn.com" && texture.path.hasPrefix("/wrapped-2026/")
         }
         return recap
+    }
+
+    private mutating func prepareSummaryCards() {
+        guard stories.contains(where: { $0.id.hasPrefix("summary") }) else { return }
+        var artwork: [String: String] = [:]
+        var artists: [String] = []
+        for story in stories {
+            let cards = story.artistCards
+            let ranked = (1...5).compactMap { rank in cards.first { $0.rank == rank } }
+                .enumerated().prefix { $0.element.rank == $0.offset + 1 }.map { $0.element.name }
+            if ranked.count > artists.count { artists = ranked }
+            for picture in story.pictures ?? [] {
+                if let title = picture.alt, artwork[title] == nil { artwork[title] = picture.url }
+            }
+            for song in [story.audio].compactMap({ $0 }) + (story.songs ?? []) {
+                if artwork[song.title] == nil { artwork[song.title] = song.image }
+            }
+        }
+        let age = stories.lazy.compactMap { $0.quiz?.after }.first
+        for index in stories.indices where stories[index].id.hasPrefix("summary") {
+            stories[index].summaryCards = SummaryCard.read(stories[index], age: age, rankedArtists: artists, artwork: artwork)
+        }
     }
 
     static func media(_ value: String?) -> URL? {

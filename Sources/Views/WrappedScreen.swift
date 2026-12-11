@@ -21,6 +21,7 @@ struct WrappedScreen: View {
     @State private var removing = false
     @State private var exporting = false
     @State private var exportedStory: LyssnaFile?
+    @State private var exportName = "Wrapped Story"
     @State private var soundtrack: WrappedRecap.Track?
     @State private var soundtrackStarted = false
     @State private var soundtrackPlaybackID: String?
@@ -66,7 +67,7 @@ struct WrappedScreen: View {
             if recap != nil {
                 Menu {
                     Button("Import another recap", systemImage: "square.and.arrow.down") { importing = true }
-                    if let story {
+                    if let story, story.summaryCards.isEmpty {
                         Button("Export story image", systemImage: "photo", action: { export(story) })
                     }
                     Toggle("Autoplay soundtracks", isOn: $playStorySoundtracks)
@@ -90,7 +91,7 @@ struct WrappedScreen: View {
                 notice = error.localizedDescription
             }
         }
-        .fileExporter(isPresented: $exporting, document: exportedStory, contentType: .png, defaultFilename: "Wrapped Story") { result in
+        .fileExporter(isPresented: $exporting, document: exportedStory, contentType: .png, defaultFilename: exportName) { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
         .task {
@@ -147,7 +148,8 @@ struct WrappedScreen: View {
 
     private var timedStory: Bool {
         guard let story else { return false }
-        return artistPack == nil && story.timeMachine == nil && !story.hasListeningPlaceScene && story.videoURL == nil &&
+        return story.summaryCards.isEmpty && artistPack == nil && story.timeMachine == nil &&
+            !story.hasListeningPlaceScene && story.videoURL == nil &&
             (story.quiz == nil || answer != nil)
     }
 
@@ -309,17 +311,44 @@ struct WrappedScreen: View {
         .padding(34)
         .frame(width: 520, alignment: .leading)
         .background(color(story.background) ?? LyssnaColor.panel)
-        let renderer = ImageRenderer(content: snapshot)
+        exportImage(snapshot, named: "Wrapped Story")
+    }
+
+    @MainActor private func exportImage(_ snapshot: some View, named name: String) {
+        let renderer = ImageRenderer(content: snapshot.environment(\.dynamicTypeSize, .large))
         renderer.scale = 2
         guard let data = renderer.uiImage?.pngData() else {
             notice = "Couldn’t export this story."
             return
         }
+        exportName = name
         exportedStory = LyssnaFile(data)
         exporting = true
     }
 
-    private func storyContent(_ story: WrappedRecap.Story) -> some View {
+    @ViewBuilder private func storyContent(_ story: WrappedRecap.Story) -> some View {
+        if story.summaryCards.isEmpty {
+            ordinaryStoryContent(story)
+        } else {
+            let background = color(story.background) ?? LyssnaColor.panel
+            let accent = color(story.accent) ?? LyssnaColor.accent
+            ScrollView(.horizontal) {
+                HStack(alignment: .top, spacing: 16) {
+                    ForEach(Array(story.summaryCards.enumerated()), id: \.offset) { _, card in
+                        WrappedSummaryCard(card: card, background: background, accent: accent) { snapshot in
+                            exportImage(snapshot, named: card.title)
+                        }
+                        .containerRelativeFrame(.horizontal, alignment: .leading)
+                    }
+                }
+                .scrollTargetLayout()
+            }
+            .scrollTargetBehavior(.viewAligned)
+            .accessibilityLabel("Wrapped summary cards")
+        }
+    }
+
+    private func ordinaryStoryContent(_ story: WrappedRecap.Story) -> some View {
         VStack(alignment: .leading, spacing: 20) {
             if let label = story.label, !label.isEmpty {
                 Text(label).font(.largeTitle.weight(.heavy)).accessibilityAddTraits(.isHeader)
