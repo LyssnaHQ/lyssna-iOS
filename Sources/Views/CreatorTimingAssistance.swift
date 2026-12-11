@@ -19,11 +19,13 @@ struct CreatorTimingAssistance {
     var softness = 35.0
     var accuracy = 60.0
 
-    // Compare energy around each candidate within 120 ms of the captured boundary.
-    func adjusted(_ target: TimeInterval, ending: Bool, file: AVAudioFile) -> TimeInterval? {
+    // Compare energy around each candidate near the captured boundary.
+    func adjusted(_ target: TimeInterval, ending: Bool, file: AVAudioFile,
+                  radius: TimeInterval = 0.12) -> TimeInterval? {
         let format = file.processingFormat
         let rate = format.sampleRate
-        guard target.isFinite, target >= 0, rate.isFinite, (8_000...384_000).contains(rate), softness < 100 else { return nil }
+        guard target.isFinite, target >= 0, (8_000...384_000).contains(rate),
+              (0.016...0.5).contains(radius), softness < 100 else { return nil }
         let duration = Double(file.length) / rate
         guard target <= duration else { return nil }
 
@@ -31,8 +33,8 @@ struct CreatorTimingAssistance {
         let frameSize = min(4_096, max(128, Int((rate * 0.024).rounded())))
         let half = frameSize / 2
         let flank = 4
-        let first = Int(ceil((target - 0.12) / step))
-        let last = Int(floor((target + 0.12) / step))
+        let first = Int(ceil((target - radius) / step))
+        let last = Int(floor((target + radius) / step))
         let centers = ((first - flank)...(last + flank)).map { Int((Double($0) * step * rate).rounded()) }
         let lower = max(0, (centers.first ?? 0) - half)
         let upper = min(Int(file.length), (centers.last ?? 0) - half + frameSize)
@@ -96,7 +98,7 @@ struct CreatorTimingAssistance {
             let score = scores[index]
             guard score >= threshold, score >= scores[index - 1], score >= scores[index + 1] else { continue }
             let time = Double(first - flank + index) * step
-            let weighted = Double(score) / (1 + abs(time - target) / 0.064)
+            let weighted = Double(score) / (1 + abs(time - target) / (radius * (0.064 / 0.12)))
             if weighted > bestScore {
                 bestScore = weighted
                 bestTime = time

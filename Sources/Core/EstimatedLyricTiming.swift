@@ -115,42 +115,91 @@ enum EstimatedLyricTiming {
         }
     }
 
-    static func refine(_ lines: [LyricLine], for song: Song, offset: TimeInterval) -> [UUID: [LyricWord]] {
+    struct Adjustment: Sendable {
+        let start: TimeInterval
+        let end: TimeInterval
+        let words: [LyricWord]
+
+        func apply(to line: inout LyricLine) {
+            line.start = start
+            line.end = end
+            line.words = words
+        }
+    }
+
+    static func refine(_ lines: [LyricLine], source: LyricDocument, for song: Song,
+                       offset: TimeInterval) -> [UUID: Adjustment] {
         let coverage = CreatorRecordingCoverage(takes: CreatorTake.takes(for: song), duration: song.duration)
         guard !coverage.sections.isEmpty else { return [:] }
         let assistant = CreatorTimingAssistance(softness: 28, accuracy: 65)
         var files = [URL: AVAudioFile]()
-        var updated = [UUID: [LyricWord]]()
         var remaining = 350
-        for line in lines where line.words.count > 1 && !line.backing {
+        func boundary(_ target: TimeInterval, ending: Bool, radius: TimeInterval, cost: Int) -> TimeInterval? {
+            guard !Task.isCancelled, remaining >= cost else { return nil }
+            let trackTime = target + offset
+            guard let section = coverage.sections.filter({
+                $0.range.contains(trackTime - radius) && $0.range.contains(trackTime + radius)
+            }).max(by: { $0.range.upperBound < $1.range.upperBound }) else { return nil }
+            let url = section.take.url
+            if files[url] == nil, files.count < 6 {
+                files[url] = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
+            }
+            guard let file = files[url] else { return nil }
+            remaining -= cost
+            return assistant.adjusted(trackTime - section.take.offset, ending: ending, file: file, radius: radius)
+                .map { $0 + section.take.offset - offset }
+        }
+
+        let plain = source.timing == .text
+        let originalEnds = source.lines.reduce(into: [UUID: TimeInterval]()) { $0[$1.id] = $1.end }
+        let leads = lines.filter { !$0.backing }
+        var updated = [UUID: Adjustment]()
+        for (index, line) in leads.enumerated() {
             guard !Task.isCancelled else { return [:] }
-            guard remaining >= line.words.count else { break }
+            guard remaining > 0 else { break }
+            let duration = line.end - line.start
+            guard duration > 0 else { continue }
+            let next = index + 1 < leads.count ? leads[index + 1].start : max(line.end, song.duration - offset)
+            let previous = index > 0 ? leads[index - 1].end : 0
+            let earliest = min(line.start, (previous + line.start) / 2)
+            let latest = max(line.end, (next + line.end) / 2)
+            let minimum = min(0.14, duration)
+            var start = line.start
+            var end = line.end
+            if plain, let onset = boundary(start, ending: false, radius: 0.32, cost: 3),
+               onset >= earliest, onset <= end - minimum {
+                start = onset
+            }
+            if plain || (originalEnds[line.id] ?? line.end) > line.end + 0.05,
+               let release = boundary(end, ending: true, radius: 0.32, cost: 3),
+               release >= start + minimum, release <= latest {
+                end = release
+            }
+
             var words = line.words
+            if start != line.start || end != line.end {
+                let scale = (end - start) / duration
+                for word in words.indices {
+                    words[word].start = start + (words[word].start - line.start) * scale
+                    words[word].end = start + (words[word].end - line.start) * scale
+                }
+            }
             for index in words.indices.dropFirst() {
                 let original = words[index].start
-                let trackTime = original + offset
-                guard let section = coverage.sections.filter({
-                    $0.range.contains(trackTime - 0.12) && $0.range.contains(trackTime + 0.12)
-                }).max(by: { $0.range.upperBound < $1.range.upperBound }) else { continue }
-                let url = section.take.url
-                if files[url] == nil, files.count < 6 {
-                    files[url] = try? AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
-                }
-                guard let file = files[url],
-                      let estimated = assistant.adjusted(trackTime - section.take.offset, ending: false, file: file) else { continue }
                 let lower = words[index - 1].start + 0.04
                 let upper = words[index].end - 0.04
-                guard lower <= upper else { continue }
-                let delta = estimated + section.take.offset - trackTime
-                let start = min(upper, max(lower, original + delta))
+                guard lower <= upper,
+                      let onset = boundary(original, ending: false, radius: 0.12, cost: 1) else { continue }
+                let start = min(upper, max(lower, onset))
                 if abs(start - original) <= 0.1 {
                     let gap = max(0, original - words[index - 1].end)
                     words[index - 1].end = max(lower, start - gap)
                     words[index].start = start
                 }
             }
-            if words != line.words { updated[line.id] = words }
-            remaining -= words.count
+            if start != line.start || end != line.end || words != line.words {
+                updated[line.id] = Adjustment(start: start, end: end, words: words)
+            }
         }
         return updated
     }
