@@ -2,12 +2,16 @@ import SwiftUI
 
 struct LyricPlaybackTimeline<Content: View>: View {
     var playing: Bool
+    var framesPerSecond = 60
+    var animatesWhilePaused = false
     @ViewBuilder let content: (TimeInterval) -> Content
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var settling = false
 
     var body: some View {
-        TimelineView(.animation(minimumInterval: reduceMotion ? 1 / 15 : 1 / 60, paused: !playing && !settling)) { _ in
+        let fps = reduceMotion ? 15 : min(60, max(15, framesPerSecond))
+        TimelineView(.animation(minimumInterval: 1 / Double(fps),
+                                paused: !playing && !settling && (!animatesWhilePaused || reduceMotion))) { _ in
             content(ProcessInfo.processInfo.systemUptime)
         }
         .task(id: playing) {

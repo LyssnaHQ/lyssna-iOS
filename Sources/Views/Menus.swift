@@ -136,6 +136,13 @@ struct SettingsScreen: View {
                 Toggle("Show animated covers", isOn: $preferences.values.showMotionCovers)
                 Toggle("Artwork on right on wide screens", isOn: $preferences.values.artworkOnRight)
                 Toggle("Show up next", isOn: $preferences.values.showUpcoming)
+                Toggle("Put lyrics toolbar at bottom", isOn: $preferences.values.toolbarAtBottom)
+                Picker("Release year", selection: $preferences.values.yearPosition) {
+                    ForEach(StageYearPosition.allCases) { Text($0.title).tag($0) }
+                }
+                Picker("Always show in Cinema", selection: $preferences.values.cinemaControls) {
+                    ForEach(CinemaControlVisibility.allCases) { Text($0.title).tag($0) }
+                }
                 LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
                             range: 0.2...1.5, format: percent)
                 LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)
@@ -158,7 +165,13 @@ struct SettingsScreen: View {
                     ForEach(LyricAlignment.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Flip duet sides", isOn: $preferences.values.flipDuet)
-                Toggle("Show lyric section headers", isOn: $preferences.values.showSectionHeaders)
+                Picker("Sections and singers", selection: $preferences.values.sectionDisplay) {
+                    ForEach(LyricSectionDisplay.allCases) { Text($0.title).tag($0) }
+                }
+                Toggle("Credits follow lyric alignment", isOn: $preferences.values.creditsFollowLyrics)
+                Toggle("Highlight lyrics on pointer hover", isOn: $preferences.values.showLyricHover)
+                Toggle("Show loading animation", isOn: $preferences.values.showLoadingLyrics)
+                Toggle("Show unavailable lyrics notice", isOn: $preferences.values.showUnavailableLyrics)
                 Toggle("Wide duet lines", isOn: $preferences.values.wideDuet)
                 Toggle("Compact spacing", isOn: $preferences.values.compactLyrics)
                 Toggle("Simple word animation", isOn: $preferences.values.simpleLyrics)
@@ -187,6 +200,10 @@ struct SettingsScreen: View {
                 if preferences.values.effects.contains(.highlighter) {
                     if preferences.values.effects.contains(.gravity) {
                         Toggle("Connect sung words with ink", isOn: $preferences.values.gravityLinks)
+                        if preferences.values.gravityLinks {
+                            LyssnaRange(title: "Connecting line thickness", value: $preferences.values.gravityLinkWidth,
+                                        range: 10...100, step: 5) { "\(Int($0))%" }
+                        }
                     }
                     Toggle("Use singer colors", isOn: $preferences.values.useSingerColors)
                     if !preferences.values.useSingerColors {
@@ -229,6 +246,10 @@ struct SettingsScreen: View {
         LyssnaList {
             LyssnaSection("Sync") {
                 Toggle("Follow current line", isOn: $preferences.values.follow)
+                Toggle("Show resume follow button", isOn: $preferences.values.showFollowButton)
+                Picker("Animation frame rate limit", selection: $preferences.values.animationFrameRate) {
+                    ForEach([15, 20, 24, 30, 40, 45, 50, 60], id: \.self) { Text("\($0) fps").tag($0) }
+                }
                 Toggle("Spring scrolling", isOn: $preferences.values.smoothScroll)
                 LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
                     "\(Int(($0 * 1_000).rounded())) ms"

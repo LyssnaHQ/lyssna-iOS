@@ -99,7 +99,7 @@ struct LyricReader: View {
                         }
                     }
                     .overlay(alignment: .bottomTrailing) {
-                        if !following, settings.follow, timed {
+                        if !following, settings.follow, settings.showFollowButton, timed {
                             Button {
                                 following = true
                             } label: {
@@ -179,6 +179,7 @@ struct LyricReader: View {
                            duet: reading.duet, settings: settings, reviewing: reviewing,
                            inCard: inCard, estimated: document.estimated)
             .equatable()
+            .modifier(LyricRainbow(frame: !reviewing && settings.effects.contains(.rainbow) ? frame : nil))
         let distance = lead.map { abs(index - $0) } ?? 0
         let blur = !active && !past && !reviewing && !settings.compactLyrics && settings.follow && following
             ? min(4.465, Double(max(0, distance - 1))) * 0.625 * settings.activeMotion.blurStrength
@@ -187,6 +188,7 @@ struct LyricReader: View {
             if let seek, timed {
                 Button { seek(line.start) } label: { row.contentShape(Rectangle()) }
                     .buttonStyle(.plain)
+                    .hoverEffect(.highlight, isEnabled: settings.showLyricHover)
                     .accessibilityLabel(Text(verbatim: line.text))
                     .accessibilityHint("Seek to \(clockText(line.start))")
                     .accessibilityAddTraits(active ? [.isSelected] : [])
@@ -502,7 +504,7 @@ private struct LyricRow: View, Equatable {
     private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
     private var font: Font { (reviewing ? .inter : settings.font).sized(points, weight: line.backing ? .semibold : .bold) }
 
-    private var accent: Color { reviewing ? .white : LyssnaColor.singer(line.singer) }
+    private var accent: Color { reviewing || !settings.showSingerColors ? .white : LyssnaColor.singer(line.singer) }
     private var reading: String { line.romanization }
     private var style: LyricAnimatorStyle {
         LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,

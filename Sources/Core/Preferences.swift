@@ -35,6 +35,7 @@ struct LyssnaSettings: Codable, Equatable {
     var fontSize = 1.0
     var glass = false
     var follow = true
+    var showFollowButton = true
     var followLead = 0.2
     var smoothScroll = true
     var lyricAlignment: LyricAlignment = .natural
@@ -49,6 +50,15 @@ struct LyssnaSettings: Codable, Equatable {
     var snowfall = true
     var compactLyrics = false
     var showSectionHeaders = false
+    var showSingerColors = true
+    var creditsFollowLyrics = true
+    var showLyricHover = false
+    var showLoadingLyrics = true
+    var showUnavailableLyrics = true
+    var toolbarAtBottom = false
+    var yearPosition: StageYearPosition = .left
+    var cinemaControls: CinemaControlVisibility = .none
+    var animationFrameRate = 60
     var simpleLyrics = false
     var minimalLyrics = false
     var keepOverlaps = true
@@ -57,6 +67,7 @@ struct LyssnaSettings: Codable, Equatable {
     var pulseOpacity = 0.4
     var gravityLinks = true
     var gravityDensity = 100.0
+    var gravityLinkWidth = 100.0
     var pinnedCredits = true
     var pinnedWriters = false
     var offset: TimeInterval = 0
@@ -82,6 +93,13 @@ struct LyssnaSettings: Codable, Equatable {
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
     var markerRGB: Int? { useSingerColors ? nil : highlighterRGB }
     var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
+    var sectionDisplay: LyricSectionDisplay {
+        get { showSectionHeaders ? .on : showSingerColors ? .colors : .off }
+        set {
+            showSectionHeaders = newValue == .on
+            showSingerColors = newValue != .off
+        }
+    }
     var romanizationMode: LyricLanguageMode {
         get { languageMode(.romanization, below: romanizationBelow) }
         set { setLanguageMode(newValue, for: .romanization, below: \.romanizationBelow) }
@@ -119,6 +137,7 @@ struct LyssnaSettings: Codable, Equatable {
         fontSize = value(.fontSize, fontSize)
         glass = value(.glass, glass)
         follow = value(.follow, follow)
+        showFollowButton = value(.showFollowButton, showFollowButton)
         followLead = value(.followLead, followLead)
         smoothScroll = value(.smoothScroll, smoothScroll)
         lyricAlignment = value(.lyricAlignment, lyricAlignment)
@@ -133,6 +152,15 @@ struct LyssnaSettings: Codable, Equatable {
         snowfall = value(.snowfall, snowfall)
         compactLyrics = value(.compactLyrics, compactLyrics)
         showSectionHeaders = value(.showSectionHeaders, showSectionHeaders)
+        showSingerColors = value(.showSingerColors, showSingerColors)
+        creditsFollowLyrics = value(.creditsFollowLyrics, creditsFollowLyrics)
+        showLyricHover = value(.showLyricHover, showLyricHover)
+        showLoadingLyrics = value(.showLoadingLyrics, showLoadingLyrics)
+        showUnavailableLyrics = value(.showUnavailableLyrics, showUnavailableLyrics)
+        toolbarAtBottom = value(.toolbarAtBottom, toolbarAtBottom)
+        yearPosition = value(.yearPosition, yearPosition)
+        cinemaControls = value(.cinemaControls, cinemaControls)
+        animationFrameRate = value(.animationFrameRate, animationFrameRate)
         simpleLyrics = value(.simpleLyrics, simpleLyrics)
         minimalLyrics = value(.minimalLyrics, minimalLyrics)
         keepOverlaps = value(.keepOverlaps, keepOverlaps)
@@ -141,6 +169,7 @@ struct LyssnaSettings: Codable, Equatable {
         pulseOpacity = value(.pulseOpacity, pulseOpacity)
         gravityLinks = value(.gravityLinks, gravityLinks)
         gravityDensity = value(.gravityDensity, gravityDensity)
+        gravityLinkWidth = value(.gravityLinkWidth, gravityLinkWidth)
         pinnedCredits = value(.pinnedCredits, pinnedCredits)
         pinnedWriters = value(.pinnedWriters, pinnedWriters)
         offset = value(.offset, offset)
@@ -150,7 +179,7 @@ struct LyssnaSettings: Codable, Equatable {
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
         translationBelow = value(.translationBelow, translationBelow)
         sourceOrder = value(.sourceOrder, sourceOrder)
-        if sourceOrder == LyricSource.allCases { sourceOrder = LyricSource.defaultOrder }
+        if sourceOrder == LyricSource.allCases.filter({ $0 != .unison }) { sourceOrder = LyricSource.defaultOrder }
         disabledSources = value(.disabledSources, disabledSources)
         preferredSources = value(.preferredSources, preferredSources)
         displayUncuratedLyrics = value(.displayUncuratedLyrics, displayUncuratedLyrics)
@@ -178,6 +207,8 @@ struct LyssnaSettings: Codable, Equatable {
         followLead = bounded(followLead, within: 0...1, fallback: 0.2)
         pulseOpacity = bounded(pulseOpacity, within: 0...1, fallback: 0.4)
         gravityDensity = bounded(gravityDensity, within: 50...150, fallback: 100)
+        gravityLinkWidth = bounded(gravityLinkWidth, within: 10...100, fallback: 100)
+        animationFrameRate = min(60, max(15, animationFrameRate))
         if !(0...0xffffff).contains(highlighterRGB) { highlighterRGB = Self.defaultMarkerRGB }
         offset = bounded(offset, within: -10...10, fallback: 0)
         songOffsets = songOffsets.filter { key, value in
@@ -266,7 +297,7 @@ enum DesktopPreferences {
     ]
     private static let effectKeys: [LyricEffect: String] = [
         .highlighter: "lyrics_highlighter", .gravity: "space_gravity", .translations: "lyrics_translations",
-        .romanization: "romanized", .pulse: "lyrics_visualiser"
+        .romanization: "romanized", .pulse: "lyrics_visualiser", .rainbow: "lyrics_rainbow"
     ]
     private static let desktopFonts: [StageFont: String] = [
         .inter: "Inter", .metropolis: "Metropolis", .system: "", .rounded: "Arial Rounded MT Bold",
@@ -296,7 +327,18 @@ enum DesktopPreferences {
         // iOS stores lyric delays. Desktop offsets advance its lyric clock.
         var result: [String: Any] = [
             "liquid_glass": settings.glass,
-            "lyrics_follow_button": settings.follow,
+            "lyrics_follow_button": settings.showFollowButton,
+            "lyrics_section_display": settings.sectionDisplay.rawValue,
+            "lyrics_credits_follow": settings.creditsFollowLyrics,
+            "lyrics_line_hover": settings.showLyricHover,
+            "lyrics_skeleton": settings.showLoadingLyrics,
+            "lyrics_no_lyrics_notice": settings.showUnavailableLyrics,
+            "lyrics_toolbar_bottom": settings.toolbarAtBottom,
+            "lyrics_year_position": settings.yearPosition.rawValue,
+            "fullscreen_always_show": settings.cinemaControls.rawValue,
+            "animation_fps_cap_enabled": settings.animationFrameRate < 60,
+            "animation_fps_cap": settings.animationFrameRate,
+            "gravity_link_width": settings.gravityLinkWidth,
             "lyric_size": settings.fontSize * 36,
             "lyric_font": settings.font == .inter ? "" : (desktopFonts[settings.font] ?? ""),
             "ui_font": settings.interfaceFont == .metropolis ? "" : (desktopFonts[settings.interfaceFont] ?? ""),
@@ -416,7 +458,26 @@ enum DesktopPreferences {
         if let links = values["gravity_links"] as? Bool { settings.gravityLinks = links }
         if let density = values["gravity_word_density"] as? Double { settings.gravityDensity = density }
         if let value = values["liquid_glass"] as? Bool { settings.glass = value }
-        if let value = values["lyrics_follow_button"] as? Bool { settings.follow = value }
+        if let value = values["lyrics_follow_button"] as? Bool { settings.showFollowButton = value }
+        if let raw = values["lyrics_section_display"] as? String, let display = LyricSectionDisplay(rawValue: raw) {
+            settings.sectionDisplay = display
+        } else if let headers = values["lyrics_section_display"] as? Bool {
+            settings.sectionDisplay = headers ? .on : .off
+        }
+        if let value = values["lyrics_credits_follow"] as? Bool { settings.creditsFollowLyrics = value }
+        if let value = values["lyrics_line_hover"] as? Bool { settings.showLyricHover = value }
+        if let value = values["lyrics_skeleton"] as? Bool { settings.showLoadingLyrics = value }
+        if let value = values["lyrics_no_lyrics_notice"] as? Bool { settings.showUnavailableLyrics = value }
+        if let value = values["lyrics_toolbar_bottom"] as? Bool { settings.toolbarAtBottom = value }
+        if let raw = values["lyrics_year_position"] as? String, let position = StageYearPosition(rawValue: raw) {
+            settings.yearPosition = position
+        }
+        if let raw = values["fullscreen_always_show"] as? String, let controls = CinemaControlVisibility(rawValue: raw) {
+            settings.cinemaControls = controls
+        }
+        if values["animation_fps_cap_enabled"] as? Bool == false { settings.animationFrameRate = 60 }
+        else if let value = values["animation_fps_cap"] as? Int { settings.animationFrameRate = value }
+        if let value = values["gravity_link_width"] as? Double { settings.gravityLinkWidth = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }
         if values["lyrics_font_enabled"] as? Bool == false { settings.font = .system }
         else if let font = font(from: values["lyric_font"], default: .inter) { settings.font = font }

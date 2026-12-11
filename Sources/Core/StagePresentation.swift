@@ -1,0 +1,43 @@
+import Foundation
+
+enum LyricSectionDisplay: String, Codable, CaseIterable, Identifiable {
+    case off, colors, on
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .colors: return "Singer colors"
+        case .on: return "Headers and singer colors"
+        }
+    }
+}
+
+enum StageYearPosition: String, Codable, CaseIterable, Identifiable {
+    case off, left, right
+
+    var id: Self { self }
+    var title: String {
+        switch self {
+        case .off: return "Off"
+        case .left: return "Before artist"
+        case .right: return "After artist"
+        }
+    }
+}
+
+enum CinemaControlVisibility: String, Codable, CaseIterable, Identifiable {
+    case none, controls, time, both
+
+    var id: Self { self }
+    var keepsControls: Bool { self == .controls || self == .both }
+    var keepsTime: Bool { self == .time || self == .both }
+    var title: String {
+        switch self {
+        case .none: return "None"
+        case .controls: return "Playback controls"
+        case .time: return "Time and seek bar"
+        case .both: return "Both"
+        }
+    }
+}

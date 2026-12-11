@@ -6,6 +6,7 @@ extension LyssnaSettings {
         case .leading: return .leading
         case .trailing: return .trailing
         case .natural:
+            guard creditsFollowLyrics else { return .leading }
             let last = document.lines.last { !$0.backing }
             let duet = document.lines.contains { $0.singer == .duet && !$0.backing }
             return ((last?.singer == .duet) != (flipDuet && duet)) ? .trailing : .leading

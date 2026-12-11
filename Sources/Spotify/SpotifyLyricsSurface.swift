@@ -183,12 +183,16 @@ struct SpotifyLyricsSurface: View {
         let request = session.request
         let lyrics = session.lyricsForDisplay(settings)
         let offset = session.offset + (lyrics?.offset ?? 0)
+        let reviewing = session.reviewingLyrics(settings)
+        let rainbow = settings.effects.contains(.rainbow) && !reviewing
         Group {
             if compact {
                 if let lyrics, lyrics.timing != .text, !lyrics.instrumental {
-                    LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                    LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
+                                          animatesWhilePaused: rainbow) { frame in
                         SpotifyCaption(lyrics: lyrics, time: session.playback.time(at: frame) - offset,
                                        frame: frame, settings: settings)
+                            .modifier(LyricRainbow(frame: rainbow ? frame : nil))
                     }
                 }
             } else {
@@ -205,16 +209,17 @@ struct SpotifyLyricsSurface: View {
                     }
                     .padding(.leading, 3)
                     if let lyrics {
-                        LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                        LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
+                                              animatesWhilePaused: rainbow) { frame in
                             LyricReader(document: lyrics, time: session.playback.time(at: frame) - offset, settings: settings,
-                                        frame: frame, reviewing: session.reviewingLyrics(settings), showsEndCredits: true,
+                                        frame: frame, reviewing: reviewing, showsEndCredits: true,
                                         inCard: true, seek: { _ = session.playback.seek($0 + offset) })
                         }
                     } else {
                         VStack {
                             if session.state == .loading {
                                 ProgressView().accessibilityLabel("Loading lyrics")
-                            } else {
+                            } else if settings.showUnavailableLyrics {
                                 Text("Lyrics unavailable")
                                     .font(settings.interfaceFont.styled(.subheadline, size: 15))
                                     .foregroundStyle(.secondary)

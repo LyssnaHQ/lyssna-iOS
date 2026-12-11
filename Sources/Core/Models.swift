@@ -398,6 +398,7 @@ enum LyricEffect: String, CaseIterable, Codable, Identifiable {
     case pulse = "Lyric pulse"
     case translations = "Translations"
     case romanization = "Romanization"
+    case rainbow = "Rainbow lyrics"
 
     var id: Self { self }
 
@@ -408,6 +409,7 @@ enum LyricEffect: String, CaseIterable, Codable, Identifiable {
         case .pulse: return "waveform.path"
         case .translations: return "character.bubble"
         case .romanization: return "textformat.abc"
+        case .rainbow: return "rainbow"
         }
     }
 }

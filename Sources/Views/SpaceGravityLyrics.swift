@@ -34,6 +34,8 @@ struct GravityAppearance: Equatable {
     let highlighter: Bool
     let markerRGB: Int?
     let density: Double
+    let linkWidth: Double
+    let framesPerSecond: Int
 
     init(settings: LyssnaSettings) {
         textScale = settings.fontSize
@@ -48,6 +50,8 @@ struct GravityAppearance: Equatable {
         showsLinks = highlighter && settings.gravityLinks
         markerRGB = settings.markerRGB
         density = settings.gravityDensity / 100
+        linkWidth = settings.gravityLinkWidth / 100
+        framesPerSecond = settings.animationFrameRate
     }
 }
 
@@ -229,7 +233,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         guard displayLink == nil, window != nil, UIApplication.shared.applicationState == .active else { return }
         let relay = KaraokeGravityTick(owner: self)
         let link = CADisplayLink(target: relay, selector: #selector(KaraokeGravityTick.tick(_:)))
-        link.preferredFramesPerSecond = 60
+        link.preferredFramesPerSecond = options.framesPerSecond
         link.add(to: .main, forMode: .common)
         displayLink = link
         lastStamp = nil
@@ -244,6 +248,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         guard inputLines != lines || options != appearance else { return }
         inputLines = lines
         options = appearance
+        displayLink?.preferredFramesPerSecond = appearance.framesPerSecond
         layouts = KaraokeLineLayout.prepare(lines, flipDuet: options.flipDuet)
         for body in bodies.values { body.canvas.removeFromSuperview() }
         bodies.removeAll()
@@ -444,7 +449,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             stroke.frame = bounds
             stroke.strokeColor = markerColor(for: origin).withAlphaComponent(0.64).cgColor
             stroke.path = path.cgPath
-            stroke.lineWidth = min(first.width, second.width)
+            stroke.lineWidth = min(first.width, second.width) * options.linkWidth
             stroke.lineJoin = .round
             trails[id] = trail
             retained.insert(id)

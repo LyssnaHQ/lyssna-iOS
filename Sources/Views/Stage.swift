@@ -135,6 +135,9 @@ private struct StageView: View {
     }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
     private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
+    private var toolbarEdge: VerticalEdge { settings.toolbarAtBottom ? .bottom : .top }
+    private var toolbarPadding: Edge.Set { settings.toolbarAtBottom ? .bottom : .top }
+    private var rainbowLyrics: Bool { settings.effects.contains(.rainbow) }
     private var motionCover: URL? { session.motionCover ?? song?.motionCover }
 
     private var artworkClip: URL? {
@@ -156,7 +159,7 @@ private struct StageView: View {
             ZStack(alignment: .top) {
                 Group {
                     if mode == .floating {
-                        floating(in: bounds.size).padding(.top, 44)
+                        floating(in: bounds.size).padding(toolbarPadding, 44)
                     } else if wide {
                         wideLayout(gutter: gutter, size: bounds.size)
                     } else {
@@ -177,19 +180,22 @@ private struct StageView: View {
                     .background {
                         if splitVideo {
                             LinearGradient(colors: [.black.opacity(0.51), .clear], startPoint: .top, endPoint: .bottom)
-                                .ignoresSafeArea(edges: [.top, .horizontal])
+                                .rotationEffect(settings.toolbarAtBottom ? .degrees(180) : .zero)
+                                .ignoresSafeArea(edges: [toolbarPadding, .horizontal])
                                 .allowsHitTesting(false)
                         }
                     }
                     .modifier(ImmersiveControls(visible: showControls))
                     .accessibilityHidden(quickMenu != nil)
+                    .frame(maxHeight: .infinity, alignment: toolbarEdge == .bottom ? .bottom : .top)
                 if let quickMenu {
                     LyssnaPanelBackdrop { self.quickMenu = nil }
                     quickPanel(quickMenu, maxHeight: max(74, bounds.size.height - 119))
                         .frame(width: min(310, bounds.size.width - 2 * gutter))
                         .frame(maxWidth: .infinity, alignment: .trailing)
                         .padding(.horizontal, gutter - 4)
-                        .padding(.top, 49)
+                        .padding(toolbarPadding, 49)
+                        .frame(maxHeight: .infinity, alignment: toolbarEdge == .bottom ? .bottom : .top)
                 }
             }
             .contentShape(Rectangle())
@@ -407,7 +413,7 @@ private struct StageView: View {
                 .frame(maxWidth: 780)
             if song != nil { transport(compact: height < 540).padding(.horizontal, gutter) }
         }
-        .padding(.top, 52)
+        .padding(toolbarPadding, 52)
         .padding(.bottom, 4)
         .frame(maxWidth: .infinity)
     }
@@ -417,7 +423,7 @@ private struct StageView: View {
         return HStack(spacing: 0) {
             if !settings.artworkOnRight { artworkLane(width: width, height: size.height, gutter: gutter) }
             lyricColumn
-                .padding(.top, 51)
+                .padding(toolbarPadding, 51)
                 .padding(.horizontal, gutter)
                 .padding(.bottom, 12)
                 .frame(maxWidth: .infinity)
@@ -461,9 +467,10 @@ private struct StageView: View {
 
     private func transport(compact: Bool) -> some View {
         StageTransport(playback: session.playback, interfaceFont: settings.interfaceFont, compact: compact,
+                       showsPlaybackControls: showControls || settings.cinemaControls.keepsControls,
+                       showsTime: showControls || settings.cinemaControls.keepsTime,
                        action: { show(.track) }, onInteraction: revealControls,
                        onFailure: { playbackNotice = true })
-            .modifier(ImmersiveControls(visible: showControls))
     }
 
     @ViewBuilder private var upcoming: some View {
@@ -499,8 +506,10 @@ private struct StageView: View {
                     if usesGravity && !reviewing && !document.instrumental && document.timing != .text {
                         SpaceGravityLyrics(document: document, settings: settings,
                                            position: { session.playback.elapsed - offset }, seek: seek, interact: revealControls)
+                            .modifier(GravityRainbow(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate))
                     } else {
-                        LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                        LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
+                                              animatesWhilePaused: rainbowLyrics && !reviewing) { frame in
                             LyricReader(document: document, time: session.playback.time(at: frame) - offset,
                                         settings: settings, frame: frame, reviewing: reviewing, showsEndCredits: true, seek: seek)
                         }
@@ -509,12 +518,20 @@ private struct StageView: View {
                 .id(song?.uri)
             }
         case .loading:
-            LoadingLyrics(fontSize: settings.fontSize)
+            if settings.showLoadingLyrics {
+                LoadingLyrics(fontSize: settings.fontSize)
+            } else {
+                ProgressView().frame(maxWidth: .infinity, maxHeight: .infinity).accessibilityLabel("Loading lyrics")
+            }
         case .noSong:
             LyssnaMessage("Play something you love", icon: "music.note", detail: "Your lyrics will appear here.")
         case .unavailable:
-            LyssnaMessage(title: "Lyrics unavailable", icon: "text.quote", detail: "Load a file or try another source.") {
-                Button("Load lyrics") { show(.files) }.buttonStyle(LyssnaButtonStyle(primary: true))
+            if settings.showUnavailableLyrics {
+                LyssnaMessage(title: "Lyrics unavailable", icon: "text.quote", detail: "Load a file or try another source.") {
+                    Button("Load lyrics") { show(.files) }.buttonStyle(LyssnaButtonStyle(primary: true))
+                }
+            } else {
+                Color.clear.accessibilityHidden(true)
             }
         case .failed(let message):
             LyssnaMessage(title: "Lyrics couldn’t load", icon: "wifi.exclamationmark", detail: message) {
@@ -565,7 +582,8 @@ private struct StageView: View {
     }
 
     private func songLabel(_ song: Song, expanded: Bool, trailing: Bool = false) -> some View {
-        StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing) { show(.track) }
+        StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing,
+                          yearPosition: settings.yearPosition) { show(.track) }
     }
 
     private func floating(in size: CGSize) -> some View {
@@ -696,11 +714,13 @@ struct LyricPanel<Handle: View>: View {
                 if document.instrumental {
                     Text("Instrumental").font(.callout)
                 } else {
-                    LyricPlaybackTimeline(playing: session.playback.playing) { frame in
+                    LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
+                                          animatesWhilePaused: settings.effects.contains(.rainbow)) { frame in
                         let time = session.playback.time(at: frame) - session.offset - document.offset
                         if let line = currentLine(in: document, time: time) {
                             captionLine(line, time: LyricAnimationTime(position: time, frame: frame),
                                         timed: document.timing != .text, estimated: document.estimated)
+                                .modifier(LyricRainbow(frame: settings.effects.contains(.rainbow) ? frame : nil))
                                 .id(line.id)
                         }
                     }
@@ -722,7 +742,7 @@ struct LyricPanel<Handle: View>: View {
     private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool, estimated: Bool) -> some View {
         let text = line.text
         let font = settings.font.sized(captionSize, weight: .bold)
-        let tint = LyssnaColor.singer(line.singer)
+        let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white
         let end = line.vocalEnd
         let past = time.position >= end
         let live = line.start <= time.position && time.position < end + 1.2
@@ -775,6 +795,7 @@ private struct StageSongMetadata: View {
     let font: StageFont
     let expanded: Bool
     let trailing: Bool
+    let yearPosition: StageYearPosition
     var action: () -> Void
 
     var body: some View {
@@ -787,7 +808,7 @@ private struct StageSongMetadata: View {
             }
             .buttonStyle(.plain)
             .accessibilityHint("Track details and sharing")
-            if !song.byline.isEmpty {
+            if !byline.characters.isEmpty {
                 Text(byline)
                     .font(font.styled(expanded ? .subheadline : .caption, size: expanded ? 15 : 12, weight: .medium))
                     .foregroundStyle(.white.opacity(0.65))
@@ -798,13 +819,18 @@ private struct StageSongMetadata: View {
     }
 
     private var byline: AttributedString {
-        var result = AttributedString(song.releaseYear.map(String.init) ?? "")
+        let year = song.releaseYear.map(String.init) ?? ""
+        var result = AttributedString(yearPosition == .left ? year : "")
         let artists = song.artistCredits ?? [SongArtist(name: song.artist)]
-        for (index, artist) in artists.enumerated() where !artist.name.isEmpty {
+        for (index, artist) in artists.filter({ !$0.name.isEmpty }).enumerated() {
             if !result.characters.isEmpty { result += AttributedString(index == 0 ? " · " : ", ") }
             var name = AttributedString(artist.name)
             if let link = artist.link { name.link = link }
             result += name
+        }
+        if yearPosition == .right, !year.isEmpty {
+            if !result.characters.isEmpty { result += AttributedString(" · ") }
+            result += AttributedString(year)
         }
         return result
     }
@@ -814,6 +840,8 @@ struct StageTransport: View {
     let playback: Playback
     let interfaceFont: StageFont
     let compact: Bool
+    let showsPlaybackControls: Bool
+    let showsTime: Bool
     var action: () -> Void
     var onInteraction: () -> Void
     var onFailure: () -> Void
@@ -835,6 +863,7 @@ struct StageTransport: View {
                     Spacer(minLength: 0)
                     LyricControl(icon: "list.bullet", label: "Queue and track details", action: action)
                 }
+                .modifier(ImmersiveControls(visible: showsPlaybackControls))
                 if total > 0 {
                     HStack(spacing: 7) {
                         Text(clockText(elapsed)).frame(minWidth: 32, alignment: .trailing)
@@ -852,6 +881,7 @@ struct StageTransport: View {
                     }
                     .font(interfaceFont.styled(.caption2, size: 11, weight: .medium).monospacedDigit())
                     .foregroundStyle(.white.opacity(0.59))
+                    .modifier(ImmersiveControls(visible: showsTime))
                 }
             }
         }
