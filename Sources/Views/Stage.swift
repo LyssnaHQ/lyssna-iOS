@@ -1063,12 +1063,14 @@ struct LyricPanel<Handle: View>: View {
                         Text("Instrumental").font(.callout).modifier(LyricRainbow(frame: frame))
                     }
                 } else {
+                    let sectionVoices = LyricSectionVoices(document.lines)
                     LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
                                           animatesWhilePaused: rainbowLyrics) { frame in
                         let time = session.playback.time(at: frame) - session.offset - document.offset
                         if let line = currentLine(in: document, time: time) {
                             captionLine(line, time: LyricAnimationTime(position: time, frame: frame),
-                                        timed: document.timing != .text, estimated: document.estimated, font: displayed.font)
+                                        timed: document.timing != .text, estimated: document.estimated, font: displayed.font,
+                                        namedVoices: sectionVoices.rows[line.id])
                                 .modifier(LyricRainbow(frame: rainbowLyrics ? frame : nil))
                                 .id(line.id)
                         }
@@ -1089,14 +1091,15 @@ struct LyricPanel<Handle: View>: View {
     }
 
     private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool,
-                             estimated: Bool, font choice: StageFont) -> some View {
+                             estimated: Bool, font choice: StageFont, namedVoices: LyricSectionVoices.Row?) -> some View {
         let text = line.text
         let font = choice.sized(captionSize, weight: .bold)
         let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white
         let end = line.vocalEnd
         let voiceTint = timed && settings.showSingerColors
             ? LyricVoiceTint(line: line, end: end, position: time.position, reduceMotion: reduceMotion,
-                             showsGlow: !settings.simpleLyrics && !reduceMotion && !settings.effects.contains(.rainbow))
+                             showsGlow: !settings.simpleLyrics && !reduceMotion && !settings.effects.contains(.rainbow),
+                             namedVoices: namedVoices)
             : nil
         let past = time.position >= end
         let live = line.start <= time.position && time.position < end + 1.2
@@ -1113,7 +1116,7 @@ struct LyricPanel<Handle: View>: View {
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
                                   style: style, estimated: estimated, sung: past,
                                   markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung, lineLimit: 3,
-                                  voiceTint: settings.effects.contains(.highlighter) ? nil : voiceTint)
+                                  voiceTint: settings.effects.contains(.highlighter) ? nil : voiceTint, namedVoices: namedVoices)
                     }
                         .accessibilityElement()
                         .accessibilityLabel(text)

@@ -47,20 +47,23 @@ struct LyricVoiceTint {
         LyssnaColor.rgb(of: LyssnaColor.singer(singer)).map { (singer, $0) }
     })
     private let singer: Singer
+    private let namedVoices: LyricSectionVoices.Row?
     private let presence: Double
     private let showsGlow: Bool
 
-    init?(line: LyricLine, end: TimeInterval, position: TimeInterval, reduceMotion: Bool, showsGlow: Bool) {
+    init?(line: LyricLine, end: TimeInterval, position: TimeInterval, reduceMotion: Bool, showsGlow: Bool,
+          namedVoices: LyricSectionVoices.Row? = nil) {
         guard position >= line.start else { return nil }
         let presence = position < end ? 1 : reduceMotion ? 0 : 1 - (position - end) / 0.5
         guard presence > 0 else { return nil }
         self.singer = line.singer
+        self.namedVoices = namedVoices
         self.presence = presence
         self.showsGlow = showsGlow
     }
 
     func ink(for wordSinger: Singer? = nil, strength: Double = 1) -> Color {
-        guard let rgb = Self.palette[wordSinger ?? singer] else { return .white }
+        guard let rgb = namedVoices?.color(for: wordSinger) ?? Self.palette[wordSinger ?? singer] else { return .white }
         let amount = presence * strength * 0.25
         func channel(_ shift: Int) -> Double { 1 - (1 - Double((rgb >> shift) & 255) / 255) * amount }
         return Color(red: channel(16), green: channel(8), blue: channel(0))
@@ -69,7 +72,8 @@ struct LyricVoiceTint {
     func glow(for wordSinger: Singer? = nil, edge: Double = 1) -> Color? {
         let strength = min(1, max(0, (edge + 0.15) / 0.55))
         guard showsGlow, strength > 0 else { return nil }
-        return LyssnaColor.singer(wordSinger ?? singer).opacity(presence * strength * 0.52)
+        let color = namedVoices?.color(for: wordSinger).map(LyssnaColor.rgb) ?? LyssnaColor.singer(wordSinger ?? singer)
+        return color.opacity(presence * strength * 0.52)
     }
 }
 
@@ -120,6 +124,7 @@ struct TimedLine: View {
     var unsungOpacity = 0.5
     var lineLimit: Int?
     var voiceTint: LyricVoiceTint?
+    var namedVoices: LyricSectionVoices.Row?
     @State private var layout = TimedLineLayout()
 
     var body: some View {
@@ -134,7 +139,8 @@ struct TimedLine: View {
                                             highlight: highlight, markerRGB: markerRGB, sungOpacity: sungOpacity,
                                             unsungOpacity: unsungOpacity, trailing: alignment == .trailing,
                                             markerWords: words, nextMarkerStart: nextMarkerStart,
-                                            pen: layout.markerPen, frame: time?.frame, voiceTint: voiceTint))
+                                            pen: layout.markerPen, frame: time?.frame,
+                                            voiceTint: voiceTint, namedVoices: namedVoices))
                     .fixedSize(horizontal: false, vertical: true)
             } else {
                 WordWrap(alignment: alignment) {
@@ -155,7 +161,7 @@ struct TimedLine: View {
 
     private func fallback(_ syllable: TimedSyllable, frame: LyricCueFrame?) -> some View {
         let motion = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time?.position, sung: sung, appleStyle: style.appleStyle))
-        let color = syllable.color(accent)
+        let color = syllable.color(accent, namedVoices: namedVoices)
         let marker = markerRGB.map(LyssnaColor.rgb) ?? color
         return HStack(spacing: 0) {
             if !syllable.prefix.isEmpty { Text(verbatim: syllable.prefix).fixedSize() }
@@ -226,7 +232,9 @@ private struct TimedSyllable {
         return cue.valid && finished ? 1 : appleStyle ? -0.36 : -0.2
     }
 
-    func color(_ accent: Color) -> Color { singer.map(LyssnaColor.singer) ?? accent }
+    func color(_ accent: Color, namedVoices: LyricSectionVoices.Row?) -> Color {
+        namedVoices?.color(for: singer).map(LyssnaColor.rgb) ?? singer.map(LyssnaColor.singer) ?? accent
+    }
 }
 
 private struct TimedLineContent {
@@ -356,6 +364,7 @@ private struct WordSweep: TextRenderer {
     let pen: HighlighterPen
     let frame: TimeInterval?
     let voiceTint: LyricVoiceTint?
+    let namedVoices: LyricSectionVoices.Row?
 
     var displayPadding: EdgeInsets {
         let glow = max(21, em * 0.85)
@@ -463,7 +472,7 @@ private struct WordSweep: TextRenderer {
                 text.opacity *= time != nil || started ? 1 : unsungOpacity
                 if let motion { text.translateBy(x: 0, y: motion.lift * em) }
                 let bounds = run.typographicBounds.rect
-                let tint = markerRGB.map(LyssnaColor.rgb) ?? syllable.color(accent)
+                let tint = markerRGB.map(LyssnaColor.rgb) ?? syllable.color(accent, namedVoices: namedVoices)
                 if started {
                     let progress = HighlighterTiming.progress(at: timestamp, start: word.start, end: word.end)
                     let width = bounds.width * progress
@@ -533,7 +542,7 @@ private struct WordSweep: TextRenderer {
         var stops = [Gradient.Stop]()
         for stretch in lane.stretches {
             let word = markerWords[stretch.word]
-            let color = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent)
+            let color = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent, namedVoices: namedVoices)
             let duration = penEnd(for: stretch.word) - word.start
             let widthEm = (stretch.to - stretch.from) / em
             let soak = 1 - exp(-max(0, timestamp - word.start) / 0.7)
@@ -551,7 +560,7 @@ private struct WordSweep: TextRenderer {
            let stretch = lane.stretches.last(where: { $0.from < reveal }) {
             let nibWidth = min(em * 0.42, inkWidth)
             let nib = box(from: reveal + tail - nibWidth * 0.28, width: nibWidth)
-            let tint = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent)
+            let tint = markerRGB.map(LyssnaColor.rgb) ?? content.syllables[stretch.word].color(accent, namedVoices: namedVoices)
             let done = max(0, timestamp - markerWords[stretch.word].end)
             context.fill(HighlighterBand.path(in: nib, em: em, rtl: lane.rtl),
                          with: .color(tint.opacity(0.88 * max(0, 1 - done / 0.3))))

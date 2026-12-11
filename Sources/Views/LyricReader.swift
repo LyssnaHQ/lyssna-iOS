@@ -58,7 +58,8 @@ struct LyricReader: View {
                                     let trailing = lyricTrails(singer: reading.alignmentSinger(for: line), duet: reading.duet, settings: settings)
                                     VStack(alignment: trailing ? .trailing : .leading, spacing: 5) {
                                         if !reviewing, settings.showSectionHeaders, let section = line.section, !section.isEmpty {
-                                            LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing)
+                                            LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing,
+                                                                names: settings.showSingerColors ? reading.voices.rows[line.id]?.heading : nil)
                                                 .modifier(LyricRainbow(frame: rainbowFrame))
                                                 .padding(.bottom, gap.nextID == activeGap?.nextID ? 0 : 5)
                                         }
@@ -194,7 +195,8 @@ struct LyricReader: View {
                            time: animation, active: active, past: past, timed: timed,
                            duet: reading.duet, settings: settings, reviewing: reviewing,
                            inCard: inCard, estimated: document.estimated,
-                           headingAboveCountdown: reading.targetIndices[.countdown(line.id)] != nil)
+                           headingAboveCountdown: reading.targetIndices[.countdown(line.id)] != nil,
+                           namedVoices: reading.voices.rows[line.id])
             .equatable()
             .modifier(LyricRainbow(frame: rainbowFrame))
         let distance = lead.map { abs(index - $0) } ?? 0
@@ -373,6 +375,7 @@ private final class ReaderTiming {
         var gaps: [ReaderGap]
         var targetIndices: [ReaderTarget: Int]
         var leadSingers: [UUID: Singer]
+        var voices: LyricSectionVoices
         var duet: Bool
         var timed: Bool
 
@@ -459,6 +462,7 @@ private final class ReaderTiming {
         let prepared = Prepared(revision: (current?.revision ?? 0) &+ 1, lines: lines, ends: ends,
                                 nextMarkerStarts: nextMarkerStarts, items: items,
                                 gaps: gaps, targetIndices: targets, leadSingers: leadSingers,
+                                voices: LyricSectionVoices(lines),
                                 duet: lines.contains { $0.singer == .duet && !$0.backing }, timed: timed)
         current = prepared
         return prepared
@@ -527,13 +531,26 @@ private struct LyricSectionHeading: View {
     let title: String
     let font: StageFont
     let trailing: Bool
+    let names: [LyricSectionVoices.Name]?
 
     var body: some View {
-        Text(title)
+        Text(styledTitle)
             .font(font.styled(.caption, size: 12, weight: .semibold))
             .foregroundStyle(.secondary)
             .multilineTextAlignment(trailing ? .trailing : .leading)
             .accessibilityAddTraits(.isHeader)
+    }
+
+    private var styledTitle: AttributedString {
+        guard let names, !names.isEmpty else { return AttributedString(title) }
+        var heading = AttributedString(CreatorLyricText.sectionFields(title).name + " · ")
+        for name in names {
+            heading += AttributedString(name.separator)
+            var colored = AttributedString(name.text)
+            colored.foregroundColor = LyssnaColor.rgb(name.rgb)
+            heading += colored
+        }
+        return heading
     }
 }
 
@@ -552,6 +569,7 @@ private struct LyricRow: View, Equatable {
     let inCard: Bool
     let estimated: Bool
     let headingAboveCountdown: Bool
+    let namedVoices: LyricSectionVoices.Row?
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
 
@@ -564,7 +582,8 @@ private struct LyricRow: View, Equatable {
     private var voiceTint: LyricVoiceTint? {
         guard timed, reviewing || settings.showSingerColors, let time else { return nil }
         return LyricVoiceTint(line: line, end: end, position: time.position, reduceMotion: style.reduceMotion,
-                              showsGlow: !style.simple && !style.reduceMotion && !settings.effects.contains(.rainbow))
+                              showsGlow: !style.simple && !style.reduceMotion && !settings.effects.contains(.rainbow),
+                              namedVoices: namedVoices)
     }
     private var reading: String { line.romanization }
     private var style: LyricAnimatorStyle {
@@ -587,7 +606,7 @@ private struct LyricRow: View, Equatable {
             && lhs.end == rhs.end && lhs.nextMarkerStart == rhs.nextMarkerStart && lhs.time == rhs.time && lhs.active == rhs.active
             && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
             && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.inCard == rhs.inCard && lhs.estimated == rhs.estimated
-            && lhs.headingAboveCountdown == rhs.headingAboveCountdown
+            && lhs.headingAboveCountdown == rhs.headingAboveCountdown && lhs.namedVoices == rhs.namedVoices
     }
 
     var body: some View {
@@ -595,7 +614,8 @@ private struct LyricRow: View, Equatable {
             if reviewing {
                 ReviewVocalLabels(line: line)
             } else if !headingAboveCountdown, settings.showSectionHeaders, let section = line.section, !section.isEmpty {
-                LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing)
+                LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing,
+                                    names: settings.showSingerColors ? namedVoices?.heading : nil)
             }
             let marker = timed && !reviewing && settings.effects.contains(.highlighter)
             if timed, !line.words.isEmpty || marker {
@@ -603,7 +623,8 @@ private struct LyricRow: View, Equatable {
                           time: time, font: font, em: points, accent: accent, alignment: alignment, highlight: marker,
                           style: style, estimated: estimated, sung: past,
                           markerRGB: settings.markerRGB, nextMarkerStart: nextMarkerStart,
-                          sungOpacity: sung, unsungOpacity: unsung, voiceTint: marker ? nil : voiceTint)
+                          sungOpacity: sung, unsungOpacity: unsung,
+                          voiceTint: marker ? nil : voiceTint, namedVoices: namedVoices)
             } else {
                 let progress = timed && !style.simple && active ? LyricMotionCue.progress(
                     time?.position ?? line.start, start: line.start, end: end
