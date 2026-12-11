@@ -723,7 +723,8 @@ private struct StageView: View {
         if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
             LyricCredits(document: document, interfaceFont: settings.interfaceFont,
-                         showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback)
+                         showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback,
+                         discordUsernames: settings.discordCreditUsernames)
                 .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
                 .padding(.horizontal, 4)
                 .padding(.bottom, 2)
@@ -896,7 +897,8 @@ struct LyricPanel<Handle: View>: View {
             caption
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false, playback: session.playback)
+                LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false,
+                             playback: session.playback, discordUsernames: settings.discordCreditUsernames)
             }
         }
         .padding(.horizontal, 15)

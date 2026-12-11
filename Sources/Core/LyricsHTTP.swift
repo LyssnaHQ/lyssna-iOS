@@ -5,6 +5,8 @@ struct LyricCreditLink: Codable, Equatable, Identifiable, Sendable {
     var url: URL
     var role: String? = nil
     var avatarURL: URL?
+    var discordID: String?
+    var discordUsername: String?
 
     var id: String { "\(role ?? ""):\(url.absoluteString)" }
 }

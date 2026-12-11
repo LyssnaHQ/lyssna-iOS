@@ -335,6 +335,7 @@ struct SettingsScreen: View {
                     ForEach(LyricSectionDisplay.allCases) { Text($0.title).tag($0) }
                 }
                 Toggle("Credits follow lyric alignment", isOn: $preferences.values.creditsFollowLyrics)
+                Toggle("Discord usernames in Spicy Lyrics credits", isOn: $preferences.values.discordCreditUsernames)
                 Toggle("Highlight lyrics on pointer hover", isOn: $preferences.values.showLyricHover)
                 Toggle("Show loading animation", isOn: $preferences.values.showLoadingLyrics)
                 Toggle("Show unavailable lyrics notice", isOn: $preferences.values.showUnavailableLyrics)
@@ -793,7 +794,8 @@ struct TrackScreen: View {
                 }
                 if let document = session.document {
                     LyssnaSection("Lyrics credits") {
-                        LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont, playback: session.playback)
+                        LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont,
+                                     playback: session.playback, discordUsernames: session.preferences.values.discordCreditUsernames)
                     }
                 } else if !session.preview, session.state == .unavailable,
                           let song = session.playback.song, song.spotifyID != nil {

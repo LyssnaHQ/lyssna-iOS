@@ -21,10 +21,12 @@ struct LyricCredits: View {
     var showsWriters = true
     var alignment: HorizontalAlignment = .leading
     var playback: Playback?
+    var discordUsernames = false
 
     @State private var creditedRevision: UUID?
     @State private var showContributors = false
     @State private var unisonCredit: LyricCreditLink?
+    @State private var discordIdentities = [String: DiscordCreditLookup.Identity]()
 
     private var attribution: LyssnaAttribution? { document.attribution }
     private var appleSync: Bool { creditedRevision != nil && creditedRevision == attribution?.revisionID }
@@ -48,6 +50,17 @@ struct LyricCredits: View {
         return text.isEmpty ? document.source.title : text
     }
 
+    private var discordIDs: [String] {
+        guard discordUsernames else { return [] }
+        return Set((document.creditLinks ?? []).compactMap(discordID)).sorted()
+    }
+
+    private func discordID(_ credit: LyricCreditLink) -> String? {
+        guard credit.url.host?.lowercased() == "spicylyrics.org" else { return nil }
+        let id = credit.discordID ?? credit.url.lastPathComponent
+        return DiscordCreditLookup.validID(id) ? id : nil
+    }
+
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
             if showsWriters && !document.writers.isEmpty {
@@ -66,6 +79,14 @@ struct LyricCredits: View {
         .task(id: attribution?.revisionID) {
             guard document.timing == .word, !document.estimated, let attribution, let revision = attribution.revisionID else { return }
             if await LyssnaService.shared.creditsAppleSync(attribution), !Task.isCancelled { creditedRevision = revision }
+        }
+        .task(id: discordIDs) { [ids = discordIDs] in
+            discordIdentities = [:]
+            for id in ids {
+                let identity = await DiscordCreditLookup.shared.lookup(id)
+                guard !Task.isCancelled else { return }
+                discordIdentities[id] = identity
+            }
         }
         .sheet(isPresented: $showContributors) {
             ContributorSheet(people: people, attribution: attribution, appleSync: appleSync, interfaceFont: interfaceFont)
@@ -155,9 +176,15 @@ struct LyricCredits: View {
     }
 
     private func externalCreditLabel(_ credit: LyricCreditLink) -> some View {
-        HStack(spacing: 5) {
-            if credit.avatarURL != nil { CreditAvatar(url: credit.avatarURL, size: 18) }
-            Text(credit.name)
+        let id = discordID(credit)
+        let identity = discordUsernames ? id.flatMap { discordIdentities[$0] } : nil
+        let display = id == "622852916092469278" ? "Arashii" : credit.name
+        let name = discordUsernames && id != nil && id != "622852916092469278"
+            ? (identity?.username ?? credit.discordUsername ?? display) : display
+        let avatar = credit.avatarURL ?? identity?.avatar
+        return HStack(spacing: 5) {
+            if let avatar { CreditAvatar(url: avatar, size: 18) }
+            Text(name)
                 .underline(pattern: .solid, color: .white.opacity(0.58))
                 .foregroundStyle(.white.opacity(0.88))
         }

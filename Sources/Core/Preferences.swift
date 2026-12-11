@@ -84,6 +84,7 @@ struct LyssnaSettings: Codable, Equatable {
     var pinnedPickers = Set<LyricQuickPicker>()
     var romanizationBelow = true
     var romajiAsWritten = true
+    var discordCreditUsernames = false
     var translationBelow = true
     var onlineLyricTranslations = false
     var sourceOrder = LyricSource.defaultOrder
@@ -216,6 +217,7 @@ struct LyssnaSettings: Codable, Equatable {
         pinnedPickers = value(.pinnedPickers, pinnedPickers)
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
         romajiAsWritten = value(.romajiAsWritten, romajiAsWritten)
+        discordCreditUsernames = value(.discordCreditUsernames, discordCreditUsernames)
         translationBelow = value(.translationBelow, translationBelow)
         onlineLyricTranslations = value(.onlineLyricTranslations, onlineLyricTranslations)
         sourceOrder = value(.sourceOrder, sourceOrder)
@@ -440,6 +442,7 @@ enum DesktopPreferences {
             "lyrics_apple_sync_preference": settings.syncPreference.rawValue,
             "romanization_below": settings.romanizationBelow,
             "romaji_as_written": settings.romajiAsWritten,
+            "lyrics_discord_usernames": settings.discordCreditUsernames,
             "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
             "lyrics_early_scroll_ms": settings.followLead * 1_000,
@@ -522,6 +525,7 @@ enum DesktopPreferences {
         }
         if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
         if let written = values["romaji_as_written"] as? Bool { settings.romajiAsWritten = written }
+        if let usernames = values["lyrics_discord_usernames"] as? Bool { settings.discordCreditUsernames = usernames }
         if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {
             settings.followLead = 0

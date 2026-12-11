@@ -637,6 +637,7 @@ private struct SpicyReply: Decodable {
     struct Person: Decodable {
         var id: String?
         var username: String?
+        var discord: String?
         var displayName: String?
         var url: URL?
         var avatar: String?
@@ -644,7 +645,7 @@ private struct SpicyReply: Decodable {
         var avatarURL: String?
 
         enum CodingKeys: String, CodingKey {
-            case id, username, displayName, url, avatar, avatarUrl
+            case id, username, discord, displayName, url, avatar, avatarUrl
             case avatarURL = "avatar_url"
         }
 
@@ -661,7 +662,8 @@ private struct SpicyReply: Decodable {
             guard let label, !label.stripped.isEmpty, let profile else { return nil }
             let portrait = avatarURL ?? avatarUrl ?? avatar
             let image = CreditPortrait.url(portrait) ?? discordAvatar(portrait)
-            return LyricCreditLink(name: label.stripped, url: profile, role: role, avatarURL: image)
+            return LyricCreditLink(name: label.stripped, url: profile, role: role, avatarURL: image,
+                                   discordID: id, discordUsername: discord)
         }
 
         private func discordAvatar(_ value: String?) -> URL? {
