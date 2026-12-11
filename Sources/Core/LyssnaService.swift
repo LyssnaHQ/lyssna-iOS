@@ -444,6 +444,20 @@ actor LyssnaService {
         return try reply.decode(ReviewSubmission.self)
     }
 
+    func reviewTrackURI(for submission: ReviewSubmission, account: Int) async throws -> String? {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        func uri(_ links: [SubmissionLink]?) -> String? {
+            links?.lazy.filter { $0.platform == "spotify" }.compactMap { $0.externalID.spotifyTrackURI }.first
+        }
+        if let proposed = uri(submission.proposedLinks) { return proposed }
+        guard let id = submission.songID else { return nil }
+        struct Links: Decodable { let links: [SubmissionLink]? }
+        let reply = try await accountRequest("/v1/songs/\(id.uuidString.lowercased())")
+        if reply.status == 404 { return nil }
+        try requireSuccess(reply, fallback: "Couldn’t check the Spotify track for this submission.")
+        return try uri(reply.decode(Links.self).links)
+    }
+
     func comment(on submission: ReviewSubmission, body: String, reviewing: Bool, account: Int) async throws -> ReviewComment {
         guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         let text = body.stripped

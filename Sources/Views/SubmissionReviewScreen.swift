@@ -296,6 +296,14 @@ struct SubmissionDetailScreen: View {
             LyssnaSection(submission.songTitle) {
                 LabeledContent("Status", value: submission.statusText)
                 if let author = submission.submitterName { LabeledContent("Submitted by", value: author) }
+                if playback != nil {
+                    Button("Play song", systemImage: "play", action: playSubmission)
+                        .disabled(account == nil)
+                }
+                Link(destination: LyricsHTTP.url(host: "lyssna.org", path: "/submission",
+                                                 query: [.init(name: "id", value: submission.id.uuidString.lowercased())])) {
+                    Label("Open on Lyssna", systemImage: "arrow.up.right.square")
+                }
                 if submission.headRevision != nil {
                     Button("Read submitted lyrics", systemImage: "doc.text", action: readLyrics)
                         .disabled(account == nil)
@@ -512,6 +520,8 @@ struct SubmissionDetailScreen: View {
                            action: openCorrection)
                     if correction != nil {
                         Button("Discard correction", systemImage: "arrow.uturn.backward") { saveCorrection(nil) }
+                    } else {
+                        Button("Use saved song draft", systemImage: "clock.arrow.circlepath") { openCorrection(usingSongDraft: true) }
                     }
                 }
                 Picker("Decision", selection: decisionBinding(\.decision)) {
@@ -688,17 +698,57 @@ struct SubmissionDetailScreen: View {
                               message: result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review.")
     }
 
-    private func openCorrection() {
+    private func openCorrection() { openCorrection(usingSongDraft: false) }
+
+    private func openCorrection(usingSongDraft: Bool) {
         guard (reviewing ? lock?.ours == true : submission.canResubmit),
               let head = submission.headRevision else { return }
         run { revision in
+            let item = submission
             let source = try await service.revisionTTML(head, account: revision)
             let original = try LyricFiles.parse(source)
-            let title = original.title ?? submission.songTitle
-            let uri = original.spotifyURI ?? "lyssna:submission:\(submission.id.uuidString)"
+            let title = original.title ?? item.songTitle
+            let track: String?
+            if let sourceURI = original.spotifyURI { track = sourceURI }
+            else if usingSongDraft { track = try await service.reviewTrackURI(for: item, account: revision) }
+            else { track = try? await service.reviewTrackURI(for: item, account: revision) }
+            let uri = track ?? "lyssna:submission:\(item.id.uuidString)"
             let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
                 Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
-            editing = Edit(song: song, head: head, original: original, source: source, document: correction?.document ?? original)
+            guard visible, submission.headRevision == head, !reviewing || lock?.ours == true else { return }
+            let document: LyricDocument
+            if usingSongDraft {
+                guard track != nil, let saved = session?.library.drafts(for: song).first else {
+                    throw LyricsServiceError.unavailable("No saved Creator draft was found for this Spotify track.")
+                }
+                guard let merged = ReviewSongDraft.merge(saved.document, into: original) else {
+                    throw LyricsServiceError.unavailable("The saved draft’s lyrics don’t match this revision closely enough to reuse its timing.")
+                }
+                document = merged
+            } else {
+                document = correction?.document ?? original
+            }
+            editing = Edit(song: song, head: head, original: original, source: source, document: document)
+        }
+    }
+
+    private func playSubmission() {
+        guard let playback else { return }
+        run { revision in
+            let item = submission
+            var uri = try await service.reviewTrackURI(for: item, account: revision)
+            if uri == nil, let head = item.headRevision {
+                let document = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+                uri = document.spotifyURI
+            }
+            guard visible else { return }
+            guard let uri else { throw LyricsServiceError.unavailable("This submission has no Spotify track link.") }
+            if playback.song?.uri == uri {
+                if playback.playing || playback.command(.toggle) { return }
+            } else if playback.playTrack?(uri) == true {
+                return
+            }
+            throw LyricsServiceError.unavailable("Spotify couldn’t play this track.")
         }
     }
 
