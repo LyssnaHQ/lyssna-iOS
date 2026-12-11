@@ -36,13 +36,13 @@ actor MotionArtworkCache {
         session = URLSession(configuration: config, delegate: RejectRedirects(), delegateQueue: nil)
     }
 
-    func cached(for song: Song) -> URL? {
+    func cached(for song: Song, touch: Bool = true) -> URL? {
         var entries = index()
         let keys = [Self.key(song), Self.legacyKey(song)]
         guard let id = keys.first(where: { entries[$0] != nil && FileManager.default.fileExists(atPath: file($0).path) }),
               var entry = entries[id] else { return nil }
         let track = song.spotifyID == nil ? nil : song.uri
-        if Date().timeIntervalSince(entry.usedAt) > 60 || (entry.trackURI == nil && track != nil) {
+        if touch && (Date().timeIntervalSince(entry.usedAt) > 60 || (entry.trackURI == nil && track != nil)) {
             entry.usedAt = Date()
             entry.trackURI = entry.trackURI ?? track
             entries[id] = entry

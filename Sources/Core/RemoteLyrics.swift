@@ -10,6 +10,8 @@ actor RemoteLyrics {
     private var communityRequests = [URL: Task<LyricsHTTP.Reply?, any Error>]()
     private var winterCache = [URL: (schedule: WinterSchedule?, expires: Date)]()
     private var artworkCodes = [String: (code: String?, expires: Date)]()
+    private var artworkURLs = [String: (url: URL?, expires: Date)]()
+    private var artworkProject = ""
 
     init(lyssna: LyssnaService = .shared) { self.lyssna = lyssna }
 
@@ -37,18 +39,31 @@ actor RemoteLyrics {
 
     func motionCover(for song: Song) async throws -> URL? {
         let config = await lyssna.configuration()
-        guard config.allowAppleArtwork, config.lyricsAvailable,
-              let upc = try await artworkCode(for: song) else { return nil }
+        guard config.allowAppleArtwork, config.lyricsAvailable else { return nil }
+        if artworkProject != config.projectKey {
+            artworkProject = config.projectKey
+            artworkCodes.removeAll()
+            artworkURLs.removeAll()
+        }
+        guard let upc = try await artworkCode(for: song, configuration: config),
+              await lyssna.configuration() == config else { return nil }
+        if let hit = artworkURLs[upc], hit.expires > Date() { return hit.url }
         let reply = try await lyssna.lookup("/v1/motion-artwork", query: [.init(name: "upc", value: upc)])
-        guard await lyssna.configuration().allowAppleArtwork,
-              let url = try reply?.decode(MotionReply.self).url,
-              url.scheme == "https", url.host?.lowercased() == "mvod.itunes.apple.com",
-              url.user == nil, url.password == nil, url.port == nil,
-              url.pathExtension.lowercased() == "mp4" else { return nil }
+        try Task.checkCancellation()
+        guard artworkProject == config.projectKey, await lyssna.configuration() == config else { return nil }
+        let url = try reply?.decode(MotionReply.self).url.flatMap { url in
+            url.scheme == "https" && url.host?.lowercased() == "mvod.itunes.apple.com" &&
+                url.user == nil && url.password == nil && url.port == nil &&
+                url.pathExtension.lowercased() == "mp4" ? url : nil
+        }
+        if artworkURLs.count >= 64, let oldest = artworkURLs.min(by: { $0.value.expires < $1.value.expires })?.key {
+            artworkURLs[oldest] = nil
+        }
+        artworkURLs[upc] = (url, Date().addingTimeInterval(url == nil ? 90 : 300))
         return url
     }
 
-    private func artworkCode(for song: Song) async throws -> String? {
+    private func artworkCode(for song: Song, configuration: LyssnaConfiguration) async throws -> String? {
         if let code = Self.gtin(song.upc) { return code }
         guard let track = song.spotifyID else { return nil }
         let album = song.albumURI.flatMap { $0.spotifyCatalogLink(kind: "album") != nil ? $0 : nil }
@@ -65,6 +80,7 @@ actor RemoteLyrics {
         })
         let code = codes.count == 1 ? codes.first : nil
         try Task.checkCancellation()
+        guard artworkProject == configuration.projectKey, await lyssna.configuration() == configuration else { return nil }
         if artworkCodes.count >= 64, let oldest = artworkCodes.min(by: { $0.value.expires < $1.value.expires })?.key {
             artworkCodes[oldest] = nil
         }

@@ -22,6 +22,8 @@ struct LyssnaRoot: View {
     @ObservedObject private var preferences: LyssnaPreferences
     @State private var sheet: StageSheet?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
 
     init(session: LyssnaSession, initialScreen: LyssnaScreen = .lyrics,
          onClose: (() -> Void)? = nil, onFloat: (() -> Void)? = nil, modeOverride: StageMode? = nil,
@@ -74,6 +76,13 @@ struct LyssnaRoot: View {
                 await session.loadMotionCover(for: song)
             }
         }
+        .task(id: upcomingArtwork) {
+            guard let next = upcomingArtwork else { return }
+            do { try await Task.sleep(for: .milliseconds(2_500)) }
+            catch { return }
+            guard !Task.isCancelled, upcomingArtwork == next else { return }
+            await session.prepareNextMotionCover(for: next)
+        }
         .task(id: MotionRequest(song: session.playback.song, enabled: preferences.values.snowfall && !motionDisabled)) {
             if initialScreen == .lyrics, preferences.values.snowfall, !motionDisabled, let song = session.playback.song {
                 await session.loadWinterSchedule(for: song)
@@ -84,12 +93,24 @@ struct LyssnaRoot: View {
     private var motionDisabled: Bool { reduceMotion || preferences.values.reduceLyricMotion }
 
     private var loadsMotionCover: Bool {
+        shouldLoadMotionCover(for: session.playback.song)
+    }
+
+    private var upcomingArtwork: Song? {
+        guard scenePhase == .active, session.playback.playing,
+              session.playback.hostOptions?.repeatMode != .track,
+              let next = session.playback.queue.first, next.uri != session.playback.song?.uri,
+              shouldLoadMotionCover(for: next) else { return nil }
+        return next
+    }
+
+    private func shouldLoadMotionCover(for song: Song?) -> Bool {
         let settings = preferences.values
-        if initialScreen != .lyrics || !settings.showArtwork || motionDisabled { return false }
+        if initialScreen != .lyrics || !settings.showArtwork || motionDisabled || pauseCoverArt { return false }
         if settings.background == .motionCover { return true }
         if settings.appleArtworkPlacement == .cover { return true }
         return settings.background == .animated && settings.appleArtworkPlacement == .canvas
-            && (!settings.showCanvas || session.playback.song?.canvas == nil)
+            && (!settings.showCanvas || song?.canvas == nil)
     }
 
     private struct MotionRequest: Equatable {

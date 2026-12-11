@@ -482,6 +482,12 @@ import OSLog
         motionCover = local ?? url
     }
 
+    func prepareNextMotionCover(for song: Song) async {
+        guard !preview, song.motionCover == nil, await service.configuration().allowAppleArtwork else { return }
+        guard await MotionArtworkCache.shared.cached(for: song, touch: false) == nil else { return }
+        _ = try? await remote.motionCover(for: song)
+    }
+
     func deleteMotionArtwork(_ entry: MotionArtworkCache.Entry? = nil) async throws {
         if let entry { try await MotionArtworkCache.shared.remove(entry.id) }
         else { try await MotionArtworkCache.shared.clear() }
