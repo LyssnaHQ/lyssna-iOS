@@ -26,6 +26,7 @@ struct WrappedRecap: Decodable, Equatable {
         var scene: Scene?
         var save: Playlist?
         var cards: [Pack.Card]?
+        private(set) var timeMachine: TimeMachine?
 
         enum CodingKeys: String, CodingKey {
             case id, label, summary, background, accent, number, texture, lines, facts, songs, pictures, tiers
@@ -80,6 +81,7 @@ struct WrappedRecap: Decodable, Equatable {
         mutating func normalize() {
             if id.lowercased().hasPrefix("listening-age"), quiz == nil { restoreListeningAgeQuiz() }
             if id.lowercased().hasPrefix("minutes-listened"), number != nil { restoreListeningTiers() }
+            if let lines { timeMachine = TimeMachine(lines: lines, pictures: pictures ?? [], songs: songs ?? []) }
         }
 
         private mutating func restoreListeningAgeQuiz() {
@@ -127,6 +129,62 @@ struct WrappedRecap: Decodable, Equatable {
             guard tags.count >= 2 else { return }
             tiers = Array(tags)
             self.lines = Array(lines.prefix(header + 1)) + lines.dropFirst(header + 1 + tags.count)
+        }
+    }
+
+    struct TimeMachine: Equatable {
+        struct Entry: Equatable {
+            let year: String
+            var text: String = ""
+            var image: String?
+            var song: Track?
+        }
+
+        let introduction: [Line]
+        let entries: [Entry]
+
+        init?(lines: [Line], pictures: [Picture], songs: [Track]) {
+            let year = #/(?:19|20)[0-9]{2}/#
+            guard let start = lines.firstIndex(where: { $0.text.stripped.wholeMatch(of: year) != nil }) else { return nil }
+            var entries: [Entry] = []
+            for line in lines[start...] {
+                let text = line.text.stripped
+                if text.wholeMatch(of: year) != nil {
+                    entries.append(Entry(year: text))
+                } else if let index = entries.indices.last, !text.isEmpty {
+                    entries[index].text += entries[index].text.isEmpty ? text : " " + text
+                }
+            }
+            guard entries.count >= 3 else { return nil }
+            for index in entries.indices {
+                if pictures.isEmpty {
+                    if songs.indices.contains(index) { entries[index].image = songs[index].image }
+                } else if pictures.indices.contains(index) {
+                    entries[index].image = pictures[index].url
+                }
+                if songs.count >= entries.count { entries[index].song = songs[index] }
+            }
+            introduction = Array(lines[..<start])
+            self.entries = entries
+        }
+
+        func introduction(for index: Int) -> [Line] {
+            let ordinals = ["first", "second", "third", "fourth", "fifth", "sixth", "seventh", "eighth", "ninth", "tenth"]
+            let ordinal: String
+            if ordinals.indices.contains(index) {
+                ordinal = ordinals[index]
+            } else {
+                let number = index + 1
+                let suffix = (11...13).contains(number % 100) ? "th" : ([1: "st", 2: "nd", 3: "rd"][number % 10] ?? "th")
+                ordinal = "\(number)\(suffix)"
+            }
+            return introduction.map { source in
+                var line = source
+                line.text = line.text.replacing(#/\bfirst(?=\s+year\b)/#.ignoresCase(), with: { word in
+                    word.output.first?.isUppercase == true ? ordinal.capitalized : ordinal
+                })
+                return line
+            }
         }
     }
 
