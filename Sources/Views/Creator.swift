@@ -3,6 +3,13 @@ import UniformTypeIdentifiers
 
 struct CreatorScreen: View {
     let session: LyssnaSession
+    var review: ReviewEdit? = nil
+
+    struct ReviewEdit {
+        let song: Song
+        let document: LyricDocument
+        let save: (LyricDocument) -> Void
+    }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -172,7 +179,17 @@ struct CreatorScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .lyssnaPage("TTML Creator", close: { if saveDraft(checkpoint: true) { dismiss() } }) {
+            .lyssnaPage(review == nil ? "TTML Creator" : "Edit Submission", close: {
+                if saveDraft(checkpoint: true) { dismiss() }
+            }) {
+                if let review {
+                    Button("Save edit") {
+                        guard let output = outputDocument() else { return }
+                        review.save(output)
+                        dismiss()
+                    }
+                    .disabled(!document.usable || document.timing == .text)
+                }
                 LyricControl(icon: "ellipsis", label: "Creator actions") { showActions = true }
             }
             .accessibilityHidden(showActions)
@@ -1401,11 +1418,13 @@ struct CreatorScreen: View {
             creatorAction("Creator tour", "questionmark.circle") { openTour() }
             Divider().padding(.vertical, 4)
             creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)
-            creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
-                .disabled(!document.usable || !matchesHost)
-            creatorAction("Use for this song", "checkmark.circle") { useForSong() }.disabled(song == nil || !document.usable)
-            creatorAction("Saves", "clock.arrow.circlepath") { if saveDraft() { showSaves = true } }
-                .disabled(capture.isActive || loadingAudio || submitting)
+            if review == nil {
+                creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
+                    .disabled(!document.usable || !matchesHost)
+                creatorAction("Use for this song", "checkmark.circle") { useForSong() }.disabled(song == nil || !document.usable)
+                creatorAction("Saves", "clock.arrow.circlepath") { if saveDraft() { showSaves = true } }
+                    .disabled(capture.isActive || loadingAudio || submitting)
+            }
             Divider().padding(.vertical, 4)
             creatorAction("Copy TTML", "doc.on.doc") {
                 guard let result = outputDocument() else { return }
@@ -1416,7 +1435,7 @@ struct CreatorScreen: View {
                 export = LyssnaFile(Data(LyricFiles.ttml(result, song: song).utf8))
                 showExport = true
             }.disabled(!document.usable)
-            if !session.preview {
+            if !session.preview, review == nil {
                 creatorAction("Submit to Lyssna", "paperplane") {
                     guard outputDocument() != nil else { return }
                     Task {
@@ -1458,7 +1477,7 @@ struct CreatorScreen: View {
         case .shortcuts:
             showShortcuts = true
         case .saves:
-            if saveDraft() { showSaves = true }
+            if review == nil, saveDraft() { showSaves = true }
         }
     }
 
@@ -1551,7 +1570,12 @@ struct CreatorScreen: View {
     }
 
     private func start() {
-        guard song == nil, let current = session.identifiedSong else { return }
+        guard song == nil else { return }
+        if let review {
+            openEditor(for: review.song, document: review.document)
+            return
+        }
+        guard let current = session.identifiedSong else { return }
         openEditor(for: current, document: session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument())
     }
 
@@ -2085,13 +2109,14 @@ struct CreatorScreen: View {
         }
         if result.timing == .word, !result.lines.contains(where: { !$0.words.isEmpty }) { result.timing = .line }
         result.source = .local
-        result.spotifyURI = song?.uri
-        result.isrc = song?.recordingCode
+        result.spotifyURI = song?.spotifyID == nil ? result.spotifyURI : song?.uri
+        result.isrc = song?.recordingCode ?? result.isrc
         return result.prepared(for: duration)
     }
 
     @discardableResult
     private func saveDraft(checkpoint: Bool = false) -> Bool {
+        guard review == nil else { return true }
         guard let song else { return true }
         let currentIsSaved = checkpoint && session.library.drafts(for: song).first?.document == document
         guard dirty || currentIsSaved else { return true }

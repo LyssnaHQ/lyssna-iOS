@@ -483,6 +483,42 @@ actor LyssnaService {
         return reply.data
     }
 
+    func submitReviewCorrection(_ original: ReviewSubmission, ttml: String,
+                                reviewer: String, account: Int) async throws -> ReviewSubmission {
+        struct PublishedSong: Decodable {
+            var currentRevisionID: UUID?
+            enum CodingKeys: String, CodingKey { case currentRevisionID = "current_revision_id" }
+        }
+        struct Correction: Encodable {
+            let song_id: UUID
+            let ttml: String
+        }
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        guard original.status == "approved", let songID = original.songID, let head = original.headRevision else {
+            throw LyricsServiceError.unavailable("This approval has no published lyric revision to correct.")
+        }
+        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+        let published = try await accountRequest("/v1/songs/\(songID.uuidString.lowercased())")
+        try requireSuccess(published, fallback: "Couldn’t check the published lyrics.")
+        guard try published.decode(PublishedSong.self).currentRevisionID == head else {
+            throw LyricsServiceError.unavailable("The published lyrics changed. Review the current version before submitting an edit.")
+        }
+        guard let profile = try await profile(), profile.canReview, profile.username == reviewer,
+              account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let reply: LyricsHTTP.Reply
+        do {
+            reply = try await accountRequest("/v1/submissions", method: "POST",
+                                             body: json(Correction(song_id: songID, ttml: ttml)))
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
+            throw LyricsServiceError.unavailable("Correction status is unknown. Check your submissions before trying again.")
+        }
+        if reply.status >= 500 {
+            throw LyricsServiceError.unavailable("Correction status is unknown. Check your submissions before trying again.")
+        }
+        try requireSuccess(reply, fallback: "Couldn’t submit the correction.")
+        return try reply.decode(ReviewSubmission.self)
+    }
+
     func resubmit(_ submission: ReviewSubmission, ttml: String, account: Int) async throws -> ReviewSubmission {
         guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }

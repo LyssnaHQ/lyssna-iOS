@@ -5,6 +5,7 @@ struct SubmissionReviewScreen: View {
     let service: LyssnaService
     let staff: Bool
     var playback: Playback? = nil
+    var session: LyssnaSession? = nil
     @State private var lane = SubmissionLane.mine
     @State private var items = [ReviewSubmission]()
     @State private var offset = 0
@@ -24,7 +25,8 @@ struct SubmissionReviewScreen: View {
                 else if items.isEmpty { Text("No submissions").foregroundStyle(.secondary) }
                 ForEach(items) { item in
                     NavigationLink {
-                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine, playback: playback)
+                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine,
+                                               playback: playback, session: session)
                     } label: {
                         VStack(alignment: .leading, spacing: 3) {
                             Text(item.songTitle).font(.subheadline.weight(.semibold))
@@ -70,6 +72,7 @@ struct SubmissionDetailScreen: View {
     let item: ReviewSubmission
     let reviewing: Bool
     var playback: Playback? = nil
+    var session: LyssnaSession? = nil
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
     @State private var account: Int?
@@ -88,6 +91,16 @@ struct SubmissionDetailScreen: View {
     @State private var prompt: LyssnaPrompt?
     @State private var visible = false
     @State private var seekRequest: SeekRequest?
+    @State private var editing: Edit?
+    @State private var correction: Edit?
+
+    private struct Edit: Identifiable {
+        let id = UUID()
+        let song: Song
+        let head: UUID
+        let original: LyricDocument
+        var document: LyricDocument
+    }
 
     private struct SeekRequest: Equatable {
         let id = UUID()
@@ -187,6 +200,20 @@ struct SubmissionDetailScreen: View {
         .sheet(isPresented: $showingComparison) {
             if let comparison { ReviewDiffScreen(title: submission.songTitle, diff: comparison) }
         }
+        .sheet(item: $editing) { draft in
+            if let session {
+                CreatorScreen(session: session, review: .init(song: draft.song, document: draft.document) { document in
+                    let baseline = draft.original.prepared(for: draft.song.duration)
+                    if document.lines == baseline.lines, document.offset == baseline.offset {
+                        correction = nil
+                    } else {
+                        var saved = draft
+                        saved.document = document
+                        correction = saved
+                    }
+                })
+            }
+        }
         .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, UTType(filenameExtension: "ttml") ?? .xml]) { result in
             prepareResubmission(result)
         }
@@ -196,6 +223,13 @@ struct SubmissionDetailScreen: View {
     private var reviewControls: some View {
         LyssnaSection("Review") {
             if lock?.ours == true {
+                if session != nil, submission.songID != nil, submission.headRevision != nil, submission.instrumental != true {
+                    Button(correction == nil ? "Edit in TTML Creator" : "Edit correction", systemImage: "square.and.pencil",
+                           action: openCorrection)
+                    if correction != nil {
+                        Button("Discard correction", systemImage: "arrow.uturn.backward") { correction = nil }
+                    }
+                }
                 Picker("Decision", selection: $decision) {
                     ForEach(SubmissionDecision.allCases) { Text($0.title).tag($0) }
                 }
@@ -212,10 +246,13 @@ struct SubmissionDetailScreen: View {
                     }
                 }
                 TextField("Review note", text: $note, axis: .vertical)
-                Button(decision.title, systemImage: "checkmark.circle") {
+                let actionTitle = decision == .approve && correction != nil ? "Approve and submit correction" : decision.title
+                Button(actionTitle, systemImage: "checkmark.circle") {
                     let selected = decision
-                    prompt = LyssnaPrompt(title: "\(selected.title) this submission?", message: submission.songTitle,
-                                          button: selected.title, cancel: "Cancel", destructive: selected == .reject) {
+                    let message = selected == .approve && correction != nil ?
+                        "Approve the submitted revision and send your correction as a separate revision." : submission.songTitle
+                    prompt = LyssnaPrompt(title: "\(actionTitle)?", message: message,
+                                          button: actionTitle, cancel: "Cancel", destructive: selected == .reject) {
                         saveDecision(selected)
                     }
                 }
@@ -268,9 +305,45 @@ struct SubmissionDetailScreen: View {
     private func saveDecision(_ selected: SubmissionDecision) {
         run { revision in
             let item = submission
-            loaded = try await service.decide(selected, for: item, grade: grade, reason: reason, note: note, account: revision)
+            let edit = selected == .approve ? correction : nil
+            var reviewer: String?
+            if let edit {
+                let current = try await service.submission(id: item.id)
+                guard current.awaitingReview, current.headRevision == edit.head, current.instrumental != true,
+                      item.headRevision == edit.head else {
+                    throw LyricsServiceError.unavailable("This submission changed. Reopen it before approving a correction.")
+                }
+                guard let profile = try await service.profile(), profile.canReview else { throw LyricsServiceError.signedOut }
+                reviewer = profile.username
+            }
+            let decided = try await service.decide(selected, for: item, grade: grade, reason: reason, note: note, account: revision)
+            loaded = decided
             lock = nil
             await service.releaseReviewLock(for: item, account: revision)
+            guard let edit, let reviewer else { return }
+            do {
+                let result = try await service.submitReviewCorrection(decided, ttml: LyricFiles.ttml(edit.document),
+                                                                      reviewer: reviewer, account: revision)
+                correction = nil
+                if result.status == "approved" { session?.reload(clearSavedLookups: true) }
+                prompt = LyssnaPrompt(title: "Submission approved",
+                                      message: result.status == "approved" ? "Your correction is live." : "Your correction was submitted for review.")
+            } catch {
+                prompt = LyssnaPrompt(title: "Original approved", message: error.localizedDescription)
+            }
+        }
+    }
+
+    private func openCorrection() {
+        guard lock?.ours == true, let head = submission.headRevision else { return }
+        if let correction, correction.head == head { editing = correction; return }
+        run { revision in
+            let original = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+            let title = original.title ?? submission.songTitle
+            let uri = original.spotifyURI ?? "lyssna:submission:\(submission.id.uuidString)"
+            let song = playback?.song.flatMap { $0.uri == uri ? $0 : nil } ??
+                Song(uri: uri, title: title, artist: original.artist ?? "", isrc: original.isrc)
+            editing = Edit(song: song, head: head, original: original, document: original)
         }
     }
 

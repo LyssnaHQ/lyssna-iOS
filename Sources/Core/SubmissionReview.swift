@@ -24,6 +24,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var headRevision: UUID?
     var baseRevision: UUID?
     var instrumental: Bool?
+    var songID: UUID?
 
     enum CodingKeys: String, CodingKey {
         case id, status, instrumental
@@ -31,6 +32,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case baseRevision = "base_revision_id"
         case submitterName = "submitter_name", decisionNote = "decision_note"
         case submitterID = "submitter_id"
+        case songID = "song_id"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }
