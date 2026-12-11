@@ -32,6 +32,9 @@ struct SettingsScreen: View {
     }
 
     @AppStorage(LyssnaPreferences.settingsPageKey) private var lastPage = ""
+    @AppStorage(LyssnaPreferences.playbackLyricsButtonKey) private var playbackLyricsButton = true
+    @AppStorage(LyssnaPreferences.playbackCinemaKey) private var playbackCinema = true
+    @AppStorage(LyssnaPreferences.playbackCreatorKey) private var playbackCreator = true
     @State private var selection = SettingsPage.appearance
     @State private var compactPath = [SettingsPage]()
     @State private var filter = ""
@@ -467,6 +470,17 @@ struct SettingsScreen: View {
 
     private var declutter: some View {
         LyssnaList {
+            LyssnaSection {
+                Toggle("Show Lyssna microphone in Now Playing", isOn: $playbackLyricsButton)
+                if playbackLyricsButton {
+                    Toggle("Cinema shortcut", isOn: $playbackCinema)
+                    Toggle("TTML Creator shortcut", isOn: $playbackCreator)
+                }
+            } header: {
+                Text("Playback buttons")
+            } footer: {
+                Text("Press and hold the microphone to open shortcuts.")
+            }
             LyssnaSection("Home and Search") {
                 declutterRows([.homePromos, .homePreviews, .homePills, .homeEpisodeShelves, .searchPreviews])
             }

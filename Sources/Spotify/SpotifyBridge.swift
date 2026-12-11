@@ -32,6 +32,21 @@ final class LyssnaSpotifyBridge: NSObject {
         present(settings: settings, in: window, origin: source)
     }
 
+    @objc(openPlaybackShortcut:from:)
+    static func openPlaybackShortcut(_ shortcut: String, from source: UIViewController) {
+        guard let window = source.viewIfLoaded?.window else { return }
+        switch shortcut {
+        case "cinema": present(settings: false, in: window, origin: source, modeOverride: .cinema)
+        case "creator":
+            guard let controller = visiblePresenter(in: window), session.playback.song != nil else { return }
+            let editor = UIHostingController(rootView: CreatorSheet(session: session).preferredColorScheme(.dark))
+            editor.modalPresentationStyle = .pageSheet
+            modals.setObject(editor, forKey: window)
+            controller.present(editor, animated: true)
+        default: return
+        }
+    }
+
     @objc(replaceLyricsInView:container:fromController:compact:)
     static func replaceLyrics(in view: UIView, container: UIView, from controller: UIViewController, compact: Bool) {
         guard view.bounds.width > 0, view.bounds.height > 0 else { return }

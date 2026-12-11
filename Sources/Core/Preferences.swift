@@ -281,6 +281,9 @@ final class LyssnaPreferences: ObservableObject {
     static let shared = LyssnaPreferences()
     private static let key = "Lyssna.preferences.v1"
     static let settingsPageKey = "Lyssna.settings.lastPage"
+    static let playbackLyricsButtonKey = "Lyssna.playbar.lyrics"
+    static let playbackCinemaKey = "Lyssna.playbar.cinema"
+    static let playbackCreatorKey = "Lyssna.playbar.creator"
     private let defaults: UserDefaults
     let fonts = FontLibrary.shared
 
@@ -305,7 +308,8 @@ final class LyssnaPreferences: ObservableObject {
         var fresh = LyssnaSettings()
         if keepingPresets { fresh.motionPresets = values.motionPresets }
         values = fresh
-        for key in [Self.settingsPageKey, ConnectPreferences.nameKey, ConnectPreferences.airPlayKey, ConnectPreferences.pickerKey] {
+        for key in [Self.settingsPageKey, Self.playbackLyricsButtonKey, Self.playbackCinemaKey, Self.playbackCreatorKey,
+                    ConnectPreferences.nameKey, ConnectPreferences.airPlayKey, ConnectPreferences.pickerKey] {
             defaults.removeObject(forKey: key)
         }
     }

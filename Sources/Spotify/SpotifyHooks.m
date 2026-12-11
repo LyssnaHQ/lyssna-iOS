@@ -11,6 +11,7 @@
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
            narrating:(BOOL)narrating djActive:(BOOL)djActive;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
++ (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
@@ -546,12 +547,45 @@ static UIStackView *footerStack(UIView *view) {
     return nil;
 }
 
+static BOOL playbackShortcutEnabled(NSString *key) {
+    NSUserDefaults *defaults = NSUserDefaults.standardUserDefaults;
+    return ![defaults objectForKey:key] || [defaults boolForKey:key];
+}
+
+static UIAction *playbackShortcut(UIViewController *controller, NSString *shortcut, NSString *title, NSString *symbol) {
+    __weak UIViewController *source = controller;
+    return [UIAction actionWithTitle:title image:[UIImage systemImageNamed:symbol]
+                          identifier:nil handler:^(__unused UIAction *action) {
+        UIViewController *current = source;
+        if (!current.viewIfLoaded.window) return;
+        refreshPlayback();
+        [LyssnaSpotifyBridge openPlaybackShortcut:shortcut from:current];
+    }];
+}
+
 static void placeFooterEntry(UIViewController *controller) {
     UIView *view = controller.viewIfLoaded;
     if (!view.window) return;
+    UIButton *existing = objc_getAssociatedObject(controller, &entryKey);
+    if (!playbackShortcutEnabled(@"Lyssna.playbar.lyrics")) {
+        if (!existing.hidden) existing.hidden = YES;
+        return;
+    }
     UIStackView *stack = footerStack(view);
     if (!stack) return;
     UIButton *button = launcher(controller, NO);
+    if (button.hidden) button.hidden = NO;
+    BOOL cinema = playbackShortcutEnabled(@"Lyssna.playbar.cinema");
+    BOOL creator = playbackShortcutEnabled(@"Lyssna.playbar.creator") && currentTrack != nil;
+    NSInteger state = 1 + (cinema ? 1 : 0) + (creator ? 2 : 0);
+    if (button.tag != state) {
+        button.tag = state;
+        NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+        if (cinema) [items addObject:playbackShortcut(controller, @"cinema", @"Cinema lyrics", @"rectangle.inset.filled")];
+        if (creator) [items addObject:playbackShortcut(controller, @"creator", @"TTML Creator", @"square.and.pencil")];
+        button.menu = items.count ? [UIMenu menuWithChildren:items] : nil;
+        button.showsMenuAsPrimaryAction = NO;
+    }
     if (button.superview == stack) return;
     [button removeFromSuperview];
     [stack insertArrangedSubview:button atIndex:MAX(1, stack.arrangedSubviews.count - 1)];
