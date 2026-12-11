@@ -31,6 +31,7 @@ import OSLog
     @ObservationIgnored private var nativePayloads = [String: Int]()
     @ObservationIgnored private var fixtures = [String: LyricDocument]()
     @ObservationIgnored private var cache = [Lookup: Entry]()
+    @ObservationIgnored private var localRecordingCache = [String: LocalRecordingEntry]()
     @ObservationIgnored private var displayedSong: String?
     @ObservationIgnored private var readings = [String: [String: String]]()
     @ObservationIgnored private var activeLoad: Load?
@@ -72,6 +73,12 @@ import OSLog
         var expires: Date
     }
 
+    private struct LocalRecordingEntry {
+        let identity: LocalRecordingMatch.Identity
+        let code: String?
+        let expires: Date
+    }
+
     private struct Load {
         var id: UUID
         var request: Request
@@ -85,6 +92,7 @@ import OSLog
         var preferred: LyricSource?
         var uncurated: Bool
         var modelTiming: Bool
+        var autoMatchLocalRecordings: Bool
         var syncPreference: LyricSyncPreference
         var revision: Int
 
@@ -127,6 +135,7 @@ import OSLog
         return Request(song: song, order: settings.sourceOrder, disabled: settings.disabledSources,
                        preferred: song.flatMap { settings.preferredSources[$0.uri] },
                        uncurated: settings.displayUncuratedLyrics, modelTiming: settings.allowLrcRedModelTiming,
+                       autoMatchLocalRecordings: settings.autoMatchLocalRecordings,
                        syncPreference: settings.syncPreference,
                        revision: revision)
     }
@@ -182,7 +191,7 @@ import OSLog
     private func resolve(_ request: Request) async {
         guard isCurrent(request) else { return }
         syncVersions = nil
-        guard let song = request.song else {
+        guard var song = request.song else {
             document = nil
             motionCover = nil
             displayedSong = nil
@@ -208,8 +217,15 @@ import OSLog
         var reachedSource = false
         var failure: String?
         var relayedApple: LyricDocument?
+        var tryLocalMatch = !preview && request.autoMatchLocalRecordings &&
+            song.recordingCode == nil && song.uri.hasPrefix("spotify:local:")
         for (index, source) in sources.enumerated() {
             guard isCurrent(request) else { return }
+            if tryLocalMatch, [.lyssna, .spicy, .apple, .unison, .lrcred].contains(source) {
+                tryLocalMatch = false
+                song.isrc = await automaticLocalRecordingCode(for: song, request: request)
+                guard isCurrent(request) else { return }
+            }
             do {
                 let result = try await lyrics(from: source, for: song, request: request)
                 guard isCurrent(request) else { return }
@@ -249,9 +265,11 @@ import OSLog
     func reload(clearSavedLookups: Bool = false) {
         if clearSavedLookups {
             cache.removeAll()
+            localRecordingCache.removeAll()
         } else if let song = playback.song {
             library.reload(song)
             cache = cache.filter { $0.key.uri != song.uri }
+            localRecordingCache.removeValue(forKey: song.uri)
         }
         invalidateLoad()
     }
@@ -261,6 +279,7 @@ import OSLog
     func resetLyricSession() {
         cancelLoad()
         cache.removeAll()
+        localRecordingCache.removeAll()
         native.removeAll()
         nativePayloads.removeAll()
         readings.removeAll()
@@ -405,6 +424,24 @@ import OSLog
     private func cancelLoad() {
         activeLoad?.task.cancel()
         activeLoad = nil
+    }
+
+    private func automaticLocalRecordingCode(for song: Song, request: Request) async -> String? {
+        guard let identity = LocalRecordingMatch.Identity(song) else { return nil }
+        if let entry = localRecordingCache[song.uri], entry.expires > Date(), entry.identity.matches(identity) {
+            return entry.code
+        }
+        guard await service.configuration().lyricsAvailable, isCurrent(request) else { return nil }
+        let match = try? await LocalRecordingMatch.find(song, input: "", service: service)
+        guard isCurrent(request) else { return nil }
+        if localRecordingCache[song.uri] == nil, localRecordingCache.count >= 96,
+           let oldest = localRecordingCache.min(by: { $0.value.expires < $1.value.expires })?.key {
+            localRecordingCache.removeValue(forKey: oldest)
+        }
+        let code = match?.code
+        localRecordingCache[song.uri] = LocalRecordingEntry(identity: identity, code: code,
+                                                            expires: Date().addingTimeInterval(code == nil ? 60 : 1_800))
+        return code
     }
 
     private func invalidateLoad() {

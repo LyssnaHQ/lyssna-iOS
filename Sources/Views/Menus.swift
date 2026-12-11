@@ -458,6 +458,9 @@ struct SettingsScreen: View {
                 }
                 Toggle("Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
                 Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
+                Toggle("Find recording matches for local files", isOn: $preferences.values.autoMatchLocalRecordings)
+            } footer: {
+                Text("Local recording matching sends the song title and artist to Lyssna to find an ISRC.")
             }
             LyssnaSection("Cache") {
                 Toggle("Show cache action in lyrics menu", isOn: $preferences.values.showLyricCacheButton)

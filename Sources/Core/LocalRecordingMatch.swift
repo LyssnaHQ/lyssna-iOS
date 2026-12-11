@@ -94,6 +94,7 @@ struct LocalRecordingMatch: Sendable {
         let matches = try reply?.decode(Response.self).tracks?.filter(identity.fits) ?? []
         let sameAlbum = value.isEmpty ? matches.filter(identity.sameAlbum) : []
         let candidates = sameAlbum.isEmpty ? matches : sameAlbum
+        if value.isEmpty, candidates.count > 5 { return nil }
         let candidateCodes = candidates.map { ($0.isrcs ?? []).compactMap(\.normalizedISRC) }
         let codes = Set(candidateCodes.joined())
         let unambiguous = codes.count == 1 && candidateCodes.allSatisfy { !$0.isEmpty }

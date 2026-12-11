@@ -88,6 +88,7 @@ struct LyssnaSettings: Codable, Equatable {
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
     var displayUncuratedLyrics = false
+    var autoMatchLocalRecordings = true
     var allowLrcRedModelTiming = false
     var syncPreference: LyricSyncPreference = .off
     var estimatePlainLines = false
@@ -213,6 +214,7 @@ struct LyssnaSettings: Codable, Equatable {
         disabledSources = value(.disabledSources, disabledSources)
         preferredSources = value(.preferredSources, preferredSources)
         displayUncuratedLyrics = value(.displayUncuratedLyrics, displayUncuratedLyrics)
+        autoMatchLocalRecordings = value(.autoMatchLocalRecordings, autoMatchLocalRecordings)
         allowLrcRedModelTiming = value(.allowLrcRedModelTiming, allowLrcRedModelTiming)
         syncPreference = value(.syncPreference, syncPreference)
         estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
