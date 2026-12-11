@@ -2386,7 +2386,8 @@ static void installLyssna(void) {
             ?: [bundle objectForInfoDictionaryKey:@"CFBundleVersion"];
         if (![bundle.executableURL.lastPathComponent isEqualToString:@"Spotify"]) return;
         BOOL previousHost = [spotifyVersion isEqual:@"9.2.2"] && [spotifyBuild isEqual:@"920202587"];
-        usesStateRestrictions = [spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"];
+        usesStateRestrictions = ([spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"])
+            || ([spotifyVersion isEqual:@"9.2.6"] && [spotifyBuild isEqual:@"920602785"]);
         if (!previousHost && !usesStateRestrictions) return;
         hookStartupBranding();
         hookHardwareKeyboard();

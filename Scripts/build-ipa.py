@@ -17,7 +17,7 @@ import zipfile
 
 from app_icon import ASSETS, prepare_app_icon
 
-SUPPORTED_SPOTIFY = {"9.2.2": "920202587", "9.2.4": "920402656"}
+SUPPORTED_SPOTIFY = {"9.2.2": "920202587", "9.2.4": "920402656", "9.2.6": "920602785"}
 FIRST_BUILD = (0, 1, 0)
 PACKAGE_NAME = re.compile(r"Lyssna-(\d+)\.(\d+)\.(\d+)-([0-9.]+)\.ipa", re.ASCII)
 WATCH_DIRECTORIES = {"Watch", "WatchKit", "com.apple.WatchPlaceholder"}
