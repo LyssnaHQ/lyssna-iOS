@@ -361,8 +361,10 @@ struct CreatorAutoRecordScreen: View {
     let session: LyssnaSession
     var close: (() -> Void)?
     @State private var coverage: CreatorRecordingCoverage?
+    @State private var coveredSongURI: String?
     @State private var savedTakes = [CreatorTake]()
     @State private var prompt: LyssnaPrompt?
+    @State private var audioExport: CreatorRecordingExport.Request?
 
     private struct CoverageRequest: Equatable {
         let song: Song?
@@ -407,9 +409,10 @@ struct CreatorAutoRecordScreen: View {
             } footer: {
                 Text("Auto Record saves Spotify app audio for each song while Spotify is open. Open Creator to replay saved takes.")
             }
-            if let coverage, !coverage.ranges.isEmpty {
+            if let coverage, let song = request.song, coveredSongURI == song.uri, !coverage.ranges.isEmpty {
                 LyssnaSection("Current song") {
                     CreatorRecordingMeter(coverage: coverage)
+                    CreatorSectionExportMenu(coverage: coverage, song: song, position: { session.playback.elapsed }, request: $audioExport)
                     if coverage.nextMissing(after: 0) != nil {
                         Button("Skip to unrecorded audio", systemImage: "forward.end") {
                             if let target = coverage.nextMissing(after: session.playback.elapsed) {
@@ -428,6 +431,7 @@ struct CreatorAutoRecordScreen: View {
         }
         .lyssnaPage("Auto Record", close: close)
         .lyssnaPrompt(prompt) { prompt = nil }
+        .modifier(CreatorRecordingExport(session: session, request: $audioExport))
         .task(id: request) {
             coverage = nil
             savedTakes = []
@@ -441,7 +445,10 @@ struct CreatorAutoRecordScreen: View {
             } onCancel: {
                 scan.cancel()
             }
-            if !Task.isCancelled { (savedTakes, coverage) = result }
+            if !Task.isCancelled {
+                (savedTakes, coverage) = result
+                coveredSongURI = song.uri
+            }
         }
     }
 

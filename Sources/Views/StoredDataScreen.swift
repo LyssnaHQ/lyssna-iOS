@@ -36,7 +36,7 @@ struct StoredDataScreen: View {
                         Text(recording.song?.displayName ?? "Spotify recording").font(.subheadline.weight(.semibold))
                         Text(recordingDetail(recording.take)).font(.caption).foregroundStyle(.secondary)
                         HStack {
-                            if audioExport?.take.id == recording.id {
+                            if audioExport?.isExporting(recording.take) == true {
                                 ProgressView("Exporting audio")
                             } else {
                                 CreatorRecordingExportMenu(take: recording.take, song: recording.song, request: $audioExport)

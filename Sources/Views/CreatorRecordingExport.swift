@@ -12,10 +12,17 @@ struct CreatorRecordingExport: ViewModifier {
     }
 
     struct Request: Equatable, Sendable {
-        let take: CreatorTake
+        enum Source: Equatable, Sendable {
+            case take(CreatorTake)
+            case section([CreatorRecordingCoverage.Section])
+        }
+
+        let source: Source
         let song: Song?
         let format: Format
         var writers = [String]()
+
+        func isExporting(_ take: CreatorTake) -> Bool { source == .take(take) }
     }
 
     private struct Ready: Identifiable {
@@ -82,10 +89,35 @@ struct CreatorRecordingExportMenu: View {
         Menu("Export audio", systemImage: "square.and.arrow.up") {
             ShareLink(item: take.url) { Label("Original M4A", systemImage: "waveform") }
             ForEach(CreatorRecordingExport.Format.allCases) { format in
-                Button(format.title) { request = .init(take: take, song: song, format: format, writers: writers) }
+                Button(format.title) { request = .init(source: .take(take), song: song, format: format, writers: writers) }
             }
         }
         .disabled(request != nil)
+    }
+}
+
+struct CreatorSectionExportMenu: View {
+    let coverage: CreatorRecordingCoverage
+    let song: Song?
+    var writers = [String]()
+    let position: () -> TimeInterval
+    @Binding var request: CreatorRecordingExport.Request?
+
+    var body: some View {
+        if case .section? = request?.source {
+            ProgressView("Exporting recorded section")
+        } else {
+            Menu("Export recorded section", systemImage: "square.and.arrow.up") {
+                ForEach(CreatorRecordingExport.Format.allCases) { format in
+                    Button(format.title) {
+                        let plan = coverage.exportPlan(at: position())
+                        guard !plan.isEmpty else { return }
+                        request = .init(source: .section(plan), song: song, format: format, writers: writers)
+                    }
+                }
+            }
+            .disabled(request != nil || coverage.sections.isEmpty)
+        }
     }
 }
 
@@ -132,16 +164,26 @@ private enum CreatorRecordingEncoder {
     static func export(_ request: CreatorRecordingExport.Request, catalogue: [TTMLMetadataField],
                        embeddedCover: Data?, to folder: URL) async throws -> URL {
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
-        let url = folder.appending(path: try filename(request))
+        let pcm = folder.appending(path: ".section.caf")
+        defer { try? FileManager.default.removeItem(at: pcm) }
+        let take: CreatorTake
+        switch request.source {
+        case .take(let saved): take = saved
+        case .section(let plan):
+            guard let start = plan.first?.range.lowerBound else { throw CocoaError(.fileReadUnknown) }
+            try await CreatorRecordingCoverage.writePCM(plan, to: pcm)
+            take = CreatorTake(url: pcm, offset: start)
+        }
+        let url = folder.appending(path: try filename(request, take: take))
         let cover = await artwork(embeddedCover, url: request.song?.artwork)
         try Task.checkCancellation()
-        let tags = metadata(request, catalogue: catalogue)
+        let tags = metadata(request, offset: take.offset, catalogue: catalogue)
         if request.format == .mp3 || request.format == .ogg {
-            try encodeCompressed(request, tags: tags, cover: cover, to: url)
+            try encodeCompressed(take.url, format: request.format, tags: tags, cover: cover, to: url)
             return url
         }
         let raw = folder.appending(path: ".audio." + request.format.rawValue)
-        try transcode(request.take.url, to: raw, format: request.format)
+        try transcode(take.url, to: raw, format: request.format)
         defer { try? FileManager.default.removeItem(at: raw) }
         switch request.format {
         case .wav:
@@ -155,12 +197,13 @@ private enum CreatorRecordingEncoder {
         return url
     }
 
-    private static func encodeCompressed(_ request: CreatorRecordingExport.Request, tags: [Tag], cover: Cover?, to url: URL) throws {
-        let input = try AVAudioFile(forReading: request.take.url, commonFormat: .pcmFormatFloat32, interleaved: false)
+    private static func encodeCompressed(_ source: URL, format: CreatorRecordingExport.Format,
+                                         tags: [Tag], cover: Cover?, to url: URL) throws {
+        let input = try AVAudioFile(forReading: source, commonFormat: .pcmFormatFloat32, interleaved: false)
         let rate = input.processingFormat.sampleRate
         let channels = Int32(input.processingFormat.channelCount)
-        let vorbis = request.format == .ogg
-        let error = LyricsServiceError.unavailable("Couldn’t encode this recording as \(request.format.title).")
+        let vorbis = format == .ogg
+        let error = LyricsServiceError.unavailable("Couldn’t encode this recording as \(format.title).")
         guard rate.isFinite, rate > 0, rate <= Double(Int32.max), (1...2).contains(channels), input.length > 0,
               let buffer = AVAudioPCMBuffer(pcmFormat: input.processingFormat, frameCapacity: 8_192) else { throw error }
         if !vorbis { try id3Tag(tags, cover: cover).write(to: url) }
@@ -219,11 +262,11 @@ private enum CreatorRecordingEncoder {
         guard output.length > 0 else { throw CocoaError(.fileWriteUnknown) }
     }
 
-    private static func filename(_ request: CreatorRecordingExport.Request) throws -> String {
-        let audio = try AVAudioFile(forReading: request.take.url)
+    private static func filename(_ request: CreatorRecordingExport.Request, take: CreatorTake) throws -> String {
+        let audio = try AVAudioFile(forReading: take.url)
         let rate = audio.processingFormat.sampleRate
         guard rate.isFinite, rate > 0, audio.length > 0 else { throw CocoaError(.fileReadCorruptFile) }
-        let start = request.take.offset
+        let start = take.offset
         let end = start + Double(audio.length) / rate
         let duration = request.song?.duration ?? 0
         let full = duration > 0 && start <= 0.02 && end >= duration - 0.02
@@ -241,7 +284,8 @@ private enum CreatorRecordingEncoder {
             + ext
     }
 
-    private static func metadata(_ request: CreatorRecordingExport.Request, catalogue: [TTMLMetadataField]) -> [Tag] {
+    private static func metadata(_ request: CreatorRecordingExport.Request, offset: TimeInterval,
+                                 catalogue: [TTMLMetadataField]) -> [Tag] {
         let song = request.song
         let fields = Dictionary(grouping: catalogue, by: \.key)
         func field(_ key: String, joinedBy separator: String = ", ") -> String? {
@@ -276,7 +320,7 @@ private enum CreatorRecordingEncoder {
             tag("EXPLICIT", field("explicit").flatMap(Bool.init).map { $0 ? "1" : "0" }),
             tag("SPOTIFY_TRACK_URL", song?.link?.absoluteString, "WOAS"),
             tag("SPOTIFY_ALBUM_URL", albumLink?.absoluteString),
-            tag("LYSSNA_START_SECONDS", String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), request.take.offset)),
+            tag("LYSSNA_START_SECONDS", String(format: "%.3f", locale: Locale(identifier: "en_US_POSIX"), offset)),
         ].compactMap { $0 }
     }
 

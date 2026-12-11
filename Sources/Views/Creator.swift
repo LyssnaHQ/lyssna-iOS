@@ -1442,6 +1442,9 @@ struct CreatorScreen: View {
                     CreatorRecordingMeter(coverage: recordingCoverage)
                     Button("Replay recorded section", systemImage: "play.circle") { replayRecording(recordingCoverage) }
                         .disabled(recordingCoverage.sections.isEmpty || capture.isActive || loadingAudio)
+                    CreatorSectionExportMenu(coverage: recordingCoverage, song: song, writers: documentWithSongwriters.writers,
+                                             position: { useLocalAudio && activeTake != nil || matchesHost ? elapsed : 0 },
+                                             request: $recordingExport)
                     if recordingCoverage.nextMissing(after: 0) != nil {
                         Button("Skip to unrecorded audio", systemImage: "forward.end") { skipRecordingGap(recordingCoverage) }
                             .disabled(!matchesHost || session.playback.seekAction == nil || session.playback.narrating ||
@@ -1455,7 +1458,7 @@ struct CreatorScreen: View {
                         Button("Recording from \(clockText(take.offset))") { openTake(take) }
                             .buttonStyle(.borderless)
                         Spacer()
-                        if recordingExport?.take.id == take.id {
+                        if recordingExport?.isExporting(take) == true {
                             ProgressView().accessibilityLabel("Exporting audio")
                         } else {
                             CreatorRecordingExportMenu(take: take, song: song, writers: documentWithSongwriters.writers,

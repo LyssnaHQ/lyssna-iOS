@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 
 struct CreatorRecordingCoverage: Sendable {
-    struct Section: Sendable {
+    struct Section: Equatable, Sendable {
         let take: CreatorTake
         let range: ClosedRange<TimeInterval>
     }
@@ -72,6 +72,23 @@ struct CreatorRecordingCoverage: Sendable {
     func replayPlan(at position: TimeInterval) -> [Section] {
         let continuous = Self.merged(ranges, tolerance: 0.02)
         guard let group = continuous.first(where: { $0.upperBound > position }) ?? continuous.first else { return [] }
+        return plan(for: group)
+    }
+
+    func exportPlan(at position: TimeInterval) -> [Section] {
+        if percentage == 100, duration > 0 { return plan(for: 0...duration) }
+        let position = position.isFinite ? position : 0
+        let groups = Self.merged(ranges, tolerance: 0.02)
+        guard let closest = groups.min(by: { first, second in
+            let a = max(first.lowerBound - position, position - first.upperBound, 0)
+            let b = max(second.lowerBound - position, position - second.upperBound, 0)
+            if a != b { return a < b }
+            return first.upperBound - first.lowerBound > second.upperBound - second.lowerBound
+        }) else { return [] }
+        return plan(for: closest)
+    }
+
+    private func plan(for group: ClosedRange<TimeInterval>) -> [Section] {
         var plan = [Section]()
         var cursor = group.lowerBound
         while cursor < group.upperBound {
@@ -85,7 +102,7 @@ struct CreatorRecordingCoverage: Sendable {
         return plan
     }
 
-    @MainActor static func stitch(_ plan: [Section], to url: URL) async throws {
+    private static func composition(for plan: [Section]) async throws -> AVMutableComposition {
         guard let first = plan.first else { throw CocoaError(.fileReadUnknown) }
         let mix = AVMutableComposition()
         guard let output = mix.addMutableTrack(withMediaType: .audio, preferredTrackID: kCMPersistentTrackID_Invalid) else {
@@ -127,7 +144,13 @@ struct CreatorRecordingCoverage: Sendable {
                 output.insertEmptyTimeRange(CMTimeRange(start: mix.duration, end: expected))
             }
         }
-        guard mix.duration > .zero, let exporter = AVAssetExportSession(asset: mix, presetName: AVAssetExportPresetAppleM4A) else {
+        guard mix.duration > .zero else { throw CocoaError(.fileReadCorruptFile) }
+        return mix
+    }
+
+    static func stitch(_ plan: [Section], to url: URL) async throws {
+        let mix = try await composition(for: plan)
+        guard let exporter = AVAssetExportSession(asset: mix, presetName: AVAssetExportPresetAppleM4A) else {
             throw CocoaError(.fileWriteUnknown)
         }
         if #available(iOS 18.0, *) {
@@ -139,6 +162,81 @@ struct CreatorRecordingCoverage: Sendable {
             guard exporter.status == .completed else { throw exporter.error ?? CocoaError(.fileWriteUnknown) }
         }
         try Task.checkCancellation()
+    }
+
+    static func writePCM(_ plan: [Section], to url: URL) async throws {
+        guard let first = plan.first else { throw CocoaError(.fileReadUnknown) }
+        let mix = try await composition(for: plan)
+        let tracks = try await mix.loadTracks(withMediaType: .audio)
+        let input = try AVAudioFile(forReading: first.take.url)
+        let rate = input.processingFormat.sampleRate
+        let channels = input.processingFormat.channelCount
+        guard rate.isFinite, rate > 0, (1...2).contains(channels) else { throw CocoaError(.fileReadCorruptFile) }
+        let settings: [String: Any] = [
+            AVFormatIDKey: kAudioFormatLinearPCM,
+            AVSampleRateKey: rate,
+            AVNumberOfChannelsKey: channels,
+            AVLinearPCMBitDepthKey: 32,
+            AVLinearPCMIsFloatKey: true,
+            AVLinearPCMIsBigEndianKey: false,
+            AVLinearPCMIsNonInterleaved: false
+        ]
+        let reader = try AVAssetReader(asset: mix)
+        let source = AVAssetReaderAudioMixOutput(audioTracks: tracks, audioSettings: settings)
+        source.alwaysCopiesSampleData = false
+        guard reader.canAdd(source) else { throw CocoaError(.fileReadCorruptFile) }
+        reader.add(source)
+        let output = try AVAudioFile(forWriting: url, settings: settings, commonFormat: .pcmFormatFloat32, interleaved: true)
+        guard reader.startReading() else { throw reader.error ?? CocoaError(.fileReadCorruptFile) }
+        defer { if reader.status == .reading { reader.cancelReading() } }
+        try writeSamples(from: source, reader: reader, to: output, frames: Int64((mix.duration.seconds * rate).rounded()))
+    }
+
+    private static func writeSamples(from source: AVAssetReaderAudioMixOutput, reader: AVAssetReader,
+                                     to output: AVAudioFile, frames total: Int64) throws {
+        let format = output.processingFormat
+        guard total > 0, let silence = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4_096) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        silence.frameLength = silence.frameCapacity
+        for buffer in UnsafeMutableAudioBufferListPointer(silence.mutableAudioBufferList) {
+            if let data = buffer.mData { memset(data, 0, Int(buffer.mDataByteSize)) }
+        }
+        var cursor: Int64 = 0
+        func fillSilence(through end: Int64) throws {
+            while cursor < end {
+                try Task.checkCancellation()
+                silence.frameLength = AVAudioFrameCount(min(end - cursor, Int64(silence.frameCapacity)))
+                try output.write(from: silence)
+                cursor += Int64(silence.frameLength)
+            }
+        }
+        var copiedAudio = false
+        while cursor < total, let sample = source.copyNextSampleBuffer() {
+            try Task.checkCancellation()
+            let time = CMSampleBufferGetPresentationTimeStamp(sample).seconds
+            guard time.isFinite else { throw CocoaError(.fileReadCorruptFile) }
+            let start = Int64((time * format.sampleRate).rounded())
+            try fillSilence(through: min(start, total))
+            let skip = max(0, cursor - start)
+            let count = min(Int64(CMSampleBufferGetNumSamples(sample)) - skip, total - cursor)
+            guard count > 0 else { continue }
+            guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)) else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            buffer.frameLength = AVAudioFrameCount(count)
+            guard CMSampleBufferCopyPCMDataIntoAudioBufferList(sample, at: Int32(skip), frameCount: Int32(count),
+                                                              into: buffer.mutableAudioBufferList) == noErr else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            try output.write(from: buffer)
+            cursor += count
+            copiedAudio = true
+        }
+        guard copiedAudio, cursor == total || reader.status == .completed else {
+            throw reader.error ?? CocoaError(.fileReadCorruptFile)
+        }
+        try fillSilence(through: total)
     }
 }
 
