@@ -12,17 +12,18 @@ actor RemoteLyrics {
 
     init(lyssna: LyssnaService = .shared) { self.lyssna = lyssna }
 
-    func fetch(_ source: LyricSource, for song: Song) async throws -> LyricDocument? {
+    func fetch(_ source: LyricSource, for song: Song, uncurated: Bool = false, modelTiming: Bool = false) async throws -> LyricDocument? {
         try Task.checkCancellation()
         let document: LyricDocument?
         switch source {
         case .local, .spotify: return nil
-        case .lyssna: document = try await community(for: song)
+        case .lyssna: document = try await community(for: song, uncurated: uncurated)
         case .apple: document = try await apple(for: song)
         case .spicy: document = try await spicy(for: song)
-        case .lrcred: document = try await lrcRed(for: song)
+        case .lrcred: document = try await lrcRed(for: song, modelTiming: modelTiming)
         case .lrclib: document = try await lrcLib(for: song)
         case .netease: document = try await netease(for: song)
+        case .unison: document = try await unison(for: song)
         }
         try Task.checkCancellation()
         guard var document, document.usable else { return nil }
@@ -45,12 +46,22 @@ actor RemoteLyrics {
         return url
     }
 
-    private func community(for song: Song) async throws -> LyricDocument? {
-        guard let endpoint = communityEndpoint(for: song),
-              let reply = try await communityReply(endpoint), reply.status != 404 else { return nil }
+    private func community(for song: Song, uncurated: Bool) async throws -> LyricDocument? {
+        guard let endpoint = communityEndpoint(for: song) else { return nil }
+        if uncurated {
+            var open = endpoint
+            open.query.append(.init(name: "channel", value: "uncurated"))
+            if let document = try? await communityLyrics(open, duration: song.duration) { return document }
+            try Task.checkCancellation()
+        }
+        return try await communityLyrics(endpoint, duration: song.duration)
+    }
+
+    private func communityLyrics(_ endpoint: (path: String, query: [URLQueryItem]), duration: TimeInterval) async throws -> LyricDocument? {
+        guard let reply = try await communityReply(endpoint), reply.status != 404 else { return nil }
         let view = try reply.decode(LyssnaLyricsReply.self)
         guard view.source == nil || view.source == "lyssna" else { return nil }
-        return try fromLyssna(view, source: .lyssna, duration: song.duration)
+        return try fromLyssna(view, source: .lyssna, duration: duration)
     }
 
     func winterSchedule(for song: Song) async throws -> WinterSchedule? {
@@ -193,17 +204,61 @@ actor RemoteLyrics {
         return [source, .init(name: "duration_ms", value: String(Int((duration * 1_000).rounded())))]
     }
 
-    private func lrcRed(for song: Song) async throws -> LyricDocument? {
+    private func lrcRed(for song: Song, modelTiming: Bool) async throws -> LyricDocument? {
         let codes = try await recordingCodes(for: song)
         for code in codes {
             try Task.checkCancellation()
             let url = LyricsHTTP.url(host: "lrc.red", path: "/s/\(code).ttml")
             guard let reply = try await request(url, source: .lrcred) else { continue }
             var document = try LyricFiles.parse(reply.data, duration: song.duration, source: .lrcred)
+            guard modelTiming || document.timingByModel != true else { continue }
             document.isrc = code
             return document
         }
         return nil
+    }
+
+    private func unison(for song: Song) async throws -> LyricDocument? {
+        let host = "unison.betterlyrics.org"
+        var query = [URLQueryItem]()
+        if let spotifyID = song.spotifyID { query.append(.init(name: "spotify", value: spotifyID)) }
+        if let isrc = song.recordingCode { query.append(.init(name: "isrc", value: isrc)) }
+        if !song.title.stripped.isEmpty, !song.artist.stripped.isEmpty {
+            query.append(.init(name: "song", value: song.title))
+            query.append(.init(name: "artist", value: song.artist))
+            if (1...3_600).contains(song.duration) {
+                query.append(.init(name: "duration", value: String(Int(song.duration.rounded()))))
+            }
+        }
+        guard !query.isEmpty else { return nil }
+        let url = LyricsHTTP.url(host: host, path: "/lyrics", query: query)
+        guard let reply = try await request(url, source: .unison) else { return nil }
+        let result = try reply.decode(UnisonReply.self)
+        guard result.success == true, let sync = result.data, !sync.lyrics.stripped.isEmpty,
+              sync.videoId.wholeMatch(of: #/[A-Za-z0-9_-]{11}/#) != nil,
+              sync.submitter.keyId.wholeMatch(of: #/[A-Fa-f0-9]{64}/#) != nil,
+              !sync.submitter.displayName.stripped.isEmpty else { return nil }
+
+        var document: LyricDocument
+        switch sync.format {
+        case "ttml", "lrc":
+            document = try LyricFiles.parse(Data(sync.lyrics.utf8), duration: song.duration, source: .unison)
+        case "plain":
+            let lines = sync.lyrics.split(whereSeparator: \.isNewline).prefix(2_000).compactMap { text -> LyricLine? in
+                let line = String(text).stripped
+                return line.isEmpty ? nil : LyricLine(text: line)
+            }
+            document = LyricDocument(lines: lines, source: .unison)
+        default:
+            return nil
+        }
+        var links = document.creditLinks ?? []
+        links.append(LyricCreditLink(name: sync.submitter.displayName.stripped,
+                                     url: LyricsHTTP.url(host: host, path: "/curator/\(sync.submitter.keyId)"),
+                                     role: "Synced by", avatarURL: CreditPortrait.url(sync.submitter.avatarUrl)))
+        links.append(LyricCreditLink(name: "Unison", url: LyricsHTTP.url(host: host, path: "/song/\(sync.videoId)")))
+        document.creditLinks = links
+        return document
     }
 
     private func recordingCodes(for song: Song) async throws -> [String] {
@@ -646,5 +701,23 @@ private struct SpicyReply: Decodable {
             case text = "Text", start = "StartTime", end = "EndTime", joinsForward = "IsPartOfWord"
             case reading = "TransliteratedText", readingJoinsForward = "TransliteratedIsPartOfWord"
         }
+    }
+}
+
+private struct UnisonReply: Decodable {
+    var success: Bool?
+    var data: Sync?
+
+    struct Sync: Decodable {
+        var lyrics: String
+        var format: String
+        var videoId: String
+        var submitter: Submitter
+    }
+
+    struct Submitter: Decodable {
+        var keyId: String
+        var displayName: String
+        var avatarUrl: String?
     }
 }

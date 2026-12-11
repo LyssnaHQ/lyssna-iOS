@@ -155,6 +155,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var estimated = false
     var appleOriginal: AppleOriginal?
     var winterSchedule: WinterSchedule?
+    var timingByModel: Bool?
 
     var usable: Bool { instrumental || !lines.isEmpty }
 
@@ -253,9 +254,9 @@ struct LyricContributor: Codable, Equatable, Sendable {
 }
 
 enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
-    case local, lyssna, apple, spicy, spotify, lrcred, lrclib, netease
+    case local, lyssna, apple, spicy, spotify, lrcred, lrclib, netease, unison
 
-    static let defaultOrder: [Self] = [.lyssna, .spicy, .apple, .local, .spotify, .lrcred, .lrclib, .netease]
+    static let defaultOrder: [Self] = [.lyssna, .spicy, .apple, .unison, .local, .spotify, .lrcred, .lrclib, .netease]
 
     var id: Self { self }
 
@@ -269,6 +270,7 @@ enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
         case .lrcred: return "lrc.red"
         case .lrclib: return "LRCLIB"
         case .netease: return "Netease"
+        case .unison: return "Unison"
         }
     }
 
@@ -282,6 +284,7 @@ enum LyricSource: String, CaseIterable, Codable, Identifiable, Sendable {
         case .lrcred: return "Word sync · sends ISRC"
         case .lrclib: return "Line sync · sends title, artist, album and duration"
         case .netease: return "Third-party proxy · sends title and artist"
+        case .unison: return "Community syncs · sends track ID, ISRC and song details"
         }
     }
 }

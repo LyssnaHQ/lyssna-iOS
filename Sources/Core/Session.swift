@@ -47,8 +47,10 @@ import OSLog
         var album: String
         var isrc: String?
         var duration: TimeInterval
+        var uncurated: Bool
+        var modelTiming: Bool
 
-        init(_ source: LyricSource, song: Song) {
+        init(_ source: LyricSource, song: Song, request: Request) {
             uri = song.uri
             self.source = source
             title = song.title
@@ -56,6 +58,8 @@ import OSLog
             album = song.album
             isrc = song.recordingCode
             duration = song.duration.isFinite ? max(0, song.duration) : 0
+            uncurated = source == .lyssna && request.uncurated
+            modelTiming = source == .lrcred && request.modelTiming
         }
     }
 
@@ -75,6 +79,8 @@ import OSLog
         var order: [LyricSource]
         var disabled: Set<LyricSource>
         var preferred: LyricSource?
+        var uncurated: Bool
+        var modelTiming: Bool
         var revision: Int
 
         var sources: [LyricSource] {
@@ -105,7 +111,9 @@ import OSLog
         let settings = preferences.values
         let song = playback.song
         return Request(song: song, order: settings.sourceOrder, disabled: settings.disabledSources,
-                       preferred: song.flatMap { settings.preferredSources[$0.uri] }, revision: revision)
+                       preferred: song.flatMap { settings.preferredSources[$0.uri] },
+                       uncurated: settings.displayUncuratedLyrics, modelTiming: settings.allowLrcRedModelTiming,
+                       revision: revision)
     }
 
     var offset: TimeInterval {
@@ -329,9 +337,9 @@ import OSLog
         case .spotify: return native[song.uri]
         default:
             guard !preview else { return nil }
-            let key = Lookup(source, song: song)
+            let key = Lookup(source, song: song, request: request)
             if let hit = cache[key], hit.expires > Date() { return hit.document }
-            let result = try await remote.fetch(source, for: song)
+            let result = try await remote.fetch(source, for: song, uncurated: key.uncurated, modelTiming: key.modelTiming)
             guard isCurrent(request) else { return nil }
             if cache[key] == nil, cache.count >= 128,
                let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {

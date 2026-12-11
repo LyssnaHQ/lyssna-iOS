@@ -68,6 +68,8 @@ struct LyssnaSettings: Codable, Equatable {
     var sourceOrder = LyricSource.defaultOrder
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
     var preferredSources = [String: LyricSource]()
+    var displayUncuratedLyrics = false
+    var allowLrcRedModelTiming = false
     var estimatePlainLines = false
     var estimateWords = false
     var animatorPreset: LyricAnimatorPreset = .lyssna
@@ -151,6 +153,8 @@ struct LyssnaSettings: Codable, Equatable {
         if sourceOrder == LyricSource.allCases { sourceOrder = LyricSource.defaultOrder }
         disabledSources = value(.disabledSources, disabledSources)
         preferredSources = value(.preferredSources, preferredSources)
+        displayUncuratedLyrics = value(.displayUncuratedLyrics, displayUncuratedLyrics)
+        allowLrcRedModelTiming = value(.allowLrcRedModelTiming, allowLrcRedModelTiming)
         estimatePlainLines = value(.estimatePlainLines, estimatePlainLines)
         estimateWords = value(.estimateWords, estimateWords)
         motion = value(.motion, motion)
@@ -163,6 +167,9 @@ struct LyssnaSettings: Codable, Equatable {
     }
 
     mutating func normalize() {
+        if !sourceOrder.contains(.unison), let apple = sourceOrder.firstIndex(of: .apple) {
+            sourceOrder.insert(.unison, at: apple + 1)
+        }
         var seen = Set<LyricSource>()
         sourceOrder = (sourceOrder + LyricSource.defaultOrder).filter { seen.insert($0).inserted }
         fontSize = bounded(fontSize, within: 0.5...2, fallback: 1)
@@ -306,6 +313,8 @@ enum DesktopPreferences {
             "lyrics_artwork_right": settings.artworkOnRight,
             "lyrics_up_next": settings.showUpcoming,
             "lyrics_word_filter": wordCase,
+            "lyrics_display_uncurated": settings.displayUncuratedLyrics,
+            "lrcred_allow_ai_syncs": settings.allowLrcRedModelTiming,
             "romanization_below": settings.romanizationBelow,
             "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
@@ -378,6 +387,8 @@ enum DesktopPreferences {
         if let right = values["lyrics_artwork_right"] as? Bool { settings.artworkOnRight = right }
         if let upcoming = values["lyrics_up_next"] as? Bool { settings.showUpcoming = upcoming }
         if let filter = values["lyrics_word_filter"] as? String { settings.wordCase = wordCases[filter] ?? .original }
+        if let uncurated = values["lyrics_display_uncurated"] as? Bool { settings.displayUncuratedLyrics = uncurated }
+        if let modelTiming = values["lrcred_allow_ai_syncs"] as? Bool { settings.allowLrcRedModelTiming = modelTiming }
         if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
         if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {

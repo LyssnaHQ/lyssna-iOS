@@ -275,6 +275,10 @@ struct SettingsScreen: View {
             } footer: {
                 Text("Sources run in order. Edit to rearrange them.")
             }
+            LyssnaSection("Provider options") {
+                Toggle("Show uncurated Lyssna syncs", isOn: $preferences.values.displayUncuratedLyrics)
+                Toggle("Allow lrc.red AI timing", isOn: $preferences.values.allowLrcRedModelTiming)
+            }
             LyssnaSection("Cache") {
                 Button("Reload current song", systemImage: "arrow.clockwise") { session.reload() }
                 Button("Clear source cache", systemImage: "tray") { session.reload(clearSavedLookups: true) }

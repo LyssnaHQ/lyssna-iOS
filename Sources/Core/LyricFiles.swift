@@ -420,6 +420,14 @@ private struct TTML {
 
     private func document(root: XMLNode, body: XMLNode, duration: TimeInterval, source: LyricSource) -> LyricDocument {
         var result = LyricDocument(source: source)
+        let lrcRedNamespace = "http://lrc.red/lyric-ttml-internal"
+        if root.attributes.contains(where: { name, namespace in
+            guard namespace == lrcRedNamespace, name.hasPrefix("xmlns:") else { return false }
+            let prefix = name.dropFirst("xmlns:".count)
+            return root.attributes["\(prefix):byModel"] == "true"
+        }) {
+            result.timingByModel = true
+        }
         var metadata = [String: [String]]()
         for entry in root.descendants(named: "meta") {
             guard let key = entry.attribute("key")?.lowercased(),
