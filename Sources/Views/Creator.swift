@@ -10,6 +10,8 @@ struct CreatorScreen: View {
     @State private var audio = EditorAudio()
     @State private var capture = CreatorCapture()
     @State private var takes = [CreatorTake]()
+    @State private var recordingCoverage: CreatorRecordingCoverage?
+    @State private var replayTask: Task<Void, Never>?
     @State private var activeTake: CreatorTake?
     @State private var removingTake: CreatorTake?
     @State private var loadingAudio = false
@@ -66,6 +68,15 @@ struct CreatorScreen: View {
         let document: LyricDocument
         let line: UUID?
         let word: Int?
+    }
+
+    private struct CoverageRequest: Equatable {
+        let takes: [CreatorTake]
+        let duration: TimeInterval
+    }
+
+    private var coverageRequest: CoverageRequest {
+        CoverageRequest(takes: takes, duration: song?.duration ?? 0)
     }
 
     private struct TypingEdit {
@@ -178,6 +189,19 @@ struct CreatorScreen: View {
         }
         .preferredColorScheme(.dark)
         .task(id: session.playback.song?.uri) { start() }
+        .task(id: coverageRequest) { [request = coverageRequest] in
+            recordingCoverage = nil
+            guard !request.takes.isEmpty else { return }
+            let scan = Task.detached(priority: .utility) {
+                CreatorRecordingCoverage(takes: request.takes, duration: request.duration)
+            }
+            let result = await withTaskCancellationHandler {
+                await scan.value
+            } onCancel: {
+                scan.cancel()
+            }
+            if !Task.isCancelled { recordingCoverage = result }
+        }
         .task(id: document.lines) {
             let lines = document.lines
             let work = Task.detached(priority: .userInitiated) { CreatorTimingLanes(lines: lines) }
@@ -230,6 +254,7 @@ struct CreatorScreen: View {
         }
         .onDisappear {
             saveDraft(checkpoint: true)
+            replayTask?.cancel()
             audio.close()
             if capture.isActive { Task { await capture.cancel() } }
         }
@@ -717,6 +742,18 @@ struct CreatorScreen: View {
         }
         if !takes.isEmpty {
             DisclosureGroup("Saved recordings") {
+                if let recordingCoverage {
+                    CreatorRecordingMeter(coverage: recordingCoverage)
+                    Button("Replay recorded section", systemImage: "play.circle") { replayRecording(recordingCoverage) }
+                        .disabled(recordingCoverage.sections.isEmpty || capture.isActive || loadingAudio)
+                    if recordingCoverage.nextMissing(after: 0) != nil {
+                        Button("Skip to unrecorded audio", systemImage: "forward.end") { skipRecordingGap(recordingCoverage) }
+                            .disabled(!matchesHost || session.playback.seekAction == nil || session.playback.narrating ||
+                                      capture.isActive || loadingAudio)
+                    }
+                } else {
+                    ProgressView("Reading saved recordings")
+                }
                 ForEach(takes) { take in
                     HStack {
                         Button("Recording from \(clockText(take.offset))") { openTake(take) }
@@ -1645,6 +1682,49 @@ struct CreatorScreen: View {
                 }
             } catch {
                 notice = error.localizedDescription
+            }
+        }
+    }
+
+    private func skipRecordingGap(_ coverage: CreatorRecordingCoverage) {
+        guard matchesHost, !session.playback.narrating,
+              let target = coverage.nextMissing(after: session.playback.elapsed) else { return }
+        if session.playback.seek(target) {
+            audio.pause()
+            useLocalAudio = false
+            audioSeekRevision &+= 1
+        } else {
+            notice = "Spotify couldn’t seek to the unrecorded section."
+        }
+    }
+
+    private func replayRecording(_ coverage: CreatorRecordingCoverage) {
+        guard !loadingAudio, !capture.isActive else { return }
+        let position = useLocalAudio && activeTake != nil ? elapsed : matchesHost ? session.playback.elapsed : 0
+        let plan = coverage.replayPlan(at: position)
+        guard let start = plan.first?.range.lowerBound, let end = plan.last?.range.upperBound else { return }
+        let combined = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString + ".m4a")
+        loadingAudio = true
+        replayTask = Task {
+            defer {
+                loadingAudio = false
+                replayTask = nil
+                try? FileManager.default.removeItem(at: combined)
+            }
+            do {
+                try await CreatorRecordingCoverage.stitch(plan, to: combined)
+                try Task.checkCancellation()
+                try await audio.load(combined, name: "Recorded section")
+                if Task.isCancelled { audio.close(); return }
+                if matchesHost, session.playback.playing { _ = session.playback.command(.toggle) }
+                activeTake = CreatorTake(url: combined, offset: start)
+                useLocalAudio = true
+                spectrogram = true
+                audio.seek((start..<end).contains(position) ? position - start : 0)
+                audioSeekRevision &+= 1
+                audio.toggle()
+            } catch {
+                if !Task.isCancelled { notice = error.localizedDescription }
             }
         }
     }

@@ -41,7 +41,7 @@ import SwiftUI
         }
     }
 
-    func load(_ source: URL) async throws {
+    func load(_ source: URL, name displayName: String? = nil) async throws {
         let scoped = source.startAccessingSecurityScopedResource()
         defer { if scoped { source.stopAccessingSecurityScopedResource() } }
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -53,7 +53,7 @@ import SwiftUI
             close()
             copy = url
             player = next
-            name = source.deletingPathExtension().lastPathComponent
+            name = displayName ?? source.deletingPathExtension().lastPathComponent
             next.enableRate = true
             next.rate = rate
             next.delegate = self

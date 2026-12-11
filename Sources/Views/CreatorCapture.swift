@@ -3,7 +3,7 @@ import CryptoKit
 import Observation
 import ReplayKit
 
-struct CreatorTake: Equatable, Identifiable {
+struct CreatorTake: Equatable, Identifiable, Sendable {
     var url: URL
     var offset: TimeInterval
 
