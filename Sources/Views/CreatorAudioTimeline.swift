@@ -12,6 +12,7 @@ struct CreatorAudioTimeline: View {
     let selection: CreatorTimingLanes.Selection?
     let lyricOffset: TimeInterval
     let selectSegment: (CreatorTimingLanes.Selection) -> Void
+    let previewSegment: (CreatorTimingLanes.Selection) -> Void
     let editSegment: (CreatorTimingLanes.Selection, CreatorTimingLanes.Edge, TimeInterval, Bool, Bool) -> Void
 
     @AppStorage("Lyssna.creator.spectrum.zoom") private var zoom = Zoom.track
@@ -134,6 +135,13 @@ struct CreatorAudioTimeline: View {
                     Toggle("Center playhead", isOn: $centered)
                     if spectrumStyle != nil { Toggle("Voice view", isOn: $voice) }
                     Section("Lyric timing") {
+                        if let selection, lanes.segments.contains(where: { $0.selection == selection }) {
+                            Button(audio.previewing ? "Stop preview" : "Preview selection", systemImage: "headphones") {
+                                if audio.previewing { audio.pause() }
+                                else { previewSegment(selection) }
+                            }
+                            .disabled(seek == nil)
+                        }
                         Toggle("Show lyric lanes", isOn: $showLanes)
                         if showLanes {
                             Toggle("Show every line", isOn: $showAllLines)

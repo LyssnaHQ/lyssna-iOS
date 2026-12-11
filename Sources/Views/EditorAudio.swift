@@ -11,13 +11,34 @@ import SwiftUI
     private var copy: URL?
     private var timingFile: AVAudioFile?
     private var analysis: Task<AudioAnalysis?, Never>?
+    private var preview: Preview?
+
+    private struct Preview {
+        let id: UUID
+        let engine: AVAudioEngine
+        let node: AVAudioPlayerNode
+        let pitch: AVAudioUnitTimePitch
+        let file: AVAudioFile
+        let range: ClosedRange<TimeInterval>
+    }
 
     var duration: TimeInterval { player?.duration ?? 0 }
-    var elapsed: TimeInterval { player?.currentTime ?? 0 }
+    var elapsed: TimeInterval {
+        if let preview {
+            guard let time = preview.node.lastRenderTime, let samples = preview.node.playerTime(forNodeTime: time),
+                  samples.sampleRate > 0 else { return preview.range.lowerBound }
+            return min(preview.range.upperBound, preview.range.lowerBound + max(0, Double(samples.sampleTime)) / samples.sampleRate)
+        }
+        return player?.currentTime ?? 0
+    }
     var loaded: Bool { player != nil }
+    var previewing: Bool { preview != nil }
     var sourceURL: URL? { copy }
     var rate: Float = 1 {
-        didSet { player?.rate = rate }
+        didSet {
+            player?.rate = rate
+            preview?.pitch.rate = rate
+        }
     }
 
     func load(_ source: URL) async throws {
@@ -48,21 +69,25 @@ import SwiftUI
     }
 
     func toggle() {
+        if preview != nil { stopPreview(); return }
         guard let player else { return }
         if player.isPlaying { player.pause(); playing = false }
         else { playing = player.play() }
     }
 
     func pause() {
+        stopPreview()
         player?.pause()
         playing = false
     }
 
     func seek(_ seconds: TimeInterval) {
+        stopPreview()
         player?.currentTime = min(max(seconds, 0), duration)
     }
 
     func close() {
+        stopPreview()
         player?.stop()
         player = nil
         playing = false
@@ -74,6 +99,48 @@ import SwiftUI
         copy = nil
         timingFile = nil
         sourceVersion &+= 1
+    }
+
+    func playPreview(_ range: ClosedRange<TimeInterval>) throws {
+        guard let copy, let player else { return }
+        pause()
+        let file = try AVAudioFile(forReading: copy)
+        let rate = file.processingFormat.sampleRate
+        guard rate.isFinite, rate > 0, file.length > 0 else { return }
+        let start = min(file.length, AVAudioFramePosition(max(0, range.lowerBound) * rate))
+        let end = min(file.length, AVAudioFramePosition(min(duration, range.upperBound) * rate))
+        guard start < end, let count = AVAudioFrameCount(exactly: end - start) else { return }
+        let engine = AVAudioEngine()
+        let node = AVAudioPlayerNode()
+        let pitch = AVAudioUnitTimePitch()
+        pitch.rate = self.rate
+        engine.attach(node)
+        engine.attach(pitch)
+        engine.connect(node, to: pitch, format: file.processingFormat)
+        engine.connect(pitch, to: engine.mainMixerNode, format: file.processingFormat)
+        try engine.start()
+        let id = UUID()
+        let clip = Double(start) / rate...Double(end) / rate
+        preview = Preview(id: id, engine: engine, node: node, pitch: pitch, file: file, range: clip)
+        player.currentTime = clip.lowerBound
+        node.scheduleSegment(file, startingFrame: start, frameCount: count, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
+            Task { @MainActor in
+                guard self?.preview?.id == id else { return }
+                self?.stopPreview(position: clip.upperBound)
+            }
+        }
+        node.play()
+        playing = true
+    }
+
+    private func stopPreview(position: TimeInterval? = nil) {
+        guard let preview else { return }
+        let point = position ?? elapsed
+        self.preview = nil
+        preview.node.stop()
+        preview.engine.stop()
+        player?.currentTime = point
+        playing = false
     }
 
     func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance) -> TimeInterval? {

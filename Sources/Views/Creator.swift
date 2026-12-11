@@ -20,6 +20,7 @@ struct CreatorScreen: View {
     @State private var selectedWord: Int?
     @State private var wordText = ""
     @State private var resetWordsLine: UUID?
+    @State private var editingPiece: CreatorPieceEditor.Target?
     @State private var useLocalAudio = false
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
@@ -249,6 +250,9 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
         .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
+        .sheet(item: $editingPiece) { target in
+            CreatorPieceEditor(target: target) { replacePiece(target, with: $0, allMatches: $1) }
+        }
         .sheet(isPresented: $calibratingTapOffset) {
             CreatorTapCalibration(offset: $tapOffset) {
                 metronome.stop()
@@ -471,6 +475,11 @@ struct CreatorScreen: View {
             .buttonStyle(.borderless)
             timestamp("Start", field: .lineStart, value: lineTime(line, .start))
             timestamp("End", field: .lineEnd, value: lineTime(line, .end))
+            if useLocalAudio, line.end > line.start {
+                Button("Preview line", systemImage: "headphones") {
+                    playTimingSegment(.init(line: line.id, word: nil))
+                }.disabled(!canSeek)
+            }
             HStack {
                 Button("Previous line", systemImage: "chevron.up") { select(document.lines[index - 1]) }
                     .disabled(index == 0)
@@ -561,6 +570,22 @@ struct CreatorScreen: View {
         VStack(alignment: .leading, spacing: 4) {
             Button("Seek to start", systemImage: "play") { seek(word.start + document.offset) }
                 .disabled(!canSeek || !word.hasOnset)
+            if useLocalAudio, word.hasTiming {
+                Button("Preview piece", systemImage: "headphones") {
+                    playTimingSegment(.init(line: line.id, word: index))
+                }.disabled(!canSeek)
+            }
+            Menu("Edit piece", systemImage: "ellipsis.circle") {
+                Button("Replace or split", systemImage: "scissors") {
+                    editingPiece = .init(line: line.id, index: index, original: word.text)
+                }
+                if index > 0 {
+                    Button("Merge with previous", systemImage: "arrow.left") { mergePieces(line.id, first: index - 1) }
+                }
+                if index + 1 < line.words.count {
+                    Button("Merge with next", systemImage: "arrow.right") { mergePieces(line.id, first: index) }
+                }
+            }
             DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
                     editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime(.start), exact: true)
@@ -745,7 +770,8 @@ struct CreatorScreen: View {
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
                                          seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
                                          selection: selected.map { .init(line: $0, word: selectedWord) },
-                                         lyricOffset: document.offset, selectSegment: selectTimingSegment, editSegment: editTimingSegment)
+                                         lyricOffset: document.offset, selectSegment: selectTimingSegment,
+                                         previewSegment: playTimingSegment, editSegment: editTimingSegment)
                 }
                 if transportDuration > 0 {
                     StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
@@ -764,7 +790,7 @@ struct CreatorScreen: View {
                     }.accessibilityLabel("Back three seconds")
                     Button { togglePlayback() } label: {
                         Image(systemName: live ? "pause.fill" : "play.fill").frame(minWidth: 36, minHeight: 35)
-                    }.accessibilityLabel(live ? "Pause" : "Play")
+                    }.accessibilityLabel(audio.previewing ? "Stop preview" : live ? "Pause" : "Play")
                     Button { seek(min(duration, elapsed + 3)) } label: {
                         Image(systemName: "goforward.5").frame(minWidth: 36, minHeight: 35)
                     }.accessibilityLabel("Forward three seconds")
@@ -1152,6 +1178,29 @@ struct CreatorScreen: View {
         selectedWord = target.word
     }
 
+    private func playTimingSegment(_ target: CreatorTimingLanes.Selection) {
+        guard useLocalAudio, canSeek, let line = document.lines.first(where: { $0.id == target.line }) else { return }
+        let word = target.word.flatMap { line.words.indices.contains($0) ? line.words[$0] : nil }
+        if let word, !word.hasTiming { return }
+        let start = (word?.start ?? line.start) + document.offset - audioOffset
+        let end = (word?.end ?? line.end) + document.offset - audioOffset
+        let lower = max(0, start)
+        let upper = min(audio.duration, end)
+        guard start.isFinite, end.isFinite, end > start,
+              upper > lower else {
+            notice = "This section is outside the available audio."
+            return
+        }
+        selectTimingSegment(target)
+        if matchesHost, session.playback.playing { _ = session.playback.command(.toggle) }
+        do {
+            try audio.playPreview(lower...upper)
+            audioSeekRevision &+= 1
+        } catch {
+            notice = error.localizedDescription
+        }
+    }
+
     private func editTimingSegment(_ target: CreatorTimingLanes.Selection, _ edge: CreatorTimingLanes.Edge,
                                    _ shift: TimeInterval, _ snap: Bool, _ link: Bool) {
         guard canSeek, shift.isFinite, shift != 0,
@@ -1230,6 +1279,82 @@ struct CreatorScreen: View {
         document.lines[index].text = text
         selectedWord = nextCapture(in: words) ?? words.indices.first
         replaceWords(words, line: index)
+    }
+
+    private func replacePiece(_ target: CreatorPieceEditor.Target, with pieces: [String], allMatches: Bool) -> String? {
+        guard let selectedRow = document.lines.firstIndex(where: { $0.id == target.line }),
+              document.lines[selectedRow].words.indices.contains(target.index),
+              document.lines[selectedRow].words[target.index].text == target.original else {
+            return "This piece changed. Close the editor and select it again."
+        }
+        var edited = [(row: Int, words: [LyricWord])]()
+        var newIndex = target.index
+        let rows = allMatches ? document.lines.indices : selectedRow..<(selectedRow + 1)
+        for row in rows {
+            let existing = document.lines[row].words
+            var words = [LyricWord]()
+            for (index, word) in existing.enumerated() {
+                let exactTarget = row == selectedRow && index == target.index
+                if exactTarget { newIndex = words.count }
+                let matches = allMatches && word.text.stripped == target.original.stripped
+                if exactTarget || matches {
+                    guard let replacements = splitPiece(word, into: pieces) else {
+                        if exactTarget { return "The selected timing is too short for this many syllables." }
+                        words.append(word)
+                        continue
+                    }
+                    words.append(contentsOf: replacements)
+                } else {
+                    words.append(word)
+                }
+            }
+            if words != existing { edited.append((row, words)) }
+        }
+        guard !edited.isEmpty else { return nil }
+        recordEdit()
+        for edit in edited {
+            document.lines[edit.row].text = edit.words.map(\.text).joined()
+            replaceWords(edit.words, line: edit.row)
+        }
+        select(document.lines[selectedRow])
+        selectedWord = newIndex
+        return nil
+    }
+
+    private func splitPiece(_ word: LyricWord, into pieces: [String]) -> [LyricWord]? {
+        guard !pieces.isEmpty else { return nil }
+        let spacing = String(word.text.prefix(while: \.isWhitespace))
+        let trailing = String(word.text.reversed().prefix(while: \.isWhitespace).reversed())
+        let step = word.hasTiming ? (word.end - word.start) / Double(pieces.count) : 0
+        guard !word.hasTiming || step >= Self.minimumSpan || pieces.count == 1 else { return nil }
+        return pieces.enumerated().map { index, piece in
+            let first = index == 0
+            let last = index == pieces.count - 1
+            let text = (first ? spacing : "") + piece + (last ? trailing : "")
+            let start = word.hasTiming ? word.start + step * Double(index) : first ? word.start : 0
+            let end = word.hasTiming ? (last ? word.end : start + step) : first ? word.end : 0
+            return LyricWord(text: text, start: start, end: end, singer: word.singer)
+        }
+    }
+
+    private func mergePieces(_ id: UUID, first index: Int) {
+        guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        let line = document.lines[row]
+        var words = line.words
+        guard words.indices.contains(index), words.indices.contains(index + 1) else { return }
+        let first = words[index]
+        let second = words[index + 1]
+        guard (first.singer ?? line.singer) == (second.singer ?? line.singer) else {
+            notice = "Choose pieces sung by the same voice."
+            return
+        }
+        let end = first.hasOnset ? (second.hasTiming && second.end > first.start ? second.end : -1) : 0
+        let merged = LyricWord(text: first.text + second.text, start: first.hasOnset ? first.start : 0, end: end, singer: first.singer)
+        recordEdit()
+        words.replaceSubrange(index...index + 1, with: [merged])
+        replaceWords(words, line: row)
+        select(document.lines[row])
+        selectedWord = index
     }
 
     private func nextCapture(in words: [LyricWord]) -> Int? {
