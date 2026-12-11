@@ -2,6 +2,18 @@ import Foundation
 import Observation
 import OSLog
 
+private extension LyricDocument {
+    var lookupTimingRank: Int {
+        if instrumental { return 0 }
+        switch timing {
+        case .text: return 1
+        case .line: return estimated ? 1 : 2
+        case .word:
+            return !estimated && lines.contains(where: { $0.words.contains(where: \.hasTiming) }) ? 3 : 2
+        }
+    }
+}
+
 @MainActor @Observable final class LyssnaSession {
     enum LyricsState: Equatable {
         case noSong, loading, ready, unavailable
@@ -544,6 +556,20 @@ import OSLog
         var reachedSource = false
         var failure: String?
         var relayedApple: LyricDocument?
+        var fallback: LyricDocument?
+        var fallbackRank = -1
+        var provisional: Task<Void, Never>?
+        defer { provisional?.cancel() }
+
+        func showWhileLoading(_ candidate: LyricDocument, for song: Song) {
+            guard document == nil, provisional == nil else { return }
+            provisional = Task { [weak self] in
+                try? await Task.sleep(for: .milliseconds(750))
+                guard let self, self.isCurrent(request), self.document == nil else { return }
+                self.install(candidate, song: song)
+            }
+        }
+
         var tryLocalMatch = !preview && request.autoMatchLocalRecordings &&
             song.recordingCode == nil && song.uri.hasPrefix("spotify:local:")
         for (index, source) in sources.enumerated() {
@@ -553,33 +579,52 @@ import OSLog
                 song.isrc = await automaticLocalRecordingCode(for: song, request: request)
                 guard isCurrent(request) else { return }
             }
+            var candidate: LyricDocument?
             do {
-                let result = try await lyrics(from: source, for: song, request: request)
+                candidate = try await lyrics(from: source, for: song, request: request)
                 guard isCurrent(request) else { return }
                 reachedSource = true
-                if let result, result.usable {
-                    // Relayed Apple Music waits for the Apple Music provider.
-                    if source == .spicy, let rank = request.rank(of: result, in: sources), rank > index {
-                        relayedApple = result
-                        continue
-                    }
-                    let resolved = await preferWordSync(over: result, song: song, request: request, sources: sources)
-                    guard isCurrent(request) else { return }
-                    install(resolved, song: song)
-                    await compareSyncVersions(for: resolved, song: song, request: request)
-                    return
-                }
             } catch {
                 guard isCurrent(request) else { return }
                 Self.sourceLog.notice("Provider \(source.rawValue, privacy: .public) failed. \(error.localizedDescription, privacy: .private)")
                 failure = error.localizedDescription
             }
-            if source == .apple, let relayedApple {
-                install(relayedApple, song: song)
-                return
+            if source == .apple, let relayedApple,
+               candidate.map({ !$0.usable || $0.lookupTimingRank < relayedApple.lookupTimingRank }) ?? true {
+                candidate = relayedApple
             }
+            guard let result = candidate, result.usable else { continue }
+            if source == .spicy, let rank = request.rank(of: result, in: sources), rank > index {
+                relayedApple = result
+                continue
+            }
+            let rank = result.lookupTimingRank
+            if source == request.preferred || (source == .lyssna && result.instrumental) || rank == 3 {
+                fallback = result
+                break
+            }
+            guard rank > fallbackRank else { continue }
+            fallback = result
+            fallbackRank = rank
+            if rank == 2 { showWhileLoading(result, for: song) }
         }
         guard isCurrent(request) else { return }
+        if var selected = fallback {
+            showWhileLoading(selected, for: song)
+            // Prefer direct Apple word timing to Spicy's own word timing when
+            // Apple is enabled and the user has not explicitly picked Spicy.
+            if selected.source == .spicy, selected.upstreamSource == nil, selected.lookupTimingRank == 3,
+               request.preferred != .spicy, let index = sources.firstIndex(of: .spicy),
+               sources.dropFirst(index + 1).contains(.apple),
+               let apple = try? await lyrics(from: .apple, for: song, request: request), apple.lookupTimingRank == 3 {
+                selected = apple
+            }
+            let (result, versions) = await compareSyncVersions(for: selected, song: song, request: request)
+            guard isCurrent(request) else { return }
+            install(result, song: song)
+            syncVersions = versions
+            return
+        }
         if preview, let fixture = fixtures[song.uri] {
             install(fixture, song: song)
             return
@@ -739,7 +784,8 @@ import OSLog
         guard let song = current.song, song.uri == uri, !library.isTemporary(song),
               let nativeRank = currentOrder.firstIndex(of: .spotify) else { return }
         let shownRank = self.document.flatMap { current.rank(of: $0, in: currentOrder) } ?? Int.max
-        if activeLoad?.request == current || nativeRank <= shownRank {
+        let shownTiming = self.document?.lookupTimingRank ?? -1
+        if activeLoad?.request == current || nativeRank <= shownRank || document.lookupTimingRank > shownTiming {
             invalidateLoad()
         }
     }
@@ -893,61 +939,39 @@ import OSLog
     }
 
     private func install(_ result: LyricDocument, song: Song) {
-        document = withTranslations(result.prepared(for: song.duration), for: song.uri)
+        let prepared = withTranslations(result.prepared(for: song.duration), for: song.uri)
+        if document != prepared { document = prepared }
         state = .ready
     }
 
-    private func compareSyncVersions(for result: LyricDocument, song: Song, request: Request) async {
+    private func compareSyncVersions(for result: LyricDocument, song: Song,
+                                     request: Request) async -> (LyricDocument, LyricSyncVersions?) {
         guard request.syncPreference != .off, !result.instrumental,
-              request.sources.contains(.lyssna), request.sources.contains(.apple) else { return }
+              request.sources.contains(.lyssna), request.sources.contains(.apple) else { return (result, nil) }
         let community: LyricDocument
         let apple: LyricDocument
         switch result.source {
         case .lyssna:
             guard result.attribution?.revisionID != nil,
-                  let alternate = try? await lyrics(from: .apple, for: song, request: request) else { return }
+                  let alternate = try? await lyrics(from: .apple, for: song, request: request) else { return (result, nil) }
             community = result
             apple = alternate
         case .apple:
-            guard result.timing == .word,
-                  let alternate = try? await lyrics(from: .lyssna, for: song, request: request) else { return }
+            guard result.lookupTimingRank == 3,
+                  let alternate = try? await lyrics(from: .lyssna, for: song, request: request) else { return (result, nil) }
             community = alternate
             apple = result
         default:
-            return
+            return (result, nil)
         }
-        guard isCurrent(request), document?.source == result.source,
+        guard isCurrent(request),
               community.attribution?.revisionID != nil, !community.instrumental,
-              apple.timing == .word, apple.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) else { return }
+              apple.lookupTimingRank == 3 else { return (result, nil) }
         let preferred = request.syncPreference == .apple ? apple : community
-        if request.preferred == nil, preferred.source != result.source,
-           preferred.timing != .text { install(preferred, song: song) }
-        if community.timing != .text {
-            syncVersions = LyricSyncVersions(songURI: song.uri, community: community, apple: apple)
-        }
-    }
-
-    private func preferWordSync(over result: LyricDocument, song: Song, request: Request, sources: [LyricSource]) async -> LyricDocument {
-        guard let index = sources.firstIndex(of: result.source) else { return result }
-        let later = sources.dropFirst(index + 1)
-        if result.source == .spicy, result.upstreamSource == nil, request.preferred != .spicy, later.contains(.apple) {
-            if let apple = try? await lyrics(from: .apple, for: song, request: request),
-               apple.timing == .word, apple.lines.contains(where: { $0.words.contains(where: \.hasTiming) }) {
-                return apple
-            }
-            return result
-        }
-
-        guard result.source == .apple, result.timing != .word, !result.instrumental,
-              request.preferred != .apple else { return result }
-        for candidate in later where candidate == .spicy || candidate == .lrcred {
-            guard isCurrent(request) else { break }
-            if let alternate = try? await lyrics(from: candidate, for: song, request: request),
-               alternate.timing == .word, alternate.upstreamSource != .apple {
-                return alternate
-            }
-        }
-        return result
+        let selected = request.preferred == nil && preferred.lookupTimingRank >= 2 ? preferred : result
+        let versions = community.lookupTimingRank >= 2
+            ? LyricSyncVersions(songURI: song.uri, community: community, apple: apple) : nil
+        return (selected, versions)
     }
 
     private func withTranslations(_ source: LyricDocument, for uri: String) -> LyricDocument {
