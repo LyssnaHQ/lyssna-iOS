@@ -2,7 +2,26 @@ import Foundation
 import Observation
 
 enum PlaybackCommand: String {
-    case toggle, previous, next, jumpDJ
+    case toggle, previous, next, jumpDJ, toggleShuffle, cycleRepeat
+}
+
+struct HostPlaybackOptions: Equatable {
+    enum RepeatMode: String {
+        case off, context, track
+
+        var title: String {
+            switch self {
+            case .off: return "Repeat off"
+            case .context: return "Repeat all"
+            case .track: return "Repeat track"
+            }
+        }
+    }
+
+    var shuffle: Bool
+    var repeatMode: RepeatMode
+    var canShuffle: Bool
+    var canRepeat: Bool
 }
 
 enum HostAction: String {
@@ -16,6 +35,7 @@ enum HostAction: String {
     private(set) var narrating = false
     private(set) var djActive = false
     private(set) var canJumpDJ = false
+    private(set) var hostOptions: HostPlaybackOptions?
     private var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
@@ -34,13 +54,15 @@ enum HostAction: String {
     }
 
     func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
-                 narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil) {
+                 narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil,
+                 hostOptions: HostPlaybackOptions? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
         if self.narrating != narrating { self.narrating = narrating }
         if self.djActive != djActive { self.djActive = djActive }
         if self.canJumpDJ != canJumpDJ { self.canJumpDJ = canJumpDJ }
+        if self.hostOptions != hostOptions { self.hostOptions = hostOptions }
         if changed { hostPlaybackID = playbackID }
         else if let playbackID {
             if let previous = hostPlaybackID, previous != playbackID { playbackRestarted?() }

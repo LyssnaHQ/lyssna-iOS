@@ -23,10 +23,19 @@ final class LyssnaSpotifyBridge: NSObject {
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
                              context: [String: Any]) {
         let narrating = context["narrating"] as? Bool ?? false
+        let options: HostPlaybackOptions?
+        if let shuffle = context["shuffle"] as? Bool, let raw = context["repeat"] as? String,
+           let mode = HostPlaybackOptions.RepeatMode(rawValue: raw) {
+            options = HostPlaybackOptions(shuffle: shuffle, repeatMode: mode,
+                                          canShuffle: context["canShuffle"] as? Bool ?? false,
+                                          canRepeat: context["canRepeat"] as? Bool ?? false)
+        } else {
+            options = nil
+        }
         session.playback.receive(narrating ? nil : track.flatMap(song), time: position, rate: rate,
                                  queue: queue.compactMap(song), narrating: narrating,
                                  djActive: context["dj"] as? Bool ?? false, canJumpDJ: context["jump"] as? Bool ?? false,
-                                 playbackID: context["playback"] as? String)
+                                 playbackID: context["playback"] as? String, hostOptions: options)
     }
 
     @objc(openSettings:from:)

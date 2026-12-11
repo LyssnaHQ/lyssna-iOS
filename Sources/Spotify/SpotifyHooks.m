@@ -311,6 +311,37 @@ static NSString *advertisedDJJump(id state) {
     return nil;
 }
 
+static BOOL canCycleRepeat(id state, id options) {
+    return options && [options conformsToProtocol:@protocol(NSCopying)] &&
+        allowsAction(state, @"disallowTogglingRepeatContext") && allowsAction(state, @"disallowTogglingRepeatTrack");
+}
+
+static BOOL changePlaybackOption(NSString *command) {
+    id player = activePlayer;
+    id state = controlledState(player);
+    id options = readObject(state, NSSelectorFromString(@"options"));
+    if (!options) return NO;
+    if ([command isEqualToString:@"toggleShuffle"]) {
+        SEL selector = NSSelectorFromString(@"setShufflingContext:");
+        IMP implementation = checkedImplementation(player, selector, "@@:B");
+        if (!implementation || !allowsAction(state, @"disallowTogglingShuffle")) return NO;
+        BOOL shuffled = readFlag(options, NSSelectorFromString(@"shufflingContext"), NO);
+        ((id (*)(id, SEL, BOOL))implementation)(player, selector, !shuffled);
+        return YES;
+    }
+
+    SEL selector = NSSelectorFromString(@"setOptions:");
+    IMP implementation = checkedImplementation(player, selector, "@@:@");
+    if (!implementation || !canCycleRepeat(state, options)) return NO;
+    BOOL context = readFlag(options, NSSelectorFromString(@"repeatingContext"), NO);
+    BOOL track = readFlag(options, NSSelectorFromString(@"repeatingTrack"), NO);
+    id changed = [options copy];
+    if (!setFlag(changed, NSSelectorFromString(@"setRepeatingContext:"), !track) ||
+        !setFlag(changed, NSSelectorFromString(@"setRepeatingTrack:"), context && !track)) return NO;
+    ((id (*)(id, SEL, id))implementation)(player, selector, changed);
+    return YES;
+}
+
 static BOOL sendPlaybackCommand(NSString *name) {
     if ([name isEqualToString:@"jumpDJ"]) {
         id player = activePlayer;
@@ -321,6 +352,7 @@ static BOOL sendPlaybackCommand(NSString *name) {
         ((id (*)(id, SEL, id, id, id, id))implementation)(player, selector, jump, nil, nil, nil);
         return YES;
     }
+    if ([name isEqualToString:@"toggleShuffle"] || [name isEqualToString:@"cycleRepeat"]) return changePlaybackOption(name);
     if (usesStateRestrictions) {
         id player = activePlayer;
         id state = controlledState(player);
@@ -434,6 +466,15 @@ static void publishPlayback(id state) {
     bindPlayback();
     NSMutableDictionary *context = [@{@"narrating": @(narrating), @"dj": @(narrating || isDJContext(state)),
                                       @"jump": @(advertisedDJJump(state) != nil)} mutableCopy];
+    id options = readObject(state, NSSelectorFromString(@"options"));
+    if (currentTrack && options) {
+        BOOL repeatTrack = readFlag(options, NSSelectorFromString(@"repeatingTrack"), NO);
+        BOOL repeatContext = readFlag(options, NSSelectorFromString(@"repeatingContext"), NO);
+        context[@"repeat"] = repeatTrack ? @"track" : repeatContext ? @"context" : @"off";
+        context[@"shuffle"] = @(readFlag(options, NSSelectorFromString(@"shufflingContext"), NO));
+        context[@"canShuffle"] = @(allowsAction(state, @"disallowTogglingShuffle"));
+        context[@"canRepeat"] = @(canCycleRepeat(state, options));
+    }
     setText(context, @"playback", stringValue(readObject(state, NSSelectorFromString(@"playbackId"))));
     [LyssnaSpotifyBridge receiveTrack:currentTrack position:position rate:rate queue:queue context:context];
 }

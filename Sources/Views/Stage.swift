@@ -308,6 +308,19 @@ private struct StageView: View {
                         if !session.playback.command(.jumpDJ) { playbackNotice = true }
                     }
                 }
+                if let options = session.playback.hostOptions, options.canShuffle || options.canRepeat {
+                    Menu("Playback options", systemImage: "shuffle") {
+                        Button(options.shuffle ? "Turn shuffle off" : "Turn shuffle on", systemImage: "shuffle") {
+                            if !session.playback.command(.toggleShuffle) { playbackNotice = true }
+                        }
+                        .disabled(!options.canShuffle)
+                        Button(options.repeatMode.title, systemImage: options.repeatMode == .track ? "repeat.1" : "repeat") {
+                            if !session.playback.command(.cycleRepeat) { playbackNotice = true }
+                        }
+                        .disabled(!options.canRepeat)
+                        .accessibilityHint("Change repeat mode")
+                    }
+                }
             }
             Section {
                 if let song {

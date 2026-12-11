@@ -126,6 +126,8 @@ import SwiftUI
                 self.select((self.index + self.songs.count - 1) % self.songs.count, time: 0, rate: 1)
             case .next:
                 self.select((self.index + 1) % self.songs.count, time: 0, rate: 1)
+            case .jumpDJ, .toggleShuffle, .cycleRepeat:
+                return false
             }
             return true
         }
