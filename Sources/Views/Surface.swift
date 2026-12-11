@@ -324,7 +324,7 @@ struct LyssnaTabRow: View {
                 .accessibilityHidden(true)
             Text(title).font(font.styled(.subheadline, size: 15, weight: .semibold))
             Spacer(minLength: 0)
-            if !badges.isEmpty { SettingsBadge(ids: badges, seenOnAppear: false) }
+            if !badges.isEmpty { SettingsBadge(ids: badges) }
             if arrow {
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(LyssnaSurface.muted)

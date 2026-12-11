@@ -1822,30 +1822,30 @@ struct CreatorScreen: View {
             creatorAction("Song metadata", "tag") { showingMetadata = true }
             creatorAction("Split draft lyrics", "scissors") { showingDraftSplits = true }
                 .disabled(document.lines.isEmpty)
-            Menu {
-                Picker("Romanization", selection: $romanizationMode) {
-                    ForEach(LyricLanguageMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
-                }
-                Button("Generate missing romanization", systemImage: "character") {
-                    showActions = false
-                    writeDraftReadings(generate: true)
-                }
-                .disabled(writingReadings != nil || !document.lines.contains { $0.romanization.stripped.isEmpty && !$0.text.stripped.isEmpty })
-                Button("Time saved romanization", systemImage: "clock") {
-                    showActions = false
-                    writeDraftReadings(generate: false)
-                }
-                .disabled(writingReadings != nil || !document.lines.contains {
-                    !$0.romanization.stripped.isEmpty && $0.romanizedWords?.isEmpty != false && $0.words.contains(where: \.hasTiming)
-                })
-            } label: {
-                HStack {
+            HStack {
+                Menu {
+                    Picker("Romanization", selection: $romanizationMode) {
+                        ForEach(LyricLanguageMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
+                    }
+                    Button("Generate missing romanization", systemImage: "character") {
+                        showActions = false
+                        writeDraftReadings(generate: true)
+                    }
+                    .disabled(writingReadings != nil || !document.lines.contains { $0.romanization.stripped.isEmpty && !$0.text.stripped.isEmpty })
+                    Button("Time saved romanization", systemImage: "clock") {
+                        showActions = false
+                        writeDraftReadings(generate: false)
+                    }
+                    .disabled(writingReadings != nil || !document.lines.contains {
+                        !$0.romanization.stripped.isEmpty && $0.romanizedWords?.isEmpty != false && $0.words.contains(where: \.hasTiming)
+                    })
+                } label: {
                     Label("Romanization · \(romanizationMode.rawValue)", systemImage: "character")
-                    SettingsBadge(ids: [.creatorRomanization])
+                        .frame(maxWidth: .infinity, alignment: .leading)
                 }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(12)
+                SettingsBadge(ids: [.creatorRomanization], settingName: "Creator romanization", startOnAppear: true)
             }
+            .padding(12)
             Divider().padding(.vertical, 4)
             creatorAction("Preview lyrics", "eye", action: openPreview).disabled(!document.usable)
             if review == nil {

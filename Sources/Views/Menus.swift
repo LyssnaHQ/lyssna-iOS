@@ -155,6 +155,7 @@ struct SettingsScreen: View {
                     SettingsScrollPosition(page: page.rawValue).allowsHitTesting(false)
                 }
             }
+            .onAppear { SettingsBadge.startCountdown(page.badges) }
             .id(page)
     }
 
@@ -190,7 +191,7 @@ struct SettingsScreen: View {
 
         var badges: [SettingsBadgeID] {
             switch self {
-            case .appearance: return [.romanization, .translations, .rainbow]
+            case .appearance: return [.romanization, .romajiAsWritten, .translations, .rainbow]
             case .sources: return [.unison]
             default: return []
             }
@@ -456,36 +457,37 @@ struct SettingsScreen: View {
                 ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
                     let title = effect == .pulse ? "Audio visualizer" : effect.rawValue
                     setting(effectSettingID(effect), title) {
-                        Toggle(isOn: membership($preferences.values.effects, effect)) {
-                            HStack {
+                        HStack {
+                            Toggle(isOn: membership($preferences.values.effects, effect)) {
                                 Label(title, systemImage: effect.icon)
-                                if effect == .rainbow { SettingsBadge(ids: [.rainbow]) }
                             }
+                            if effect == .rainbow { SettingsBadge(ids: [.rainbow], settingName: title) }
                         }
                     }
                 }
                 setting("romanized", "Romanization") {
-                    Picker(selection: $preferences.values.romanizationMode) {
-                        ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-                    } label: {
-                        HStack {
-                            Text("Romanization")
-                            SettingsBadge(ids: [.romanization])
+                    HStack {
+                        Picker("Romanization", selection: $preferences.values.romanizationMode) {
+                            ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        SettingsBadge(ids: [.romanization], settingName: "Romanization")
                     }
                 }
                 setting("lyrics_translations", "Translations") {
-                    Picker(selection: $preferences.values.translationMode) {
-                        ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
-                    } label: {
-                        HStack {
-                            Text("Translations")
-                            SettingsBadge(ids: [.translations])
+                    HStack {
+                        Picker("Translations", selection: $preferences.values.translationMode) {
+                            ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
                         }
+                        SettingsBadge(ids: [.translations], settingName: "Translations")
                     }
                 }
                 if preferences.values.romanizationMode != .off {
-                    settingToggle("romaji_as_written", "Romaji as written", isOn: $preferences.values.romajiAsWritten)
+                    setting("romaji_as_written", "Romaji as written") {
+                        HStack {
+                            Toggle("Romaji as written", isOn: $preferences.values.romajiAsWritten)
+                            SettingsBadge(ids: [.romajiAsWritten], settingName: "Romaji as written")
+                        }
+                    }
                 }
                 if preferences.values.translationMode != .off {
                     setting("ios:onlineLyricTranslations", "Translate online lyrics with Google") {
@@ -623,20 +625,20 @@ struct SettingsScreen: View {
         LyssnaList {
             LyssnaSection {
                 ForEach(preferences.values.sourceOrder) { source in
-                    Toggle(isOn: Binding(
-                        get: { !preferences.values.disabledSources.contains(source) },
-                        set: { enabled in
-                            if enabled { preferences.values.disabledSources.remove(source) }
-                            else { preferences.values.disabledSources.insert(source) }
-                        }
-                    )) {
-                        VStack(alignment: .leading, spacing: 3) {
-                            HStack {
-                                Text(source.title)
-                                if source == .unison { SettingsBadge(ids: [.unison]) }
+                    HStack {
+                        Toggle(isOn: Binding(
+                            get: { !preferences.values.disabledSources.contains(source) },
+                            set: { enabled in
+                                if enabled { preferences.values.disabledSources.remove(source) }
+                                else { preferences.values.disabledSources.insert(source) }
                             }
-                            Text(source.detail).font(.caption).foregroundStyle(.secondary)
+                        )) {
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(source.title)
+                                Text(source.detail).font(.caption).foregroundStyle(.secondary)
+                            }
                         }
+                        if source == .unison { SettingsBadge(ids: [.unison], settingName: source.title) }
                     }
                 }
                 .onMove { preferences.values.sourceOrder.move(fromOffsets: $0, toOffset: $1) }

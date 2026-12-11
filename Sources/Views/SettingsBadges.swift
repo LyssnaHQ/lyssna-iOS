@@ -1,7 +1,7 @@
 import SwiftUI
 
-enum SettingsBadgeID: String, Hashable {
-    case romanization, translations, rainbow, unison, creatorRomanization
+enum SettingsBadgeID: String, CaseIterable {
+    case romanization, romajiAsWritten, translations, rainbow, unison, creatorRomanization
 
     var revision: Int {
         switch self {
@@ -35,7 +35,7 @@ private final class SettingsBadgeStore: ObservableObject {
         let saved = UserDefaults.standard.data(forKey: Self.key)
         records = saved.flatMap { try? JSONDecoder().decode([String: Record].self, from: $0) } ?? [:]
         let existingInstall = saved != nil || LyssnaPreferences.hasSavedPreferences
-        for id in [SettingsBadgeID.romanization, .translations, .rainbow, .unison, .creatorRomanization] {
+        for id in SettingsBadgeID.allCases {
             if (records[id.rawValue]?.revision ?? 0) < id.revision {
                 records[id.rawValue] = Record(revision: id.revision, expires: existingInstall ? nil : .distantPast)
             }
@@ -52,33 +52,66 @@ private final class SettingsBadgeStore: ObservableObject {
         return record.expires.map { $0 > date } ?? true
     }
 
-    func see(_ id: SettingsBadgeID) {
-        guard let record = records[id.rawValue], record.revision == id.revision, record.expires == nil else { return }
-        records[id.rawValue]?.expires = Date().addingTimeInterval(lifetime)
+    func startCountdown(_ ids: [SettingsBadgeID]) {
+        let incoming = ids.filter { id in
+            records[id.rawValue]?.revision == id.revision && records[id.rawValue]?.expires == nil
+        }
+        guard !incoming.isEmpty else { return }
+        let deadline = Date().addingTimeInterval(lifetime)
+        for id in incoming { records[id.rawValue]?.expires = deadline }
+        save()
+    }
+
+    func deadline(_ id: SettingsBadgeID) -> Date? { records[id.rawValue]?.expires }
+
+    func dismiss(_ ids: [SettingsBadgeID]) {
+        for id in ids where records[id.rawValue]?.revision == id.revision {
+            records[id.rawValue]?.expires = .distantPast
+        }
         save()
     }
 }
 
 struct SettingsBadge: View {
     let ids: [SettingsBadgeID]
-    var seenOnAppear = true
+    var settingName: String? = nil
+    var startOnAppear = false
     @ObservedObject private var store = SettingsBadgeStore.shared
+
+    @MainActor static func startCountdown(_ ids: [SettingsBadgeID]) {
+        SettingsBadgeStore.shared.startCountdown(ids)
+    }
 
     var body: some View {
         TimelineView(.periodic(from: .now, by: 60)) { context in
             let pending = ids.filter { store.isPending($0, at: context.date) }
             if !pending.isEmpty {
-                Text(pending.contains { $0.title == "New" } ? "New" : "Updated")
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(LyssnaColor.accent)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 3)
-                    .background(LyssnaColor.accent.opacity(0.13), in: Capsule())
-                    .fixedSize()
-                    .onAppear {
-                        if seenOnAppear { pending.forEach { store.see($0) } }
-                    }
+                let labels = Set(pending.map(\.title))
+                let title = labels.count > 1 ? "New / Updated" : (labels.first ?? "Updated")
+                if let settingName {
+                    let deadline = pending.compactMap { store.deadline($0) }.min()
+                    Button { store.dismiss(pending) } label: { capsule(title, countdown: deadline != nil) }
+                        .buttonStyle(.borderless)
+                        .accessibilityLabel("\(title). Mark \(settingName) as seen")
+                        .accessibilityHint(deadline.map { "Clears automatically \($0.formatted(date: .abbreviated, time: .shortened))" } ?? "")
+                        .onAppear { if startOnAppear { store.startCountdown(pending) } }
+                } else {
+                    capsule(title, countdown: false)
+                }
             }
         }
+    }
+
+    private func capsule(_ title: String, countdown: Bool) -> some View {
+        HStack(spacing: 3) {
+            Text(title)
+            if countdown { Image(systemName: "clock").accessibilityHidden(true) }
+        }
+        .font(.caption2.weight(.semibold))
+        .foregroundStyle(LyssnaColor.accent)
+        .padding(.horizontal, 6)
+        .padding(.vertical, 3)
+        .background(LyssnaColor.accent.opacity(0.13), in: Capsule())
+        .fixedSize()
     }
 }
