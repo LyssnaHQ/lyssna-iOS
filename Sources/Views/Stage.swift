@@ -780,12 +780,17 @@ private struct StageView: View {
                                 seek(position - lead)
                             }
                         }
-                        LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
-                            SpaceGravityLyrics(document: document, settings: settings,
-                                               position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls,
-                                               spectrum: settings.effects.contains(.pulse) && settings.pulseOpacity > 0 && session.playback.playing
-                                                   ? spectrumSurface : nil)
-                                .modifier(LyricRainbow(frame: frame))
+                        VStack(spacing: 4) {
+                            LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
+                                SpaceGravityLyrics(document: document, settings: settings,
+                                                   position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls,
+                                                   spectrum: settings.effects.contains(.pulse) && settings.pulseOpacity > 0 && session.playback.playing
+                                                       ? spectrumSurface : nil)
+                                    .modifier(LyricRainbow(frame: frame))
+                            }
+                            .frame(maxHeight: .infinity)
+                            SpaceGravityAnnotations(document: document, settings: settings, playback: session.playback,
+                                                    offset: offset, rainbow: rainbowLyrics)
                         }
                     } else {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,

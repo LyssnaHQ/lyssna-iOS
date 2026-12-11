@@ -24,6 +24,60 @@ struct SpaceGravityLyrics: UIViewRepresentable {
     static func dismantleUIView(_ view: KaraokeGravityField, coordinator: ()) { view.stop() }
 }
 
+struct SpaceGravityAnnotations: View {
+    let document: LyricDocument
+    let settings: LyssnaSettings
+    let playback: Playback
+    let offset: TimeInterval
+    let rainbow: Bool
+
+    var body: some View {
+        let readings = settings.effects.contains(.romanization)
+        let translations = settings.effects.contains(.translations)
+        let annotated = document.lines.filter {
+            (readings && !$0.romanization.isEmpty) || (translations && !$0.translation.isEmpty)
+        }
+        if !annotated.isEmpty {
+            LyricPlaybackTimeline(playing: playback.playing, framesPerSecond: min(30, settings.animationFrameRate),
+                                  animatesWhilePaused: rainbow) { frame in
+                let position = playback.time(at: frame) - offset
+                let active = annotated.filter { $0.start <= position && position < $0.vocalEnd }
+                if !active.isEmpty {
+                    VStack(alignment: .leading, spacing: 4) {
+                        ForEach(active) { line in
+                            if readings, !line.romanization.isEmpty {
+                                annotation(line.romanization, words: line.romanizedWords, at: position, label: "Romanization")
+                            }
+                            if translations, !line.translation.isEmpty {
+                                annotation(line.translation, words: line.displayTranslationWords, at: position, label: "Translation")
+                            }
+                        }
+                    }
+                    .font(settings.effectiveInterfaceFont.styled(.callout, size: 16, weight: .medium))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 4)
+                    .modifier(LyricRainbow(frame: rainbow ? frame : nil))
+                }
+            }
+        }
+    }
+
+    private func annotation(_ text: String, words: [LyricWord]?, at position: TimeInterval, label: String) -> some View {
+        var styled = AttributedString(text)
+        if let words, words.contains(where: \.hasTiming) {
+            styled = AttributedString()
+            for word in words {
+                var segment = AttributedString(word.text)
+                segment.foregroundColor = .white.opacity(word.hasTiming && position < word.start ? 0.55 : 1)
+                styled += segment
+            }
+        }
+        return Text(styled)
+            .foregroundStyle(.white)
+            .accessibilityLabel("\(label). \(text)")
+    }
+}
+
 struct GravityAppearance: Equatable {
     enum Alignment { case automatic, leading, trailing }
 
@@ -62,6 +116,7 @@ struct KaraokeSyllableDto: Equatable {
     var startMs: Int
     var endMs: Int
     var isPartOfWord: Bool
+    var singer: Singer?
 }
 
 private func gravityMilliseconds(_ seconds: TimeInterval) -> Int {
@@ -77,10 +132,13 @@ private struct KaraokeLineLayout {
     var isInterlude = false
     var isOppositeAligned = false
     var isBackground = false
+    var singer: Singer = .lead
+    var namedVoices: LyricSectionVoices.Row?
 
     static func prepare(_ lines: [LyricLine], flipDuet: Bool) -> [Self] {
         let duet = lines.contains { !$0.backing && $0.singer == .duet }
         let singers = Dictionary(lines.map { ($0.id, $0.singer) }, uniquingKeysWith: { first, _ in first })
+        let voices = LyricSectionVoices(lines)
         var result = [Self]()
         var priorEnd = 0
         for line in lines {
@@ -93,7 +151,8 @@ private struct KaraokeLineLayout {
             let right = strongRightToLeft(line.text)
             result.append(Self(words: groups(line, start: start, end: end),
                                startMs: start, endMs: end, isRTL: right,
-                               isOppositeAligned: (singer == .duet) != (flipDuet && duet), isBackground: line.backing))
+                               isOppositeAligned: (singer == .duet) != (flipDuet && duet), isBackground: line.backing,
+                               singer: line.singer, namedVoices: voices.rows[line.id]))
             priorEnd = max(priorEnd, end)
         }
         return result
@@ -110,7 +169,7 @@ private struct KaraokeLineLayout {
             }
             let from = gravityMilliseconds(part.start)
             let to = part.hasTiming ? gravityMilliseconds(part.end) : from
-            let syllable = KaraokeSyllableDto(text: text, startMs: from, endMs: to, isPartOfWord: false)
+            let syllable = KaraokeSyllableDto(text: text, startMs: from, endMs: to, isPartOfWord: false, singer: part.singer)
             if separated || part.text.first?.isWhitespace == true {
                 words.append([syllable])
             } else {
@@ -147,6 +206,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         let endMs: Int
         let dot: Bool
         let previous: Int?
+        let marker: UIColor?
     }
     private enum Role: Equatable { case current, next, previous }
     private final class Body {
@@ -263,6 +323,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
         selection = ""
         var ordinal = 0, parent = 0
         var previousLead: Int?
+        let fixedMarker = options.markerRGB.map { UIColor(LyssnaColor.rgb($0)) }
         for (index, line) in layouts.enumerated() {
             var previousBacking: Int?
             if line.isInterlude { previousLead = nil }
@@ -282,9 +343,16 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
                 let start = syllables.first?.startMs ?? line.startMs
                 let end = max(start + 1, syllables.last?.endMs ?? line.endMs)
                 let id = words.count
+                let singer = syllables.first?.singer ?? line.singer
+                let marker: UIColor? = if options.highlighter && !line.isInterlude {
+                    fixedMarker ?? line.namedVoices?.color(for: singer).map { UIColor(LyssnaColor.rgb($0)) }
+                        ?? UIColor(LyssnaColor.singer(singer))
+                } else {
+                    nil
+                }
                 words.append(Word(id: id, line: index, parent: parent, ordinal: lead ? ordinal : nil,
                                   syllables: syllables, startMs: start, endMs: end, dot: line.isInterlude,
-                                  previous: lead ? previousLead : previousBacking))
+                                  previous: lead ? previousLead : previousBacking, marker: marker))
                 if lead {
                     ordinal += 1
                     previousLead = id
@@ -408,9 +476,8 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             body.canvas.alpha = body.roleOpacity * presence
             body.canvas.center = body.position
             body.canvas.transform = CGAffineTransform(rotationAngle: reduced ? 0 : body.angle).scaledBy(x: body.scale, y: body.scale)
-            let marker = options.highlighter && !body.word.dot ? markerColor(for: body) : nil
             body.canvas.update(plan: body.plan, currentMs: currentMs, active: role == .current,
-                               marker: marker, connected: linked.contains(body.word.id),
+                               marker: body.word.marker, connected: linked.contains(body.word.id),
                                onSeek: { [weak self, start = body.word.startMs] in
                 self?.seek(start)
             })
@@ -453,7 +520,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             }
             stroke.fillColor = nil
             stroke.frame = bounds
-            stroke.strokeColor = markerColor(for: origin).withAlphaComponent(0.64).cgColor
+            stroke.strokeColor = origin.word.marker?.withAlphaComponent(0.64).cgColor
             stroke.path = path.cgPath
             stroke.lineWidth = min(first.width, second.width) * options.linkWidth
             stroke.lineJoin = .round
@@ -470,12 +537,6 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
             trailLayers.removeValue(forKey: id)?.removeFromSuperlayer()
             trails.removeValue(forKey: id)
         }
-    }
-
-    private func markerColor(for body: Body) -> UIColor {
-        if let rgb = options.markerRGB { return UIColor(LyssnaColor.rgb(rgb)) }
-        let singer: Singer = layouts[body.word.line].isOppositeAligned ? .duet : .lead
-        return UIColor(LyssnaColor.singer(singer))
     }
 
     private func inkPose(_ body: Body) -> GravityInkTrail.Pose {
@@ -767,7 +828,8 @@ private func gravityWords(_ word: [KaraokeSyllableDto]) -> [[KaraokeSyllableDto]
             let duration = max(1, item.syllable.endMs - item.syllable.startMs)
             let start = item.syllable.startMs + duration * (overlap.location - item.range.location) / max(1, item.range.length)
             let end = item.syllable.startMs + duration * (NSMaxRange(overlap) - item.range.location) / max(1, item.range.length)
-            parts.append(KaraokeSyllableDto(text: fragment, startMs: start, endMs: max(start + 1, end), isPartOfWord: true))
+            parts.append(KaraokeSyllableDto(text: fragment, startMs: start, endMs: max(start + 1, end),
+                                           isPartOfWord: true, singer: item.syllable.singer))
         }
         if !parts.isEmpty { parts[parts.count - 1].isPartOfWord = false; result.append(parts) }
     }
