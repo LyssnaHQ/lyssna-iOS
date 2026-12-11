@@ -15,6 +15,7 @@ import OSLog
     let diagnostics = LyricDiagnostics()
     let creatorCapture = CreatorCapture()
     let autoCapture = CreatorAutoCapture()
+    @ObservationIgnored var creatorClipboard: (text: String, lines: [LyricLine])?
     let preview: Bool
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")

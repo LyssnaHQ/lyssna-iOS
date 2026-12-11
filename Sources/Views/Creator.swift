@@ -19,6 +19,8 @@ struct CreatorScreen: View {
     @State private var timingLanes = CreatorTimingLanes()
     @State private var song: Song?
     @State private var selected: UUID?
+    @State private var selectingLines = false
+    @State private var pickedLines: Set<UUID> = []
     @State private var selectedWord: Int?
     @State private var wordText = ""
     @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
@@ -450,17 +452,45 @@ struct CreatorScreen: View {
 
     private var lineList: some View {
         LyssnaSection("Lines · \(document.lines.count)") {
+            HStack {
+                Button(selectingLines ? "Done selecting" : "Select lines", systemImage: "checkmark.circle") {
+                    selectingLines.toggle()
+                    pickedLines.removeAll()
+                }
+                .disabled(document.lines.isEmpty)
+                Spacer()
+                PasteButton(payloadType: String.self) { values in
+                    if let text = values.first { pasteLines(text) }
+                }
+                .labelStyle(.iconOnly)
+                .accessibilityLabel("Paste lyric lines")
+                Menu("Line actions", systemImage: "ellipsis.circle") {
+                    Button("Copy lines", systemImage: "doc.on.doc", action: copyLines)
+                        .disabled(selected == nil && pickedLines.isEmpty)
+                    if session.creatorClipboard != nil {
+                        Button("Paste copied lyrics", systemImage: "clipboard") {
+                            if let clipboard = session.creatorClipboard { pasteLines(clipboard.text) }
+                        }
+                    }
+                }
+                .labelStyle(.iconOnly)
+            }
+            .buttonStyle(.borderless)
             ForEach(Array(document.lines.enumerated()), id: \.element.id) { index, line in
-                let current = line.id == selected
+                let current = selectingLines ? pickedLines.contains(line.id) : line.id == selected
                 Button {
-                    select(line)
+                    if selectingLines {
+                        if !pickedLines.insert(line.id).inserted { pickedLines.remove(line.id) }
+                    } else { select(line) }
                 } label: {
                     HStack(spacing: 9) {
-                        Text("\(index + 1)")
-                            .font(.caption.monospacedDigit())
-                            .frame(minWidth: 25)
-                            .foregroundStyle(LyssnaSurface.muted)
-                            .accessibilityHidden(true)
+                        Group {
+                            if selectingLines { Image(systemName: current ? "checkmark.circle.fill" : "circle") }
+                            else { Text("\(index + 1)").font(.caption.monospacedDigit()) }
+                        }
+                        .frame(minWidth: 25)
+                        .foregroundStyle(LyssnaSurface.muted)
+                        .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
                             Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
                             if line.backing {
@@ -488,6 +518,9 @@ struct CreatorScreen: View {
                 .buttonStyle(.plain)
                 .accessibilityAddTraits(current ? [.isSelected] : [])
                 .listRowSeparator(.hidden)
+                .contextMenu {
+                    Button("Copy line", systemImage: "doc.on.doc") { copyLines([line]) }
+                }
             }
             .onDelete { offsets in
                 recordEdit()
@@ -503,6 +536,50 @@ struct CreatorScreen: View {
                 changed()
             }
         }
+    }
+
+    private func copyLines() {
+        let lines = document.lines.filter { selectingLines ? pickedLines.contains($0.id) : $0.id == selected }
+        copyLines(lines)
+    }
+
+    private func copyLines(_ lines: [LyricLine]) {
+        let text = lines.map(\.text).joined(separator: "\n")
+        guard !text.stripped.isEmpty else { return }
+        session.creatorClipboard = (text, lines)
+        UIPasteboard.general.string = text
+    }
+
+    private func pasteLines(_ rawText: String) {
+        let remaining = 2_000 - document.lines.count
+        guard remaining > 0, rawText.utf8.count <= 1_000_000 else {
+            notice = "This paste exceeds Creator’s lyric size limit."
+            return
+        }
+        let text = rawText.replacingOccurrences(of: "\r\n", with: "\n").replacingOccurrences(of: "\r", with: "\n")
+        let clipboard = session.creatorClipboard
+        let copies = clipboard?.text == text ? clipboard?.lines ?? [] :
+            text.split(separator: "\n").filter { !$0.allSatisfy(\.isWhitespace) }.map { LyricLine(text: String($0)) }
+        guard !copies.isEmpty else { return }
+        guard copies.count <= remaining else {
+            notice = "Creator can hold up to 2,000 lines."
+            return
+        }
+        let ids = Dictionary(copies.map { ($0.id, UUID()) }, uniquingKeysWith: { first, _ in first })
+        let inserted = copies.map { source in
+            var line = source
+            line.id = ids[source.id] ?? UUID()
+            line.backingFor = source.backingFor.flatMap { ids[$0] }
+            return line
+        }
+        let lastPicked = document.lines.lastIndex { pickedLines.contains($0.id) }
+        let index = (lastPicked ?? selectedIndex).map { $0 + 1 } ?? document.lines.count
+        recordEdit()
+        document.lines.insert(contentsOf: inserted, at: index)
+        pickedLines.removeAll()
+        selectingLines = false
+        select(inserted.first)
+        changed()
     }
 
     private func lineTiming(_ line: LyricLine, index: Int, showDetails: Bool) -> some View {
@@ -1000,6 +1077,19 @@ struct CreatorScreen: View {
 
     private func handleShortcut(_ press: KeyPress) -> KeyPress.Result {
         guard keyboardTiming, !showActions else { return .ignored }
+        if press.phase == .down, press.modifiers == .command {
+            switch press.key.character.lowercased() {
+            case "c": copyLines(); return .handled
+            case "v":
+                if let text = UIPasteboard.general.string { pasteLines(text) }
+                return .handled
+            case "a":
+                selectingLines = true
+                pickedLines = Set(document.lines.map(\.id))
+                return .handled
+            default: break
+            }
+        }
         if press.key == .space, press.modifiers.isEmpty {
             if press.phase == .down, canControl { togglePlayback() }
             return .handled
