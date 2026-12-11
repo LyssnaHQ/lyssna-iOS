@@ -10,6 +10,7 @@
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
++ (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -1732,6 +1733,11 @@ static void installLyssna(void) {
         if (!previousHost && !usesStateRestrictions) return;
         hookStartupBranding();
         hookPlaylistReader();
+        if (usesStateRestrictions) {
+            hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
+                [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];
+            });
+        }
 
         BOOL state = installMethod(NSClassFromString(StatefulPlayer),
             NSSelectorFromString(@"player:stateDidChange:"), "v@:@@", (IMP)playerDidChange, &originalStateChanged);

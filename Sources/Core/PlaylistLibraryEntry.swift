@@ -24,3 +24,30 @@ struct PlaylistLibraryEntry: Identifiable {
         uri.utf8.count <= 256 && uri.wholeMatch(of: #/spotify:user:[^:\s]+:folder:[a-zA-Z0-9_-]+/#) != nil
     }
 }
+
+enum PlaylistLibraryPins {
+    static let key = "Lyssna.playlists.pinnedFolders"
+    private static let titleKey = "Lyssna.playlists.pinnedFolderTitles"
+
+    static func decode(_ value: String) -> Set<String> {
+        Set(value.split(separator: "\n").map(String.init).filter(PlaylistLibraryEntry.isFolderURI))
+    }
+
+    static var current: Set<String> {
+        decode(UserDefaults.standard.string(forKey: key) ?? "")
+    }
+
+    static var titles: [String: String] {
+        UserDefaults.standard.dictionary(forKey: titleKey) as? [String: String] ?? [:]
+    }
+
+    static func remember(_ entries: [PlaylistLibraryEntry]) {
+        let pins = current
+        let saved = titles
+        var updated = saved.filter { pins.contains($0.key) }
+        for folder in entries where folder.isFolder && pins.contains(folder.uri) {
+            updated[folder.uri] = folder.title
+        }
+        if updated != saved { UserDefaults.standard.set(updated, forKey: titleKey) }
+    }
+}

@@ -8,9 +8,9 @@ struct PlaylistLibraryBrowser: View {
     @State private var pending: UUID?
     @State private var notice: String?
     @AppStorage("Lyssna.playlists.showArtwork") private var showArtwork = true
-    @AppStorage("Lyssna.playlists.pinnedFolders") private var storedPins = ""
+    @AppStorage(PlaylistLibraryPins.key) private var storedPins = ""
 
-    private var pins: Set<String> { Set(storedPins.split(separator: "\n").map(String.init)) }
+    private var pins: Set<String> { PlaylistLibraryPins.decode(storedPins) }
     private var orderedEntries: [PlaylistLibraryEntry] {
         entries.filter { pins.contains($0.uri) } + entries.filter { !pins.contains($0.uri) }
     }
@@ -80,6 +80,7 @@ struct PlaylistLibraryBrowser: View {
                     if pinned { updated.remove(entry.uri) }
                     else { updated.insert(entry.uri) }
                     storedPins = updated.sorted().joined(separator: "\n")
+                    PlaylistLibraryPins.remember([entry])
                 }
             }
         }
@@ -96,6 +97,7 @@ struct PlaylistLibraryBrowser: View {
             pending = nil
             var seen = Set<String>()
             entries = result.filter { seen.insert($0.id).inserted }
+            PlaylistLibraryPins.remember(entries)
             if entries.isEmpty { notice = "Spotify returned no playlists or folders here." }
         }) != true {
             pending = nil
