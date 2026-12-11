@@ -17,6 +17,7 @@ struct CreatorAudioTimeline: View {
     let editSegment: (CreatorTimingLanes.Selection, CreatorTimingLanes.Edge, TimeInterval, Bool, Bool) -> Void
 
     @AppStorage("Lyssna.creator.spectrum.zoom") private var defaultZoom = Zoom.track
+    @AppStorage("Lyssna.creator.spectrum.zoomLength") private var defaultZoomLength = 0.0
     @AppStorage("Lyssna.creator.spectrum.voice") private var voice = false
     @AppStorage("Lyssna.creator.spectrum.follow") private var follow = true
     @AppStorage("Lyssna.creator.spectrum.center") private var centered = false
@@ -25,32 +26,43 @@ struct CreatorAudioTimeline: View {
     @AppStorage("Lyssna.creator.spectrum.snapEdits") private var snapEdits = false
     @AppStorage("Lyssna.creator.spectrum.linkEdges") private var linkEdges = true
     @State private var zoom = Zoom.track
+    @State private var customLength: TimeInterval?
     @State private var heldStart: TimeInterval?
     @State private var browseUntil: TimeInterval = 0
     @State private var panOrigin: TimeInterval?
     @State private var panStart: TimeInterval?
     @State private var frozenWindow: ClosedRange<TimeInterval>?
     @State private var detail: Detail?
+    @GestureState private var pinch: Pinch?
 
     private enum Zoom: String, CaseIterable, Codable, Identifiable {
-        case track, wide, medium, close
+        case track, wide, medium, close, custom
 
         var id: Self { self }
         var seconds: TimeInterval? {
             switch self {
-            case .track: nil
+            case .track, .custom: nil
             case .wide: 30
             case .medium: 12
             case .close: 4
             }
         }
-        var label: String { seconds.map { "\(Int($0)) seconds" } ?? "Entire recording" }
+        var label: String {
+            if self == .custom { return "Custom" }
+            return seconds.map { "\(Int($0)) seconds" } ?? "Entire recording"
+        }
     }
 
     private struct SavedViewport: Codable {
         let uri: String
         let zoom: Zoom
         let start: TimeInterval
+        let length: TimeInterval?
+    }
+
+    private struct Pinch {
+        let origin: ClosedRange<TimeInterval>
+        let preview: ClosedRange<TimeInterval>
     }
 
     private static let viewportSettingsKey = "Lyssna.creator.spectrum.trackViewports"
@@ -66,24 +78,28 @@ struct CreatorAudioTimeline: View {
         let audio: AudioAnalysis
     }
 
-    private var length: TimeInterval { min(audio.duration, zoom.seconds ?? audio.duration) }
-    private var viewport: ClosedRange<TimeInterval> {
+    private var minimumLength: TimeInterval { min(0.05, audio.duration) }
+    private var baseLength: TimeInterval { min(audio.duration, customLength ?? zoom.seconds ?? audio.duration) }
+    private var length: TimeInterval { pinch.map { $0.preview.upperBound - $0.preview.lowerBound } ?? baseLength }
+    private var viewport: ClosedRange<TimeInterval> { pinch?.preview ?? committedViewport }
+
+    private var committedViewport: ClosedRange<TimeInterval> {
         let duration = audio.duration
         if let frozenWindow { return frozenWindow }
-        guard length > 0, length < duration else { return 0...duration }
-        let page = floor(position / length) * length
-        let desired = panStart ?? (centered ? position - length / 2 : heldStart ?? page)
+        guard baseLength > 0, baseLength < duration else { return 0...duration }
+        let page = floor(position / baseLength) * baseLength
+        let desired = panStart ?? (centered ? position - baseLength / 2 : heldStart ?? page)
         let start = boundedStart(desired)
-        return start...min(duration, start + length)
+        return start...min(duration, start + baseLength)
     }
 
     private var request: Request? {
-        guard let source = audio.sourceURL, length > 0 else { return nil }
+        guard let source = audio.sourceURL, baseLength > 0 else { return nil }
         let useVoice = voice && spectrumStyle != nil
         guard zoom != .track || useVoice else { return nil }
-        let stride = length / 2
-        let start = floor(viewport.lowerBound / stride) * stride
-        let end = min(audio.duration, start + length + stride)
+        let stride = baseLength / 2
+        let start = floor(committedViewport.lowerBound / stride) * stride
+        let end = min(audio.duration, start + baseLength + stride)
         return Request(source: source, range: start...end, voice: useVoice)
     }
 
@@ -112,12 +128,12 @@ struct CreatorAudioTimeline: View {
                             Color.clear
                                 .contentShape(.rect)
                                 .gesture(SpatialTapGesture().onEnded { event in
-                                    guard let seek, bounds.size.width > 0 else { return }
+                                    guard pinch == nil, let seek, bounds.size.width > 0 else { return }
                                     let fraction = min(1, max(0, event.location.x / bounds.size.width))
                                     seek(view.lowerBound + length * fraction + offset)
                                 })
                                 .simultaneousGesture(DragGesture(minimumDistance: 12).onChanged { event in
-                                    guard length < audio.duration, bounds.size.width > 0,
+                                    guard pinch == nil, length < audio.duration, bounds.size.width > 0,
                                           !centered || seek != nil,
                                           abs(event.translation.width) > abs(event.translation.height) else { return }
                                     let start = panOrigin ?? view.lowerBound
@@ -125,8 +141,9 @@ struct CreatorAudioTimeline: View {
                                     panStart = boundedStart(start - length * event.translation.width / bounds.size.width)
                                 }.onEnded { _ in
                                     defer { panOrigin = nil; panStart = nil }
-                                    if let panStart { browse(to: panStart) }
+                                    if pinch == nil, let panStart { browse(to: panStart) }
                                 })
+                                .simultaneousGesture(magnify)
                         }
                         .accessibilityHidden(true)
                     }
@@ -153,8 +170,12 @@ struct CreatorAudioTimeline: View {
                     .disabled(view.upperBound >= audio.duration || (centered && seek == nil))
                 Menu("Audio view", systemImage: "waveform") {
                     Picker("Zoom", selection: Binding(get: { zoom }, set: changeZoom)) {
-                        ForEach(Zoom.allCases) { Text($0.label).tag($0) }
+                        ForEach(Zoom.allCases.filter { $0 != .custom || zoom == .custom }) { Text($0.label).tag($0) }
                     }
+                    Button("Zoom In", systemImage: "plus.magnifyingglass") { zoomBy(1.25) }
+                        .disabled(baseLength <= minimumLength)
+                    Button("Zoom Out", systemImage: "minus.magnifyingglass") { zoomBy(1 / 1.25) }
+                        .disabled(baseLength >= audio.duration)
                     Toggle("Follow playback", isOn: $follow)
                     Toggle("Center playhead", isOn: $centered)
                     if spectrumStyle != nil { Toggle("Voice view", isOn: $voice) }
@@ -179,7 +200,7 @@ struct CreatorAudioTimeline: View {
             .buttonStyle(.borderless)
         }
         .onAppear { restoreViewport() }
-        .onDisappear { rememberViewport(start: viewport.lowerBound) }
+        .onDisappear { rememberViewport(start: committedViewport.lowerBound) }
         .onChange(of: follow) { _, enabled in
             heldStart = enabled ? nil : (heldStart ?? viewport.lowerBound)
             if !enabled { centered = false }
@@ -191,7 +212,7 @@ struct CreatorAudioTimeline: View {
             }
         }
         .onChange(of: position) { _, current in
-            if follow, !centered, audio.playing, heldStart != nil, panStart == nil,
+            if follow, !centered, audio.playing, heldStart != nil, panStart == nil, pinch == nil,
                ProcessInfo.processInfo.systemUptime >= browseUntil, !viewport.contains(current) {
                 heldStart = nil
             }
@@ -236,16 +257,64 @@ struct CreatorAudioTimeline: View {
     }
 
     private func boundedStart(_ start: TimeInterval) -> TimeInterval {
-        min(max(0, start), max(0, audio.duration - length))
+        min(max(0, start), max(0, audio.duration - baseLength))
     }
 
     private func changeZoom(_ next: Zoom) {
+        guard next != .custom else { return }
         let center = centered || (follow && heldStart == nil)
             ? position
-            : viewport.lowerBound + length / 2
+            : committedViewport.lowerBound + baseLength / 2
+        customLength = nil
         zoom = next
         defaultZoom = next
-        let start = boundedStart(center - length / 2)
+        holdZoom(at: boundedStart(center - baseLength / 2))
+    }
+
+    private var magnify: some Gesture {
+        MagnifyGesture()
+            .updating($pinch) { value, state, _ in
+                guard baseLength > 0, frozenWindow == nil else { return }
+                let origin = state?.origin ?? committedViewport
+                state = Pinch(origin: origin, preview: zoomed(origin, scale: value.magnification, anchor: value.startAnchor.x))
+            }
+            .onEnded { value in
+                guard baseLength > 0, frozenWindow == nil else { return }
+                let target = zoomed(pinch?.origin ?? committedViewport, scale: value.magnification, anchor: value.startAnchor.x)
+                panOrigin = nil
+                panStart = nil
+                commitZoom(target)
+            }
+    }
+
+    private func zoomBy(_ scale: Double) {
+        commitZoom(zoomed(committedViewport, scale: scale, anchor: 0.5))
+    }
+
+    private func zoomed(_ viewport: ClosedRange<TimeInterval>, scale: Double, anchor: Double) -> ClosedRange<TimeInterval> {
+        let length = viewport.upperBound - viewport.lowerBound
+        let span = min(audio.duration, max(minimumLength, length / max(0.001, scale)))
+        let fraction = min(1, max(0, anchor))
+        let start = centered ? position - span / 2 : viewport.lowerBound + fraction * (length - span)
+        let low = min(max(0, start), max(0, audio.duration - span))
+        return low...min(audio.duration, low + span)
+    }
+
+    private func commitZoom(_ target: ClosedRange<TimeInterval>) {
+        let span = target.upperBound - target.lowerBound
+        if span >= audio.duration {
+            zoom = .track
+            customLength = nil
+        } else {
+            zoom = .custom
+            customLength = span
+            defaultZoomLength = span
+        }
+        defaultZoom = zoom
+        holdZoom(at: target.lowerBound)
+    }
+
+    private func holdZoom(at start: TimeInterval) {
         if !centered {
             heldStart = start
             browseUntil = ProcessInfo.processInfo.systemUptime + 5
@@ -256,6 +325,11 @@ struct CreatorAudioTimeline: View {
     private func restoreViewport() {
         let saved = trackURI.flatMap { id in Self.savedViewports().first { $0.uri == id } }
         zoom = saved?.zoom ?? defaultZoom
+        let savedLength = saved?.length ?? defaultZoomLength
+        customLength = zoom == .custom && savedLength.isFinite && savedLength > 0
+            ? max(0.05, savedLength)
+            : nil
+        if zoom == .custom, customLength == nil { zoom = .track }
         heldStart = saved.flatMap { $0.start.isFinite ? boundedStart($0.start - offset) : nil }
         if !follow, heldStart == nil { heldStart = viewport.lowerBound }
         browseUntil = ProcessInfo.processInfo.systemUptime + 5
@@ -264,7 +338,7 @@ struct CreatorAudioTimeline: View {
     private func rememberViewport(start: TimeInterval) {
         guard let trackURI, audio.duration > 0, (start + offset).isFinite else { return }
         let recent = Self.savedViewports().filter { $0.uri != trackURI }.prefix(199)
-        let entries = [SavedViewport(uri: trackURI, zoom: zoom, start: start + offset)] + recent
+        let entries = [SavedViewport(uri: trackURI, zoom: zoom, start: start + offset, length: customLength)] + recent
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: Self.viewportSettingsKey)
         }
