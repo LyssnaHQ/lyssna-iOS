@@ -198,10 +198,15 @@ struct LyricDocument: Codable, Equatable, Sendable {
         guard timing == .text, !instrumental, !lines.isEmpty, (1...3_600).contains(duration) else { return self }
         var copy = prepared(for: duration)
         guard !copy.lines.isEmpty else { return self }
-        let stride = duration / Double(copy.lines.count)
+        let weights = copy.lines.map { line in
+            max(1, EstimatedLyricTiming.tokens(line.text).reduce(0.0) { $0 + $1.weight + $1.gap })
+        }
+        let unit = duration / weights.reduce(0, +)
+        var time = 0.0
         for index in copy.lines.indices {
-            copy.lines[index].start = stride * Double(index)
-            copy.lines[index].end = stride * Double(index + 1)
+            copy.lines[index].start = time
+            time += weights[index] * unit
+            copy.lines[index].end = min(duration, time)
             copy.lines[index].words = []
             copy.lines[index].romanizedWords = nil
         }
@@ -215,14 +220,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
         var copy = timing == .text ? estimatingLines(duration: duration) : prepared(for: duration)
         guard copy.timing == .line, !copy.lines.isEmpty else { return self }
         for index in copy.lines.indices {
-            let line = copy.lines[index]
-            let words = line.text.split(whereSeparator: \.isWhitespace)
-            guard !words.isEmpty else { continue }
-            let step = (line.end - line.start) / Double(words.count)
-            copy.lines[index].words = words.enumerated().map { index, word in
-                LyricWord(text: (index == 0 ? "" : " ") + word, start: line.start + step * Double(index),
-                          end: line.start + step * Double(index + 1))
-            }
+            copy.lines[index].words = EstimatedLyricTiming.words(for: copy.lines[index])
         }
         copy.timing = .word
         copy.estimated = true

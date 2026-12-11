@@ -30,6 +30,10 @@ import OSLog
             onlineTranslationTask?.cancel()
             onlineTranslationTask = nil
             onlineReadings = nil
+            estimateTask?.cancel()
+            estimateTask = nil
+            estimateRequest = nil
+            refinedTiming = nil
         }
     }
     private(set) var state: LyricsState = .noSong
@@ -54,11 +58,22 @@ import OSLog
     private var romanized: (asWritten: Bool, readings: [LyricRomanizer.Reading?]?)?
     @ObservationIgnored private var onlineTranslationTask: Task<Void, Never>?
     private var onlineReadings: (language: String, lines: [String: String])?
+    @ObservationIgnored private var estimateTask: Task<Void, Never>?
+    @ObservationIgnored private var estimateRequest: EstimateRequest?
+    private var refinedTiming: (request: EstimateRequest, words: [UUID: [LyricWord]])?
+
+    private struct EstimateRequest: Equatable {
+        let uri: String
+        let duration: TimeInterval
+        let offset: TimeInterval
+        let savedRevision: Int
+    }
 
     private struct Presentation: Equatable {
         var duration: TimeInterval
         var estimateLines: Bool
         var estimateWords: Bool
+        var estimateRequest: EstimateRequest?
         var onlineLanguage: String?
         var wording: LyricWording
     }
@@ -172,9 +187,14 @@ import OSLog
         guard var document else { return nil }
         let reviewing = reviewingLyrics(settings)
         let translateOnline = settings.onlineLyricTranslations && settings.translationMode != .off && !reviewing
+        let estimateWords = !reviewing && settings.estimateWords
+        let timingRequest = estimateWords && !preview && document.timing != .word && !document.instrumental
+            ? playback.song.map { EstimateRequest(uri: $0.uri, duration: $0.duration, offset: offset + document.offset,
+                                                 savedRevision: autoCapture.savedRevision) }
+            : nil
         let presentation = Presentation(duration: playback.song?.duration ?? 0,
                                         estimateLines: !reviewing && settings.estimatePlainLines,
-                                        estimateWords: !reviewing && settings.estimateWords,
+                                        estimateWords: estimateWords, estimateRequest: timingRequest,
                                         onlineLanguage: translateOnline ? OnlineLyricTranslation.language : nil,
                                         wording: LyricWording(filter: reviewing ? .original : settings.wordCase,
                                                               romanization: settings.romanizationMode,
@@ -182,6 +202,7 @@ import OSLog
                                                               romajiAsWritten: settings.romajiAsWritten))
         let engineReadings = displayReadings(for: document, settings: settings)
         let translations = onlineTranslations(for: document, language: presentation.onlineLanguage)
+        let refined = refinedTiming.flatMap { $0.request == timingRequest ? $0.words : nil }
         if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
         if !translations.isEmpty {
             for index in document.lines.indices where document.lines[index].translation.stripped.isEmpty {
@@ -191,12 +212,36 @@ import OSLog
         }
         if presentation.estimateWords {
             document = document.estimatingWords(duration: presentation.duration)
+            if let timingRequest, let song = playback.song, song.uri == timingRequest.uri {
+                if let refined {
+                    for index in document.lines.indices {
+                        if let words = refined[document.lines[index].id] { document.lines[index].words = words }
+                    }
+                } else if estimateRequest != timingRequest {
+                    refineEstimatedTiming(document.lines, song: song, request: timingRequest)
+                }
+            }
         } else if presentation.estimateLines {
             document = document.estimatingLines(duration: presentation.duration)
         }
         presentation.wording.apply(to: &document, engineReadings: engineReadings)
         preparedLyrics = (presentation, document)
         return document
+    }
+
+    private func refineEstimatedTiming(_ lines: [LyricLine], song: Song, request: EstimateRequest) {
+        estimateTask?.cancel()
+        estimateRequest = request
+        estimateTask = Task {
+            let worker = Task.detached(priority: .utility) {
+                EstimatedLyricTiming.refine(lines, for: song, offset: request.offset)
+            }
+            let words = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+            guard !Task.isCancelled else { return }
+            estimateTask = nil
+            preparedLyrics = nil
+            refinedTiming = (request, words)
+        }
     }
 
     private func onlineTranslations(for document: LyricDocument, language: String?) -> [String: String] {
