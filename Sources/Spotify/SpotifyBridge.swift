@@ -42,6 +42,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.playTrack = play
     }
 
+    @objc(bindDJPrompt:)
+    static func bindDJPrompt(_ send: @escaping (String, String) -> Bool) {
+        session.playback.promptDJ = send
+    }
+
     @objc(receiveTrack:position:rate:queue:context:)
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],
                              context: [String: Any]) {
@@ -59,7 +64,8 @@ final class LyssnaSpotifyBridge: NSObject {
                                  queue: queue.compactMap(song), narrating: narrating,
                                  djActive: context["dj"] as? Bool ?? false, canJumpDJ: context["jump"] as? Bool ?? false,
                                  playbackID: context["playback"] as? String, hostOptions: options,
-                                 playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI))
+                                 playlistURI: (context["playlist"] as? String).flatMap(PlaylistTrack.playlistURI),
+                                 djPromptSession: context["djPromptSession"] as? String)
     }
 
     @objc(openSettings:from:)

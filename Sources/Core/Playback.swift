@@ -35,12 +35,14 @@ enum HostAction: String {
     private(set) var narrating = false
     private(set) var djActive = false
     private(set) var canJumpDJ = false
+    private(set) var djPromptSession: String?
     private(set) var hostOptions: HostPlaybackOptions?
     private(set) var playlistURI: String?
     @ObservationIgnored var loadPlaylist: ((String, @escaping ([PlaylistTrack]) -> Void) -> Bool)?
     @ObservationIgnored var loadPlaylistLibrary: ((String, @escaping ([PlaylistLibraryEntry]) -> Void) -> Bool)?
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
+    @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
     private(set) var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0
@@ -60,13 +62,14 @@ enum HostAction: String {
 
     func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
                  narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil,
-                 hostOptions: HostPlaybackOptions? = nil, playlistURI: String? = nil) {
+                 hostOptions: HostPlaybackOptions? = nil, playlistURI: String? = nil, djPromptSession: String? = nil) {
         let now = ProcessInfo.processInfo.systemUptime
         let changed = self.song?.id != song?.id
         let current = self.time(at: now)
         if self.narrating != narrating { self.narrating = narrating }
         if self.djActive != djActive { self.djActive = djActive }
         if self.canJumpDJ != canJumpDJ { self.canJumpDJ = canJumpDJ }
+        if self.djPromptSession != djPromptSession { self.djPromptSession = djPromptSession }
         if self.hostOptions != hostOptions { self.hostOptions = hostOptions }
         if self.playlistURI != playlistURI { self.playlistURI = playlistURI }
         if changed { hostPlaybackID = playbackID }

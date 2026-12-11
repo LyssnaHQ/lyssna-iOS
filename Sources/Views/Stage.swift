@@ -5,7 +5,7 @@ enum LyssnaScreen {
 }
 
 enum StageSheet: String, Identifiable {
-    case settings, files, creator, track
+    case settings, files, creator, track, djPrompt
 
     var id: Self { self }
 }
@@ -51,6 +51,7 @@ struct LyssnaRoot: View {
                         case .files: LyricFilesScreen(session: session)
                         case .creator: CreatorSheet(session: session)
                         case .track: TrackScreen(session: session, hostActions: hostActions)
+                        case .djPrompt: DJPromptScreen(playback: session.playback)
                         }
                     }
             case .settings:
@@ -300,6 +301,9 @@ private struct StageView: View {
                 Button("Track details", systemImage: "music.note") { show(.track) }.disabled(song == nil)
                 Button("Load lyrics", systemImage: "doc.badge.plus") { show(.files) }
                 Button("TTML Creator", systemImage: "square.and.pencil") { show(.creator) }.disabled(song == nil)
+                if session.playback.djPromptSession != nil {
+                    Button("Ask DJ", systemImage: "waveform") { show(.djPrompt) }
+                }
                 if session.playback.djActive, let askDJ = hostActions[.dj] {
                     Button("Ask Spotify DJ", systemImage: "waveform", action: askDJ)
                 }

@@ -12,6 +12,7 @@
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
++ (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -429,12 +430,25 @@ static BOOL seekPlayback(double seconds) {
 
 static BOOL isDJContext(id state);
 
-static NSString *advertisedDJJump(id state) {
-    if (!state || !isDJContext(state)) return nil;
+static BOOL advertisesDJSignal(id state, NSString *signal) {
+    if (!state || !isDJContext(state)) return NO;
     id signals = readObject(state, NSSelectorFromString(@"signals"));
-    if ([signals isKindOfClass:NSArray.class] && [signals containsObject:@"jump"]) return @"jump";
-    if ([signals isKindOfClass:NSSet.class] && [signals containsObject:@"jump"]) return @"jump";
-    return nil;
+    return ([signals isKindOfClass:NSArray.class] || [signals isKindOfClass:NSSet.class]) &&
+        [signals containsObject:signal];
+}
+
+static NSString *promptSession(id state) {
+    if (!advertisesDJSignal(state, @"prompt")) return nil;
+    NSString *session = stringValue(readObject(state, NSSelectorFromString(@"sessionID")));
+    return session.length ? session : stringValue(readObject(state, NSSelectorFromString(@"contextURI")));
+}
+
+static BOOL sendDJSignal(id player, NSString *signal, NSString *parameters) {
+    SEL selector = NSSelectorFromString(@"signal:parameters:options:loggingParams:");
+    IMP implementation = checkedImplementation(player, selector, "@@:@@@@");
+    if (!implementation) return NO;
+    ((id (*)(id, SEL, id, id, id, id))implementation)(player, selector, signal, parameters, nil, nil);
+    return YES;
 }
 
 static BOOL canCycleRepeat(id state, id options) {
@@ -471,12 +485,7 @@ static BOOL changePlaybackOption(NSString *command) {
 static BOOL sendPlaybackCommand(NSString *name) {
     if ([name isEqualToString:@"jumpDJ"]) {
         id player = activePlayer;
-        NSString *jump = advertisedDJJump(controlledState(player));
-        SEL selector = NSSelectorFromString(@"signal:parameters:options:loggingParams:");
-        IMP implementation = checkedImplementation(player, selector, "@@:@@@@");
-        if (!jump || !implementation) return NO;
-        ((id (*)(id, SEL, id, id, id, id))implementation)(player, selector, jump, nil, nil, nil);
-        return YES;
+        return advertisesDJSignal(controlledState(player), @"jump") && sendDJSignal(player, @"jump", nil);
     }
     if ([name isEqualToString:@"toggleShuffle"] || [name isEqualToString:@"cycleRepeat"]) return changePlaybackOption(name);
     if (usesStateRestrictions) {
@@ -535,6 +544,11 @@ static void bindPlayback(void) {
         }];
         [LyssnaSpotifyBridge bindTrackPlayback:^BOOL(NSString *uri) {
             return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0);
+        }];
+        [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
+            id player = activePlayer;
+            return session.length && parameters.length && [promptSession(controlledState(player)) isEqualToString:session] &&
+                sendDJSignal(player, @"prompt", parameters);
         }];
     });
 }
@@ -599,7 +613,8 @@ static void publishPlayback(id state) {
 
     bindPlayback();
     NSMutableDictionary *context = [@{@"narrating": @(narrating), @"dj": @(narrating || isDJContext(state)),
-                                      @"jump": @(advertisedDJJump(state) != nil)} mutableCopy];
+                                      @"jump": @(advertisesDJSignal(state, @"jump"))} mutableCopy];
+    if (usesStateRestrictions) setText(context, @"djPromptSession", promptSession(state));
     id options = readObject(state, NSSelectorFromString(@"options"));
     if (currentTrack && options) {
         BOOL repeatTrack = readFlag(options, NSSelectorFromString(@"repeatingTrack"), NO);
