@@ -807,9 +807,9 @@ private struct LyricFilesView: View {
                 }
                 if submitting { ProgressView("Submitting lyrics") }
             } header: {
-                Text("TTML, XML and LRC")
+                Text("Lyric files")
             } footer: {
-                Text("Also supports Lyssna for Windows lyric JSON. Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
+                Text("Supports TTML, XML, LRC, QRC, YRC, LYS, ESLyric and Lyssna for Windows JSON. Bulk load matches a Spotify track ID, ISRC, or song name in your queue.")
             }
             if !unassigned.isEmpty {
                 LyssnaSection("Unmatched files") {
@@ -850,7 +850,8 @@ private struct LyricFilesView: View {
                             Button("Export original file", systemImage: "doc") {
                                 let file = URL(fileURLWithPath: record.filename)
                                 exportName = file.deletingPathExtension().lastPathComponent
-                                exportType = UTType(filenameExtension: file.pathExtension) ?? .data
+                                let format = TimedLyricFormat(rawValue: file.pathExtension.lowercased())
+                                exportType = format?.contentType ?? UTType(filenameExtension: file.pathExtension) ?? .data
                                 export = LyssnaFile(record.fileData)
                                 exporting = true
                             }

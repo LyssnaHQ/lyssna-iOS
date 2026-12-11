@@ -26,7 +26,8 @@ struct SavedLyrics: Codable, Equatable, Identifiable {
     var id: String { song.uri }
 
     var filename: String {
-        if original != nil, ["ttml", "xml", "lrc", "json"].contains(URL(fileURLWithPath: name).pathExtension.lowercased()) {
+        let extensionName = URL(fileURLWithPath: name).pathExtension.lowercased()
+        if original != nil, ["ttml", "xml", "json"].contains(extensionName) || TimedLyricFormat(rawValue: extensionName) != nil {
             return name
         }
         let title = song.displayName.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
