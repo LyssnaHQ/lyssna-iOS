@@ -74,6 +74,7 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
     private var startOffset: TimeInterval = 0
     private var startClock: TimeInterval = 0
     private var discardOnStart = false
+    @ObservationIgnored private var spectrum: CreatorLiveSpectrum?
 
     var available: Bool { RPScreenRecorder.shared().isAvailable }
     var isActive: Bool { phase != .idle }
@@ -86,7 +87,9 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
         }
         guard position() != nil else { throw LyricsServiceError.unavailable("Start Spotify playback before recording.") }
         let writer = TakeWriter()
+        let spectrum = CreatorLiveSpectrum()
         self.writer = writer
+        self.spectrum = spectrum
         self.song = song
         failure = nil
         phase = .starting
@@ -103,7 +106,9 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
                             self?.failure = message
                         }
                     } else if kind == .audioApp {
-                        writer.append(buffer)
+                        let time = ProcessInfo.processInfo.systemUptime
+                        writer.append(buffer, receivedAt: time)
+                        spectrum.receive(buffer, at: time)
                     }
                 }, completionHandler: { error in
                     if let error { started.resume(throwing: error) }
@@ -132,6 +137,33 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
         guard phase == .recording else { return true }
         let elapsed = ProcessInfo.processInfo.systemUptime - startClock
         return elapsed < 2_700 && abs(startOffset + elapsed - position) < 0.8
+    }
+
+    func liveFrames() -> [CreatorLiveSpectrum.Frame] {
+        guard phase == .recording, let spectrum else { return [] }
+        return spectrum.snapshot().compactMap { frame in
+            guard frame.time >= startClock else { return nil }
+            return .init(time: startOffset + frame.time - startClock, peak: frame.peak, bands: frame.bands, voice: frame.voice)
+        }
+    }
+
+    func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance) -> TimeInterval? {
+        guard settings.softness < 100 else { return nil }
+        let frames = liveFrames().filter { abs($0.time - target) <= 0.16 }
+        let direction = ending ? -1.0 : 1.0
+        let precision = 0.1 + 0.4 * settings.accuracy / 100
+        let strength = 1 - settings.softness / 100
+        func energy(_ frame: CreatorLiveSpectrum.Frame) -> Double {
+            Double(frame.voice.prefix(30).reduce(0, +)) / 30
+        }
+        let edges = zip(frames, frames.dropFirst()).compactMap { before, after -> (time: TimeInterval, score: Double)? in
+            guard after.time - before.time <= 0.12 else { return nil }
+            let time = (before.time + after.time) / 2
+            let score = direction * (energy(after) - energy(before)) - abs(time - target) * 120 * precision
+            return score > 2 ? (time, score) : nil
+        }
+        guard let best = edges.max(by: { $0.score < $1.score }) else { return nil }
+        return max(0, target + (best.time - target) * strength)
     }
 
     func finish() async throws -> CreatorTake? {
@@ -168,6 +200,7 @@ struct CreatorTake: Equatable, Identifiable, Sendable {
     private func reset() {
         writer = nil
         song = nil
+        spectrum = nil
         phase = .idle
         discardOnStart = false
     }

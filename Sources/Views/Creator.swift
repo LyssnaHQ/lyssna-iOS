@@ -110,6 +110,9 @@ struct CreatorScreen: View {
         return matchesHost ? session.playback.elapsed : 0
     }
     private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
+    private var canMark: Bool {
+        canControl || (capture.phase == .recording && matchesHost && session.playback.playing)
+    }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
     private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true) -> TimeInterval {
         let rate = useLocalAudio ? Double(audio.rate) : session.playback.rate
@@ -124,6 +127,9 @@ struct CreatorScreen: View {
         case .spectrum where useLocalAudio:
             let corrected = audio.assistedTime(position - audioOffset, ending: boundary == .end, settings: timingAssistance)
             return max(0, (corrected.map { $0 + audioOffset } ?? position) - document.offset)
+        case .spectrum where capture.phase == .recording:
+            let corrected = capture.assistedTime(position, ending: boundary == .end, settings: timingAssistance)
+            return max(0, (corrected ?? position) - document.offset)
         default:
             return max(0, position - document.offset)
         }
@@ -499,10 +505,10 @@ struct CreatorScreen: View {
             if showDetails { lineDetails(line) }
             HStack {
                 Button("Mark start", systemImage: "flag") { markStart() }
-                    .disabled(!canControl)
+                    .disabled(!canMark)
                 Spacer()
                 Button("Mark end", systemImage: "flag.checkered") { markEnd() }
-                    .disabled(!canControl)
+                    .disabled(!canMark)
             }
             .buttonStyle(.borderless)
             timestamp("Start", field: .lineStart, value: lineTime(line, .start))
@@ -622,11 +628,11 @@ struct CreatorScreen: View {
                 Button("Start at playhead", systemImage: "flag") {
                     editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime(.start), exact: true)
                 }
-                .disabled(!canControl)
+                .disabled(!canMark)
                 Button("End at playhead", systemImage: "flag.checkered") {
                     editWordTime(line.id, index: index, boundary: .end, value: markedLyricTime(.end), exact: true)
                 }
-                .disabled(!canControl)
+                .disabled(!canMark)
                 Button("Clear piece timing", systemImage: "eraser", role: .destructive) {
                     clearWordTimes(line.id, index: index)
                 }
@@ -653,7 +659,7 @@ struct CreatorScreen: View {
                 Spacer(minLength: 10)
                 Button("Mark", systemImage: "metronome") { markWord(line.id) }
                     .buttonStyle(LyssnaButtonStyle(primary: true))
-                    .disabled(!canControl)
+                    .disabled(!canMark)
             } else {
                 Label("All pieces timed", systemImage: "checkmark.circle")
                     .font(.subheadline)
@@ -813,11 +819,16 @@ struct CreatorScreen: View {
     }
 
     private var playbackTimeline: some View {
-        let style = spectrogram && useLocalAudio ? spectrumPreferences.style : nil
+        let style = (spectrogram && useLocalAudio) || capture.phase == .recording ? spectrumPreferences.style : nil
         return TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
             let time = scrub ?? elapsed
             VStack(spacing: 4) {
-                if useLocalAudio, audio.loaded {
+                if capture.phase == .recording, matchesHost, let style {
+                    CreatorLiveSpectrumView(capture: capture, position: time, style: style, beat: editorBeat,
+                                            subdivision: beatDivision, lanes: timingLanes,
+                                            selection: selected.map { .init(line: $0, word: selectedWord) },
+                                            lyricOffset: document.offset, selectSegment: selectTimingSegment)
+                } else if useLocalAudio, audio.loaded {
                     CreatorAudioTimeline(audio: audio, position: time - audioOffset, offset: audioOffset,
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
                                          seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
@@ -862,7 +873,7 @@ struct CreatorScreen: View {
         CreatorTempoControls(audio: audio, elapsed: { elapsed }, playing: live, audioOffset: activeTake?.offset ?? 0,
                              sourceVersion: audio.sourceVersion &+ audioSeekRevision, beat: $editorBeat,
                              subdivision: $beatDivision, click: $metronomeEnabled)
-        CreatorTimingControls(localAudio: useLocalAudio, hasBeat: editorBeat != nil,
+        CreatorTimingControls(localAudio: useLocalAudio || capture.phase == .recording, hasBeat: editorBeat != nil,
                               mode: $timingMode, settings: $timingAssistance)
         LabeledContent("Tap offset (ms)") {
             TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
@@ -945,7 +956,7 @@ struct CreatorScreen: View {
         case .clear:
             if let word, press.phase == .down { clearWordTimes(line.id, index: word) }
         case .start, .end, .next:
-            guard canControl, press.phase == .down else { return }
+            guard canMark, press.phase == .down else { return }
             let boundary: Boundary = action == .start ? .start : .end
             let assisted = !press.modifiers.contains(.shift)
             guard let word else {

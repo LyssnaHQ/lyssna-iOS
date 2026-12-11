@@ -187,14 +187,7 @@ struct AudioAnalysis: Sendable {
         else { return nil }
 
         let rate = file.processingFormat.sampleRate
-        let upper = min(voice ? 8_000 : 20_000, rate / 2)
-        let lower = min(voice ? 80.0 : 40.0, upper)
-        let melBase = voice ? 700.0 : 0
-        let frequencies = (0..<rows).map { index in
-            (lower + melBase) * pow((upper + melBase) / (lower + melBase), Double(index) / Double(rows - 1)) - melBase
-        }
-        let coefficients = frequencies.map { Float(2 * cos(2 * .pi * $0 / rate)) }
-        let window = (0..<sampleCount).map { Float(0.5 - 0.5 * cos(2 * .pi * Double($0) / Double(sampleCount - 1))) }
+        let spectrum = CreatorSpectrumBandPlan(rate: rate, frames: sampleCount, rows: rows, voice: voice)
         let fileDuration = Double(file.length) / rate
         let low = min(max(0, range?.lowerBound ?? 0), fileDuration)
         let high = min(max(low, range?.upperBound ?? fileDuration), fileDuration)
@@ -228,25 +221,15 @@ struct AudioAnalysis: Sendable {
                 for channel in 0..<channelCount { average += channels[channel][start + index] }
                 let amplitude = average / Float(channelCount)
                 peak = max(peak, abs(amplitude))
-                return amplitude * window[index]
+                return amplitude
             }
             peaks.append(min(1, peak))
-            let energy = coefficients.map { coefficient in
-                var last: Float = 0
-                var previous: Float = 0
-                for sample in samples {
-                    let next = sample + coefficient * last - previous
-                    previous = last
-                    last = next
-                }
-                let power = max(0, last * last + previous * previous - coefficient * previous * last)
-                return power / (Float(sampleCount * sampleCount) / 16)
-            }
+            let energy = spectrum.power(samples)
             let prior = history
             bands.append(energy.enumerated().map { index, power in
                 guard voice else { return 10 * log10(max(power, 0.000_000_001)) }
                 let background = prior.count >= 3 ? prior.map { $0[index] }.sorted()[2] * 0.8 : 0
-                let tilt = Float(max(1, frequencies[index] / 500))
+                let tilt = Float(max(1, spectrum.frequencies[index] / 500))
                 return 10 * log10(max(max(power * 0.12, power - background) * tilt, 0.000_000_001))
             })
             if historyLength > 0 {
