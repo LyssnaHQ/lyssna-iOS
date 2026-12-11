@@ -55,6 +55,28 @@ struct LyricDraft: Codable, Equatable, Identifiable {
     let updatedAt: Date
 }
 
+struct CreatorDraftSong: Identifiable, Sendable {
+    let id: String
+    let song: Song?
+    let title: String
+    let updatedAt: Date
+}
+
+private struct CreatorDraftFile: Codable, Equatable {
+    var song: Song?
+    var current: LyricDraft
+    var versions: [LyricDraft]
+
+    var drafts: [LyricDraft] { [current] + versions.filter { $0.id != current.id } }
+
+    static func decode(_ data: Data) throws -> Self? {
+        let decoder = JSONDecoder()
+        if let file = try? decoder.decode(Self.self, from: data) { return file }
+        let drafts = try decoder.decode([LyricDraft].self, from: data)
+        return drafts.first.map { Self(current: $0, versions: Array(drafts.dropFirst())) }
+    }
+}
+
 struct BulkImportIssue: Identifiable {
     let id = UUID()
     let name: String
@@ -112,7 +134,7 @@ final class LyricLibrary: ObservableObject {
     private var persistent: [String: SavedLyrics]
     private var session = [String: LyricDocument]()
     private var temporary: (id: String, document: LyricDocument)?
-    private var draftCache = [String: [LyricDraft]]()
+    private var draftCache = [String: CreatorDraftFile]()
 
     init(directory: URL = URL.applicationSupportDirectory.appending(path: "Lyssna", directoryHint: .isDirectory)) {
         self.directory = directory
@@ -241,14 +263,37 @@ final class LyricLibrary: ObservableObject {
         revision &+= 1
     }
 
-    func saveDraft(_ document: LyricDocument, for song: Song) throws {
-        var versions = try readDrafts(for: song)
-        guard versions.first?.document != document else { return }
-        versions.insert(LyricDraft(id: UUID(), document: document, updatedAt: Date()), at: 0)
-        try writeDrafts(Array(versions.prefix(16)), for: song)
+    func saveDraft(_ document: LyricDocument, for song: Song, checkpoint: Bool = false) throws {
+        let id = Self.draftID(song.uri)
+        let existing = try readDraftFile(id)
+        let now = Date()
+        let current = existing.map(\.current).flatMap { $0.document == document ? $0 : nil } ??
+            LyricDraft(id: UUID(), document: document, updatedAt: now)
+        var file = CreatorDraftFile(song: song, current: current, versions: existing?.versions ?? [])
+        let due = file.versions.first.map { now.timeIntervalSince($0.updatedAt) >= 600 } ?? true
+        if (checkpoint || due), file.versions.first?.document != document {
+            file.versions.insert(current, at: 0)
+            file.versions = Array(file.versions.prefix(10))
+        }
+        if existing != file { try writeDraftFile(file, id: id) }
     }
 
-    func drafts(for song: Song) -> [LyricDraft] { (try? readDrafts(for: song)) ?? [] }
+    func drafts(for song: Song) -> [LyricDraft] { (try? readDraftFile(Self.draftID(song.uri)))?.drafts ?? [] }
+
+    func drafts(for entry: CreatorDraftSong) throws -> [LyricDraft] { try readDraftFile(entry.id)?.drafts ?? [] }
+
+    func savedDraftSongs(knownSongs: [Song]) async throws -> [CreatorDraftSong] {
+        let folder = draftFolder
+        let knownSongs = knownSongs + saved.map(\.song)
+        let scan = Task.detached(priority: .userInitiated) {
+            try Self.scanDraftSongs(in: folder, knownSongs: knownSongs)
+        }
+        return try await withTaskCancellationHandler {
+            try await scan.value
+        } onCancel: {
+            scan.cancel()
+        }
+    }
 
     func creatorBeat(for song: Song) -> CreatorBeat? {
         let url = draftURL(for: song).deletingPathExtension().appendingPathExtension("beat")
@@ -267,10 +312,20 @@ final class LyricLibrary: ObservableObject {
         }
     }
 
-    func removeDraft(_ id: UUID, for song: Song) throws {
-        let versions = try readDrafts(for: song)
-        guard versions.contains(where: { $0.id == id }) else { return }
-        try writeDrafts(versions.filter { $0.id != id }, for: song)
+    func removeDraft(_ id: UUID, for entry: CreatorDraftSong) throws {
+        guard var file = try readDraftFile(entry.id) else { return }
+        file.versions.removeAll { $0.id == id }
+        if file.current.id == id {
+            guard let fallback = file.versions.first else { return try removeDrafts(for: entry) }
+            file.current = fallback
+        }
+        try writeDraftFile(file, id: entry.id)
+    }
+
+    func removeDrafts(for entry: CreatorDraftSong) throws {
+        let url = draftFolder.appending(path: entry.id + ".json")
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+        draftCache[entry.id] = nil
     }
 
     func importFiles(_ files: [URL], matching songs: [Song] = []) throws -> BulkImportResult {
@@ -522,28 +577,49 @@ final class LyricLibrary: ObservableObject {
         }
     }
 
+    private var draftFolder: URL { directory.appending(path: "Drafts", directoryHint: .isDirectory) }
+
+    private nonisolated static func draftID(_ uri: String) -> String {
+        SHA256.hash(data: Data(uri.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+
     private func draftURL(for song: Song) -> URL {
-        let digest = SHA256.hash(data: Data(song.uri.utf8)).map { String(format: "%02x", $0) }.joined()
-        return directory.appending(path: "Drafts", directoryHint: .isDirectory).appending(path: digest + ".json")
+        draftFolder.appending(path: Self.draftID(song.uri) + ".json")
     }
 
-    private func readDrafts(for song: Song) throws -> [LyricDraft] {
-        if let cached = draftCache[song.uri] { return cached }
-        let url = draftURL(for: song)
-        guard FileManager.default.fileExists(atPath: url.path) else { return [] }
-        let entries = try JSONDecoder().decode([LyricDraft].self, from: Data(contentsOf: url))
-        draftCache[song.uri] = entries
-        return entries
+    private func readDraftFile(_ id: String) throws -> CreatorDraftFile? {
+        if let cached = draftCache[id] { return cached }
+        let url = draftFolder.appending(path: id + ".json")
+        guard FileManager.default.fileExists(atPath: url.path) else { return nil }
+        let file = try CreatorDraftFile.decode(Data(contentsOf: url))
+        draftCache[id] = file
+        return file
     }
 
-    private func writeDrafts(_ drafts: [LyricDraft], for song: Song) throws {
-        let url = draftURL(for: song)
-        if drafts.isEmpty {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
-        } else {
-            try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-            try JSONEncoder().encode(drafts).write(to: url, options: .atomic)
+    private func writeDraftFile(_ file: CreatorDraftFile, id: String) throws {
+        try FileManager.default.createDirectory(at: draftFolder, withIntermediateDirectories: true)
+        try JSONEncoder().encode(file).write(to: draftFolder.appending(path: id + ".json"), options: .atomic)
+        draftCache[id] = file
+    }
+
+    private nonisolated static func scanDraftSongs(in folder: URL, knownSongs: [Song]) throws -> [CreatorDraftSong] {
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil, options: .skipsHiddenFiles)
+        let known = Dictionary(knownSongs.map { (draftID($0.uri), $0) }, uniquingKeysWith: { first, _ in first })
+        var entries = [CreatorDraftSong]()
+        for url in files where url.pathExtension == "json" {
+            try Task.checkCancellation()
+            let id = url.deletingPathExtension().lastPathComponent
+            guard id.wholeMatch(of: #/[a-f0-9]{64}/#) != nil, let data = try? Data(contentsOf: url),
+                  let file = try? CreatorDraftFile.decode(data) else { continue }
+            let document = file.current.document
+            var song = known[id] ?? file.song.flatMap { draftID($0.uri) == id ? $0 : nil }
+            if song == nil, let uri = document.spotifyURI, draftID(uri) == id, let title = document.title, !title.stripped.isEmpty {
+                song = Song(uri: uri, title: title, artist: document.artist ?? "", isrc: document.isrc)
+            }
+            entries.append(CreatorDraftSong(id: id, song: song, title: song?.title ?? document.title ?? "Older draft",
+                                            updatedAt: file.current.updatedAt))
         }
-        draftCache[song.uri] = drafts
+        return entries.sorted { $0.updatedAt > $1.updatedAt }
     }
 }

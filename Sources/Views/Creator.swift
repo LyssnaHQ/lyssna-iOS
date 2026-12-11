@@ -129,7 +129,7 @@ struct CreatorScreen: View {
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
             }
-            .lyssnaPage("TTML Creator", close: { saveDraft(); dismiss() }) {
+            .lyssnaPage("TTML Creator", close: { if saveDraft(checkpoint: true) { dismiss() } }) {
                 LyricControl(icon: "ellipsis", label: "Creator actions") { showActions = true }
             }
             .accessibilityHidden(showActions)
@@ -153,6 +153,12 @@ struct CreatorScreen: View {
                     Button("Redo edit") { redoEdit() }
                         .disabled(redoEdits.isEmpty)
                         .keyboardShortcut("z", modifiers: [.command, .shift])
+                    Button("Save draft version") {
+                        dirty = true
+                        saveDraft(checkpoint: true)
+                    }
+                        .disabled(song == nil || document.lines.isEmpty)
+                        .keyboardShortcut("s", modifiers: .command)
                 }
                 .opacity(0)
                 .accessibilityHidden(true)
@@ -209,7 +215,7 @@ struct CreatorScreen: View {
             }
         }
         .onDisappear {
-            saveDraft()
+            saveDraft(checkpoint: true)
             audio.close()
             if capture.isActive { Task { await capture.cancel() } }
         }
@@ -359,6 +365,12 @@ struct CreatorScreen: View {
     @ViewBuilder private var playbackSourceNotice: some View {
         if !matchesHost && !useLocalAudio {
             Text("Return to this song or open a local audio file to keep timing.").foregroundStyle(.secondary)
+            if let song, song.link != nil {
+                Button("Play in Spotify", systemImage: "play") {
+                    if session.playback.playTrack?(song.uri) != true { notice = "Spotify couldn’t play \(song.title)." }
+                }
+                .disabled(session.playback.playTrack == nil || capture.isActive)
+            }
         }
     }
 
@@ -905,7 +917,8 @@ struct CreatorScreen: View {
             creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
                 .disabled(!document.usable || !matchesHost)
             creatorAction("Use for this song", "checkmark.circle") { useForSong() }.disabled(song == nil || !document.usable)
-            creatorAction("Saves", "clock.arrow.circlepath") { saveDraft(); showSaves = true }.disabled(song == nil)
+            creatorAction("Saves", "clock.arrow.circlepath") { if saveDraft() { showSaves = true } }
+                .disabled(capture.isActive || loadingAudio || submitting)
             Divider().padding(.vertical, 4)
             creatorAction("Copy TTML", "doc.on.doc") {
                 guard let result = outputDocument() else { return }
@@ -982,33 +995,42 @@ struct CreatorScreen: View {
     }
 
     private var savesSheet: some View {
-        NavigationStack {
-            LyssnaList {
-                if let song {
-                    ForEach(session.library.drafts(for: song)) { draft in
-                        Button {
-                            replace(with: draft.document)
-                            showSaves = false
-                        } label: {
-                            VStack(alignment: .leading) {
-                                Text(draft.updatedAt.formatted(date: .abbreviated, time: .shortened))
-                                Text("\(draft.document.lines.count) lines · \(draft.document.timing.title)")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-            }
-            .lyssnaPage("Saved drafts", close: { showSaves = false })
+        CreatorSavesScreen(library: session.library, currentSong: song,
+                           knownSongs: [session.playback.song].compactMap { $0 } + session.playback.queue,
+                           restore: restoreDraft)
+    }
+
+    private func restoreDraft(_ target: Song, _ draft: LyricDraft) -> Bool {
+        guard !capture.isActive, !loadingAudio, !submitting else {
+            notice = "Finish the current Creator operation before opening a draft."
+            return false
         }
+        guard saveDraft(checkpoint: true) else { return false }
+        if target.uri == song?.uri {
+            replace(with: draft.document)
+        } else {
+            audio.close()
+            useLocalAudio = false
+            activeTake = nil
+            scrub = nil
+            undoEdits.removeAll()
+            redoEdits.removeAll()
+            openEditor(for: target, document: draft.document)
+            dirty = session.library.drafts(for: target).first?.id != draft.id
+        }
+        return true
     }
 
     private func start() {
         guard song == nil, let current = session.identifiedSong else { return }
+        openEditor(for: current, document: session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument())
+    }
+
+    private func openEditor(for current: Song, document: LyricDocument) {
         song = current
         editorBeat = session.library.creatorBeat(for: current)
         takes = CreatorTake.takes(for: current)
-        document = session.library.drafts(for: current).first?.document ?? session.document ?? LyricDocument()
+        self.document = document
         select(document.lines.first)
     }
 
@@ -1322,10 +1344,19 @@ struct CreatorScreen: View {
         return result.prepared(for: duration)
     }
 
-    private func saveDraft() {
-        guard dirty, let song else { return }
-        do { try session.library.saveDraft(document, for: song); dirty = false }
-        catch { notice = error.localizedDescription }
+    @discardableResult
+    private func saveDraft(checkpoint: Bool = false) -> Bool {
+        guard let song else { return true }
+        let currentIsSaved = checkpoint && session.library.drafts(for: song).first?.document == document
+        guard dirty || currentIsSaved else { return true }
+        do {
+            try session.library.saveDraft(document, for: song, checkpoint: checkpoint)
+            dirty = false
+            return true
+        } catch {
+            notice = error.localizedDescription
+            return false
+        }
     }
 
     private func useForSong() {
