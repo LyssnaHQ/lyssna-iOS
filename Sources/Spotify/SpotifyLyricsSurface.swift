@@ -170,6 +170,10 @@ struct SpotifyLyricsSurface: View {
     let compact: Bool
     let open: () -> Void
     @ObservedObject private var preferences: LyssnaPreferences
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.scenePhase) private var scenePhase
+    @AppStorage(LyssnaPreferences.pauseCoverArtKey) private var pauseCoverArt = false
 
     init(session: LyssnaSession, compact: Bool, open: @escaping () -> Void) {
         self.session = session
@@ -185,6 +189,11 @@ struct SpotifyLyricsSurface: View {
         let offset = session.offset + (lyrics?.offset ?? 0)
         let reviewing = session.reviewingLyrics(settings)
         let rainbow = settings.effects.contains(.rainbow) && !reviewing
+        let useArtwork = !compact && settings.nowPlayingAmbience && !reduceTransparency && request.song != nil
+        let useMotion = useArtwork && !settings.reduceLyricMotion && !reduceMotion && !pauseCoverArt
+        let canvas = useMotion && settings.showCanvas ? request.song?.canvas : nil
+        let useAppleArtwork = useMotion && settings.appleArtworkPlacement != .off && canvas == nil
+        let motionRequest = useAppleArtwork && scenePhase == .active ? request.song : nil
         Group {
             if session.playback.narrating {
                 DJInterlude(playing: session.playback.playing, compact: compact)
@@ -235,6 +244,16 @@ struct SpotifyLyricsSurface: View {
                 .foregroundStyle(.white)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(.black.opacity(0.14), in: RoundedRectangle(cornerRadius: 18))
+                .background {
+                    if useArtwork {
+                        let clip = canvas ?? (useAppleArtwork ? session.motionCover ?? request.song?.motionCover : nil)
+                        StageBackdrop(song: request.song,
+                                      background: useMotion && session.playback.playing ? .animated : .staticArt,
+                                      videoOverride: clip, brightness: settings.backgroundBrightness,
+                                      extraBlur: clip == nil ? settings.backgroundBlur : max(0.6, settings.backgroundBlur),
+                                      playingVideo: session.playback.playing)
+                    }
+                }
                 .clipShape(RoundedRectangle(cornerRadius: 18))
                 .glassSurface(true, radius: 18, tint: .black.opacity(0.22))
             }
@@ -243,6 +262,9 @@ struct SpotifyLyricsSurface: View {
         .environment(\.lyssnaMotionDisabled, settings.reduceLyricMotion)
         .modifier(LyssnaVisiblePlay(session: session, enabled: settings.reportLyssnaActivity))
         .task(id: request) { await session.load(request) }
+        .task(id: motionRequest) {
+            if let motionRequest { await session.loadMotionCover(for: motionRequest) }
+        }
     }
 }
 

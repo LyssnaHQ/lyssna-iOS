@@ -348,7 +348,8 @@ private struct StageView: View {
             if !wide, let song {
                 HStack(spacing: 10) {
                     if settings.showArtwork {
-                        CoverArt(song: song, radius: 5, motion: albumMotionCover, playing: session.playback.playing)
+                        CoverArt(song: song, radius: 5, motion: albumMotionCover, playing: session.playback.playing,
+                                 fadeChanges: settings.coverCrossfade)
                             .frame(width: 39, height: 39)
                     }
                     songLabel(song, expanded: false)
@@ -585,7 +586,8 @@ private struct StageView: View {
         return VStack(alignment: mirror ? .trailing : .leading, spacing: height < 500 ? 7 : 13) {
             Spacer(minLength: 0)
             if clip == nil {
-                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing)
+                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing,
+                         fadeChanges: settings.coverCrossfade)
                     .frame(width: min(width - gutter * 2, height * (height < 500 ? 0.39 : 0.58), 466))
                     .frame(maxWidth: .infinity)
                     .padding(.bottom, height < 500 ? 0 : 6)
@@ -826,7 +828,8 @@ private struct StageView: View {
         let maxY = max(0, (size.height - 240) / 2 - 18)
         return ZStack {
             if let song, settings.showArtwork {
-                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing)
+                CoverArt(song: song, radius: 9, motion: albumMotionCover, playing: session.playback.playing,
+                         fadeChanges: settings.coverCrossfade)
                     .frame(width: min(size.width * 0.70, size.height * 0.53))
                     .opacity(0.55)
             }
@@ -913,7 +916,8 @@ struct LyricPanel<Handle: View>: View {
             handle()
             HStack(spacing: 9) {
                 if settings.showArtwork {
-                    CoverArt(song: session.playback.song, radius: 7).frame(width: 33, height: 33)
+                    CoverArt(song: session.playback.song, radius: 7, fadeChanges: settings.coverCrossfade)
+                        .frame(width: 33, height: 33)
                 }
                 LyricRainbowTimeline(enabled: rainbowLyrics && session.playback.song != nil, framesPerSecond: settings.animationFrameRate) { frame in
                     VStack(alignment: .leading, spacing: 2) {

@@ -49,6 +49,8 @@ struct LyssnaSettings: Codable, Equatable {
     var wordCase: LyricWordCase = .original
     var artworkOnRight = false
     var showArtwork = true
+    var coverCrossfade = true
+    var nowPlayingAmbience = true
     var showCanvas = true
     var showMotionCovers = true
     var motionCoversReplaceAlbum = false
@@ -188,6 +190,8 @@ struct LyssnaSettings: Codable, Equatable {
         wordCase = value(.wordCase, wordCase)
         artworkOnRight = value(.artworkOnRight, artworkOnRight)
         showArtwork = value(.showArtwork, showArtwork)
+        coverCrossfade = value(.coverCrossfade, coverCrossfade)
+        nowPlayingAmbience = value(.nowPlayingAmbience, nowPlayingAmbience)
         showCanvas = value(.showCanvas, showCanvas)
         showMotionCovers = value(.showMotionCovers, showMotionCovers)
         motionCoversReplaceAlbum = value(.motionCoversReplaceAlbum, motionCoversReplaceAlbum)
@@ -466,6 +470,8 @@ enum DesktopPreferences {
             "lyrics_keep_overlaps": settings.keepOverlaps,
             "lyrics_visualiser_opacity": settings.pulseOpacity * 100,
             "lyrics_hide_artwork": !settings.showArtwork,
+            "cover_animation": settings.coverCrossfade,
+            "npv_ambience": settings.nowPlayingAmbience,
             "canvas_lyrics": settings.showCanvas || settings.background == .canvas,
             "animated_covers": settings.showMotionCovers || settings.background == .motionCover,
             "apple_animated_artwork": settings.appleArtworkPlacement.rawValue,
@@ -559,6 +565,8 @@ enum DesktopPreferences {
             settings.useSingerColors = false
         }
         if let hidden = values["lyrics_hide_artwork"] as? Bool { settings.showArtwork = !hidden }
+        if let fade = values["cover_animation"] as? Bool { settings.coverCrossfade = fade }
+        if let ambience = values["npv_ambience"] as? Bool { settings.nowPlayingAmbience = ambience }
         if let canvas = values["canvas_lyrics"] as? Bool { settings.showCanvas = canvas }
         if let motion = values["animated_covers"] as? Bool { settings.showMotionCovers = motion }
         if let raw = values["apple_animated_artwork"] as? String, let placement = AppleArtworkPlacement(rawValue: raw) {

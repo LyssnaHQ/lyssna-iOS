@@ -6,21 +6,39 @@ struct CoverArt: View {
     var radius: CGFloat = 22
     var motion: URL?
     var playing = false
+    var fadeChanges = false
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
+
+    private enum ArtworkIdentity: Hashable {
+        case embedded(ObjectIdentifier), remote(URL), placeholder(String?)
+    }
 
     var body: some View {
-        Group {
-            if let embedded = LocalArtwork.shared.image(for: song) {
-                Image(uiImage: embedded).resizable().scaledToFill()
-            } else if let url = song?.artwork {
-                AsyncImage(url: url) { phase in
-                    if let image = phase.image { image.resizable().scaledToFill() }
-                    else { placeholder }
+        let embedded = LocalArtwork.shared.image(for: song)
+        let identity = embedded.map { ArtworkIdentity.embedded(ObjectIdentifier($0)) }
+            ?? song?.artwork.map(ArtworkIdentity.remote) ?? .placeholder(song?.uri)
+        let animation: Animation? = fadeChanges && !reduceMotion && scenePhase == .active ? .easeOut(duration: 0.25) : nil
+        ZStack {
+            Group {
+                if let embedded {
+                    Image(uiImage: embedded).resizable().scaledToFill()
+                } else if let url = song?.artwork {
+                    AsyncImage(url: url, transaction: Transaction(animation: animation)) { phase in
+                        if let image = phase.image {
+                            image.resizable().scaledToFill().transition(animation == nil ? .identity : .opacity)
+                        } else {
+                            placeholder.transition(animation == nil ? .identity : .opacity)
+                        }
+                    }
+                } else {
+                    placeholder
                 }
-            } else {
-                placeholder
             }
+            .id(identity)
+            .transition(animation == nil ? .identity : .opacity)
         }
+        .animation(animation, value: identity)
         .aspectRatio(1, contentMode: .fit)
         .overlay {
             if let motion { ArtworkLoop(url: motion, playing: playing && scenePhase == .active) }
@@ -56,6 +74,7 @@ struct StageBackdrop: View {
     var brightness = 1.0
     var extraBlur = 0.0
     var videoInArtworkLane = false
+    var playingVideo = true
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
@@ -73,7 +92,7 @@ struct StageBackdrop: View {
                         let clip = videoOverride ?? (background == .canvas ? song?.canvas : motionCover ?? song?.motionCover)
                         image(blur: 32, size: proxy.size)
                         if let clip, !reduceMotion, scenePhase == .active {
-                            ArtworkLoop(url: clip)
+                            ArtworkLoop(url: clip, playing: playingVideo)
                                 .blur(radius: extraBlur * 45)
                                 .brightness(brightness - 1)
                         }

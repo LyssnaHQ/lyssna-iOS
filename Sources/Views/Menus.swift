@@ -291,6 +291,8 @@ struct SettingsScreen: View {
                     ForEach(PinnedCreditMode.allCases) { Text($0.rawValue).tag($0) }
                 }
                 Toggle("Show artwork", isOn: $preferences.values.showArtwork)
+                Toggle("Crossfade artwork", isOn: $preferences.values.coverCrossfade)
+                Toggle("Artwork backdrop in Now Playing", isOn: $preferences.values.nowPlayingAmbience)
                 Toggle("Show Canvas beside lyrics", isOn: $preferences.values.showCanvas)
                 Picker("Apple Music animated artwork", selection: $preferences.values.appleArtworkPlacement) {
                     ForEach(AppleArtworkPlacement.allCases) { Text($0.title).tag($0) }
