@@ -1181,6 +1181,17 @@ struct CreatorScreen: View {
                 Button("Replace or split", systemImage: "scissors") {
                     editingPiece = .init(line: line.id, index: index, original: word.text)
                 }
+                if let spaced = pieceSpacing(in: line.words, before: index) {
+                    Button(spaced ? "Remove space before" : "Add space before", systemImage: "space") {
+                        setPieceSpacing(line.id, before: index, spaced: !spaced)
+                    }
+                }
+                if pieceSpacing(in: line.words, before: index + 1) == true {
+                    Button(index + 1 == line.words.count ? "Remove trailing space" : "Remove space after",
+                           systemImage: "space") {
+                        setPieceSpacing(line.id, before: index + 1, spaced: false)
+                    }
+                }
                 if index > 0 {
                     Button("Merge with previous", systemImage: "arrow.left") { mergePieces(line.id, first: index - 1) }
                 }
@@ -2522,6 +2533,34 @@ struct CreatorScreen: View {
         applyLineEdits(lines)
         select(lines.first(where: { $0.id == current }) ?? lines.first)
         notice = count == 1 ? "Updated 1 split." : "Updated \(count) splits."
+    }
+
+    private func pieceSpacing(in words: [LyricWord], before index: Int) -> Bool? {
+        guard words.indices.contains(index - 1),
+              words[index - 1].text.contains(where: { !$0.isWhitespace }) else { return nil }
+        let trailing = words[index - 1].text.last?.isWhitespace == true
+        if index == words.count { return trailing ? true : nil }
+        guard words[index].text.contains(where: { !$0.isWhitespace }) else { return nil }
+        return trailing || words[index].text.first?.isWhitespace == true
+    }
+
+    private func setPieceSpacing(_ id: UUID, before index: Int, spaced: Bool) {
+        guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        var words = document.lines[row].words
+        guard let previous = pieceSpacing(in: words, before: index), previous != spaced else { return }
+        if spaced {
+            words[index].text.insert(" ", at: words[index].text.startIndex)
+        } else {
+            let left = words[index - 1].text
+            words[index - 1].text = String(left.reversed().drop(while: \.isWhitespace).reversed())
+            if words.indices.contains(index) {
+                words[index].text = String(words[index].text.drop(while: \.isWhitespace))
+            }
+        }
+        recordEdit()
+        document.lines[row].text = words.map(\.text).joined()
+        replaceWords(words, line: row)
+        wordText = splitFieldText(document.lines[row])
     }
 
     private func mergePieces(_ id: UUID, first index: Int) {
