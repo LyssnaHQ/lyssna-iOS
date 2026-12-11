@@ -53,6 +53,9 @@ struct CreatorScreen: View {
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
     @State private var showActions = false
+    @AppStorage("Lyssna.creator.tourSeen") private var tourSeen = false
+    @State private var showTour = false
+    @State private var tourAction: CreatorTour.Action?
     @State private var showPreview = false
     @State private var showSaves = false
     @State private var reviewer = false
@@ -319,6 +322,12 @@ struct CreatorScreen: View {
             }
         }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
+        .sheet(isPresented: $showTour, onDismiss: finishTourAction) {
+            CreatorTour(keyBindings: shortcutData) { action in
+                tourAction = action
+                showTour = false
+            }
+        }
         .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
         .sheet(item: $editingPiece) { target in
             CreatorPieceEditor(target: target) { replacePiece(target, with: $0, allMatches: $1) }
@@ -466,6 +475,9 @@ struct CreatorScreen: View {
     }
 
     @ViewBuilder private var inputActions: some View {
+        if !tourSeen {
+            Button("Take the Creator tour", systemImage: "questionmark.circle") { openTour() }
+        }
         Button("Current lyrics", systemImage: "text.quote") {
             if let current = session.document, matchesHost { replace(with: current) }
         }
@@ -1383,10 +1395,11 @@ struct CreatorScreen: View {
     }
 
     private func actions(maxHeight: CGFloat) -> some View {
-        LyssnaActionPanel(title: "Creator actions", height: min(maxHeight, session.preview ? 370 : 414),
+        LyssnaActionPanel(title: "Creator actions", height: min(maxHeight, session.preview ? 410 : 450),
                           close: { showActions = false }) {
             creatorAction("Undo edit", "arrow.uturn.backward") { undoEdit() }.disabled(undoEdits.isEmpty)
             creatorAction("Redo edit", "arrow.uturn.forward") { redoEdit() }.disabled(redoEdits.isEmpty)
+            creatorAction("Creator tour", "questionmark.circle") { openTour() }
             Divider().padding(.vertical, 4)
             creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)
             creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
@@ -1421,6 +1434,32 @@ struct CreatorScreen: View {
         LyssnaActionRow(title: title, icon: icon) {
             showActions = false
             action()
+        }
+    }
+
+    private func openTour() {
+        tourAction = nil
+        tourSeen = true
+        showTour = true
+    }
+
+    private func finishTourAction() {
+        guard let action = tourAction else { return }
+        tourAction = nil
+        switch action {
+        case .paste:
+            pastedLyrics = document.lines.map(\.text).joined(separator: "\n")
+            showTextEditor = true
+        case .audio:
+            guard !capture.isActive, !loadingAudio else { return }
+            importAudio = true
+            showImport = true
+        case .calibration:
+            if !capture.isActive { calibratingTapOffset = true }
+        case .shortcuts:
+            showShortcuts = true
+        case .saves:
+            if saveDraft() { showSaves = true }
         }
     }
 
