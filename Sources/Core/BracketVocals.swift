@@ -3,18 +3,46 @@ import Foundation
 
 enum BracketVocals {
     private static let brackets: [Character: Character] = ["(": ")", "（": "）", "[": "]", "【": "】", "{": "}"]
+    private static let punctuation = Set(".,;:!?…，。！？、；：")
 
-    static func split(_ lines: [LyricLine], preserveStandalone: Bool) -> [LyricLine] {
+    private struct PhraseSlice {
+        let range: Range<Int>
+        let id: UUID
+    }
+
+    static func split(_ lines: [LyricLine], preserveStandalone: Bool, joinsAcrossLines: Bool = false) -> [LyricLine] {
+        let phrases = joinsAcrossLines ? multilinePhrases(in: lines) : [:]
+        let phraseIDs = Set(phrases.values.flatMap { $0.map(\.id) })
+        var fragments = [UUID: Int]()
         var output = [LyricLine]()
         var pending = [LyricLine]()
         var lastLead: UUID?
-        for line in lines {
+
+        func append(_ backing: [LyricLine], to lead: UUID?) {
+            for var line in backing {
+                if phraseIDs.contains(line.id) {
+                    if let earlier = fragments[line.id] {
+                        join(&output[earlier], with: line)
+                        continue
+                    }
+                    fragments[line.id] = output.count
+                }
+                line.backingFor = lead
+                output.append(line)
+            }
+        }
+
+        for (index, line) in lines.enumerated() {
             if line.backing {
                 output.append(line)
                 continue
             }
-            let parts = separated(line)
-            if let parts, parts.lead == nil, !preserveStandalone, line.section == nil {
+            let slices = phrases[index] ?? []
+            let parts = separated(line, slices: slices)
+            if !slices.isEmpty, parts == nil {
+                return split(lines, preserveStandalone: preserveStandalone)
+            }
+            if let parts, parts.lead == nil, !preserveStandalone, line.section == nil || !slices.isEmpty {
                 pending.append(contentsOf: parts.backing)
                 continue
             }
@@ -22,37 +50,103 @@ enum BracketVocals {
             output.append(lead)
             lastLead = lead.id
             if !pending.isEmpty {
-                output.append(contentsOf: attached(pending, to: lead.id))
+                append(pending, to: lead.id)
                 pending.removeAll()
             }
-            if let parts, parts.lead != nil { output.append(contentsOf: attached(parts.backing, to: lead.id)) }
+            if let parts, parts.lead != nil { append(parts.backing, to: lead.id) }
             if output.count > 2_000 { return lines }
         }
         if !pending.isEmpty {
-            guard let lastLead, output.count + pending.count <= 2_000 else { return lines }
-            output.append(contentsOf: attached(pending, to: lastLead))
+            guard lastLead != nil || !phraseIDs.isEmpty else { return lines }
+            append(pending, to: lastLead)
         }
-        return output
+        return output.count <= 2_000 ? output : lines
     }
 
-    private static func attached(_ lines: [LyricLine], to lead: UUID) -> [LyricLine] {
-        lines.map { line in
-            var attached = line
-            attached.backingFor = lead
-            return attached
+    private static func join(_ phrase: inout LyricLine, with continuation: LyricLine) {
+        if let last = phrase.words.indices.last, let final = phrase.words[last].text.stripped.last,
+           !punctuation.contains(final) {
+            phrase.words[last].text += ","
+        }
+        var words = continuation.words
+        if !words.isEmpty { words[0].text = " " + words[0].text }
+        phrase.words.append(contentsOf: words)
+        phrase.text = phrase.words.map(\.text).joined().stripped
+        phrase.end = max(phrase.end, continuation.end)
+        if !continuation.translation.stripped.isEmpty {
+            if !phrase.translation.stripped.isEmpty { phrase.translation += " " }
+            phrase.translation += continuation.translation
         }
     }
 
-    private static func separated(_ line: LyricLine) -> (lead: LyricLine?, backing: [LyricLine])? {
-        guard line.text.contains(where: { brackets[$0] != nil }), !line.words.isEmpty,
+    private static func compatibleCharacters(_ line: LyricLine) -> [Character]? {
+        guard !line.backing, !line.words.isEmpty,
               line.romanizedWords?.isEmpty != false, line.romanization.stripped.isEmpty,
               line.translationWords?.isEmpty != false else { return nil }
         let text = line.words.map(\.text).joined()
-        guard text.stripped == line.text.stripped else { return nil }
+        return text.stripped == line.text.stripped ? line.words.flatMap(\.text) : nil
+    }
+
+    private static func multilinePhrases(in lines: [LyricLine]) -> [Int: [PhraseSlice]] {
+        var rows = [Int: [PhraseSlice]]()
+        var stack = [Character]()
+        var start: (row: Int, column: Int)?
+        var previousSinger: Singer?
+        for (row, line) in lines.enumerated() {
+            let characters = compatibleCharacters(line)
+            if line.singer != previousSinger || line.section != nil || characters == nil {
+                stack.removeAll()
+                start = nil
+            }
+            previousSinger = line.singer
+            guard let characters else { continue }
+            for (column, character) in characters.enumerated() {
+                if let closing = brackets[character] {
+                    if stack.isEmpty, character == "(" || character == "（" { start = (row, column) }
+                    stack.append(closing)
+                } else if brackets.values.contains(character) {
+                    guard stack.last == character else {
+                        stack.removeAll()
+                        start = nil
+                        continue
+                    }
+                    stack.removeLast()
+                    guard stack.isEmpty, let opening = start else { continue }
+                    start = nil
+                    guard opening.row < row else { continue }
+                    let phraseID = id(for: lines[opening.row].id, part: -opening.column - 1)
+                    let afterClosing = column + 1
+                    let suffix = characters[afterClosing...].filter { !$0.isWhitespace }
+                    let end = suffix.allSatisfy(punctuation.contains) ? characters.count : afterClosing
+                    for covered in opening.row...row {
+                        let lower = covered == opening.row ? opening.column : 0
+                        let upper = covered == row ? end : lines[covered].words.reduce(0) { $0 + $1.text.count }
+                        rows[covered, default: []].append(PhraseSlice(range: lower..<upper, id: phraseID))
+                    }
+                }
+            }
+        }
+        return rows
+    }
+
+    private static func separated(_ line: LyricLine, slices: [PhraseSlice]) -> (lead: LyricLine?, backing: [LyricLine])? {
+        guard !slices.isEmpty || line.text.contains(where: { brackets[$0] != nil }),
+              let characters = compatibleCharacters(line) else { return nil }
         var groups = [Int?]()
         var stack = [Character]()
         var group = 0
-        for character in line.words.flatMap(\.text) {
+        var phraseIDs = [Int: UUID]()
+        var remaining = slices[...]
+        for (index, character) in characters.enumerated() {
+            if let slice = remaining.first, slice.range.contains(index) {
+                if index == slice.range.lowerBound {
+                    group += 1
+                    phraseIDs[group] = slice.id
+                }
+                groups.append(brackets[character] != nil || brackets.values.contains(character) ? nil : group)
+                if index + 1 == slice.range.upperBound { remaining.removeFirst() }
+                continue
+            }
             if let close = brackets[character] {
                 if stack.isEmpty { group += 1 }
                 stack.append(close)
@@ -105,9 +199,10 @@ enum BracketVocals {
         let backing = sections.dropFirst().enumerated().compactMap { index, pieces -> LyricLine? in
             let words = clean(pieces)
             guard let start = words.map(\.start).min(), let end = words.map(\.end).max() else { return nil }
-            return LyricLine(id: id(for: line.id, part: index), text: words.map(\.text).joined().stripped,
+            return LyricLine(id: phraseIDs[index + 1] ?? id(for: line.id, part: index), text: words.map(\.text).joined().stripped,
                              start: start, end: end, words: words, translation: sections[0].isEmpty && index == 0 ? line.translation : "",
-                             singer: line.singer, backing: true)
+                             singer: line.singer, backing: true,
+                             section: sections[0].isEmpty && index == 0 && !slices.isEmpty ? line.section : nil)
         }
         guard !backing.isEmpty else { return nil }
         var lead = line

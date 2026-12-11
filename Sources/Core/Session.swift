@@ -290,7 +290,8 @@ private extension LyricDocument {
         let generatedWords = document.estimated && presentation.estimateWords
         if presentation.splitBrackets, document.timing == .word,
            generatedWords || repairApple || document.source == .lrcred {
-            document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred && !generatedWords)
+            document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred && !generatedWords,
+                                                 joinsAcrossLines: generatedWords)
         }
         if repairApple, AppleWordTiming.split(&document.lines) { document.splitProviderWords = true }
 
