@@ -25,6 +25,7 @@ struct CreatorScreen: View {
     @State private var suggestingSplits = false
     @State private var resetWordsLine: UUID?
     @State private var editingPiece: CreatorPieceEditor.Target?
+    @State private var editingReading: CreatorPieceEditor.Target?
     @State private var useLocalAudio = false
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
@@ -89,7 +90,7 @@ struct CreatorScreen: View {
     }
 
     private enum TimeField: Hashable {
-        case lineStart, lineEnd, wordStart, wordEnd
+        case lineStart, lineEnd, wordStart, wordEnd, readingStart(Int), readingEnd(Int)
     }
 
     private enum Boundary: Equatable {
@@ -292,6 +293,9 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
         .sheet(item: $editingPiece) { target in
             CreatorPieceEditor(target: target) { replacePiece(target, with: $0, allMatches: $1) }
+        }
+        .sheet(item: $editingReading) { target in
+            CreatorPieceEditor(target: target, reading: true) { splitReading(target, pieces: $0, allMatches: $1) }
         }
         .sheet(isPresented: $calibratingTapOffset) {
             CreatorTapCalibration(offset: $tapOffset) {
@@ -698,11 +702,21 @@ struct CreatorScreen: View {
             if let readings = line.romanizedWords, !readings.isEmpty {
                 DisclosureGroup("Timed reading") {
                     ForEach(Array(readings.enumerated()), id: \.offset) { index, reading in
-                        LabeledContent {
+                        DisclosureGroup(reading.text.stripped.isEmpty ? "Reading \(index + 1)" : reading.text.stripped) {
                             TextField("Reading", text: readingPiece(line.id, index: index))
-                                .multilineTextAlignment(.trailing)
-                        } label: {
-                            Text(reading.timingDescription).font(.caption.monospacedDigit())
+                            timestamp("Reading start", field: .readingStart(index), value: readingTime(line, index, .start))
+                            timestamp("Reading end", field: .readingEnd(index), value: readingTime(line, index, .end))
+                            Menu("Reading actions", systemImage: "ellipsis.circle") {
+                                Button("Split reading", systemImage: "scissors") {
+                                    editingReading = .init(line: line.id, index: index, original: reading.text)
+                                }
+                                Button("Start at playhead", systemImage: "flag") {
+                                    setReadingTime(line.id, index, .start, markedLyricTime(.start))
+                                }.disabled(!canMark)
+                                Button("End at playhead", systemImage: "flag.checkered") {
+                                    setReadingTime(line.id, index, .end, markedLyricTime(.end))
+                                }.disabled(!canMark)
+                            }
                         }
                     }
                 }
@@ -742,6 +756,76 @@ struct CreatorScreen: View {
             document.lines[row].romanization = words.map(\.text).joined().stripped
             changed()
         }
+    }
+
+    private func readingTime(_ line: LyricLine, _ index: Int, _ edge: Boundary) -> Binding<Double> {
+        Binding {
+            let current = document.lines.first { $0.id == line.id }?.romanizedWords ?? []
+            guard current.indices.contains(index) else { return 0 }
+            return edge == .start ? current[index].start : current[index].end
+        } set: { setReadingTime(line.id, index, edge, $0) }
+    }
+
+    private func setReadingTime(_ id: UUID, _ index: Int, _ edge: Boundary, _ value: TimeInterval) {
+        guard value.isFinite, let row = document.lines.firstIndex(where: { $0.id == id }),
+              var pieces = document.lines[row].romanizedWords, pieces.indices.contains(index),
+              pieces[index].hasTiming else { return }
+        let piece = pieces[index]
+        let line = document.lines[row]
+        let vocal = line.words.first { $0.hasTiming && $0.start <= piece.start + 0.000_001 && $0.end >= piece.end - 0.000_001 }
+        let floor = max(0, vocal?.start ?? line.start)
+        let ceiling = min(timingLimit, vocal?.end ?? line.end)
+        let minSpan = Self.minimumSpan
+        switch edge {
+        case .start:
+            let prior = index > 0 ? pieces[index - 1] : nil
+            let linked = prior.map { $0.hasTiming && $0.start >= floor && abs($0.end - piece.start) < 0.000_001 } == true
+            let lower = max(floor, prior.map { linked ? $0.start + minSpan : $0.end } ?? floor)
+            let upper = piece.end - minSpan
+            guard lower <= upper else { return }
+            pieces[index].start = min(upper, max(lower, value))
+            if linked { pieces[index - 1].end = pieces[index].start }
+        case .end:
+            let next = pieces.indices.contains(index + 1) ? pieces[index + 1] : nil
+            let linked = next.map { $0.hasTiming && $0.end <= ceiling && abs($0.start - piece.end) < 0.000_001 } == true
+            let lower = piece.start + minSpan
+            let upper = min(ceiling, next.map { linked ? $0.end - minSpan : $0.start } ?? ceiling)
+            guard lower <= upper else { return }
+            pieces[index].end = min(upper, max(lower, value))
+            if linked { pieces[index + 1].start = pieces[index].end }
+        }
+        guard pieces != line.romanizedWords else { return }
+        recordEdit()
+        document.lines[row].romanizedWords = pieces
+        changed()
+    }
+
+    private func splitReading(_ target: CreatorPieceEditor.Target, pieces: [String], allMatches: Bool) -> String? {
+        guard let row = document.lines.firstIndex(where: { $0.id == target.line }),
+              let current = document.lines[row].romanizedWords, current.indices.contains(target.index),
+              current[target.index].text == target.original else { return "This reading changed. Select it again." }
+        guard splitPiece(current[target.index], into: pieces) != nil else { return "The selected timing is too short for this split." }
+        let rows = allMatches ? document.lines.indices : row..<(row + 1)
+        var edits: [(Int, [LyricWord])] = []
+        for candidate in rows {
+            guard let words = document.lines[candidate].romanizedWords else { continue }
+            let next = words.enumerated().flatMap { index, word in
+                if (candidate == row && index == target.index) ||
+                    (allMatches && word.text.stripped == target.original.stripped) {
+                    return splitPiece(word, into: pieces) ?? [word]
+                }
+                return [word]
+            }
+            if next != words { edits.append((candidate, next)) }
+        }
+        guard !edits.isEmpty else { return nil }
+        recordEdit()
+        for (row, words) in edits {
+            document.lines[row].romanizedWords = words
+            document.lines[row].romanization = words.map(\.text).joined().stripped
+        }
+        changed()
+        return nil
     }
 
     @ViewBuilder private var audioOptions: some View {
@@ -1571,11 +1655,24 @@ struct CreatorScreen: View {
                 line.end = max(line.end, last)
             }
         }
-        line.words = words
-        if line.romanizedWords != nil {
-            let reading = LyricWording.timedWords(for: line.romanization, from: words)
-            line.romanizedWords = reading.isEmpty ? nil : reading
+        if let reading = line.romanizedWords {
+            let original = line.words
+            if original.map(\.text) == words.map(\.text) {
+                line.romanizedWords = reading.map { piece in
+                    guard piece.hasTiming, let word = original.firstIndex(where: {
+                        $0.hasTiming && $0.start <= piece.start + 0.000_001 && $0.end >= piece.end - 0.000_001
+                    }), words[word].hasTiming else { return piece }
+                    let before = original[word]
+                    let after = words[word]
+                    let scale = (after.end - after.start) / (before.end - before.start)
+                    var updated = piece
+                    updated.start = after.start + max(0, piece.start - before.start) * scale
+                    updated.end = min(after.end, after.start + (piece.end - before.start) * scale)
+                    return updated
+                }
+            }
         }
+        line.words = words
         document.lines[index] = line
         changed()
     }

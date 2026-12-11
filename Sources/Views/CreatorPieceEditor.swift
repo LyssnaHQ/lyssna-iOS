@@ -9,6 +9,7 @@ struct CreatorPieceEditor: View {
     }
 
     let target: Target
+    var reading = false
     let apply: ([String], Bool) -> String?
     @Environment(\.dismiss) private var dismiss
     @AppStorage("Lyssna.creator.rememberedSplits") private var saved = Data()
@@ -44,15 +45,16 @@ struct CreatorPieceEditor: View {
                         Button("Use suggested syllables") { text = suggestion }
                     }
                     Toggle("Apply to matching pieces", isOn: $allMatches)
-                    if canRemember { Toggle("Remember this split", isOn: $remember) }
+                    if canRemember && !reading { Toggle("Remember this split", isOn: $remember) }
                     if let problem { Text(problem).foregroundStyle(.secondary) }
                 } header: {
                     Text(target.original.stripped)
                 } footer: {
-                    Text("Type | between syllables. New syllables divide the original timing evenly.")
+                    Text(reading ? "Type | between reading syllables. Each syllable can be timed independently." :
+                         "Type | between syllables. New syllables divide the original timing evenly.")
                 }
             }
-            .navigationTitle("Replace or Split")
+            .navigationTitle(reading ? "Split Reading" : "Replace or Split")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
