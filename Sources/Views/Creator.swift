@@ -13,6 +13,7 @@ struct CreatorScreen: View {
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.openURL) private var openURL
     @Environment(\.scenePhase) private var scenePhase
     @State private var audio = EditorAudio()
     @AppStorage("Lyssna.creator.repeatSong") private var repeatSong = true
@@ -72,6 +73,11 @@ struct CreatorScreen: View {
     @State private var export: LyssnaFile?
     @State private var exportFormat: TimedLyricFormat?
     @State private var showingExportFormats = false
+    @State private var showingGenius = false
+    @State private var geniusTask: Task<Void, Never>?
+    @State private var geniusSource: GeniusSource?
+    @State private var geniusProposal: GeniusProposal?
+    @State private var pastingFromGenius = false
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
     @State private var notice: String?
@@ -86,6 +92,19 @@ struct CreatorScreen: View {
 
     private static let minimumSpan: TimeInterval = 0.001
     private static let historyLimit = 24
+
+    private struct GeniusSource {
+        let song: Song
+        let text: String
+    }
+
+    private struct GeniusProposal: Identifiable {
+        let id = UUID()
+        let songURI: String
+        let mode: CreatorGenius
+        let original: [LyricLine]
+        let updated: [LyricLine]
+    }
 
     private struct EditSnapshot {
         let document: LyricDocument
@@ -313,6 +332,7 @@ struct CreatorScreen: View {
             session.creatorRepeat.update(song: nil, playback: session.playback)
             saveDraft(checkpoint: true)
             replayTask?.cancel()
+            geniusTask?.cancel()
             audio.close()
             session.autoCapture.setEditorActive(false)
             if capture.isActive { Task { await capture.cancel() } }
@@ -342,7 +362,18 @@ struct CreatorScreen: View {
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
         .modifier(CreatorRecordingExport(request: $recordingExport))
-        .sheet(isPresented: $showTextEditor) { pasteSheet }
+        .confirmationDialog("Genius", isPresented: $showingGenius, titleVisibility: .visible) {
+            ForEach(CreatorGenius.allCases) { mode in
+                if mode == .lyrics || !document.lines.isEmpty {
+                    Button(mode.title) { loadGenius(mode) }
+                }
+            }
+            if let song {
+                Button("Open Genius in browser") { openURL(CreatorGenius.url(for: song, open: true)) }
+            }
+        }
+        .sheet(isPresented: $showTextEditor, onDismiss: { pastingFromGenius = false }) { pasteSheet }
+        .sheet(item: $geniusProposal) { proposal in geniusReview(proposal) }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
@@ -1446,6 +1477,10 @@ struct CreatorScreen: View {
             }.disabled(!document.usable)
             creatorAction("Export lyrics", "square.and.arrow.up") { showingExportFormats = true }
                 .disabled(!document.usable)
+            if review == nil, !session.preview {
+                creatorAction(geniusTask == nil ? "Genius" : "Loading Genius…", "globe") { showingGenius = true }
+                    .disabled(song == nil || geniusTask != nil || capture.isActive || submitting)
+            }
             if !session.preview, review == nil {
                 creatorAction("Submit to Lyssna", "paperplane") {
                     guard outputDocument() != nil else { return }
@@ -1524,8 +1559,76 @@ struct CreatorScreen: View {
         var updated = document
         updated.lines = CreatorLyricText.preservingTimings(lines, from: document.lines)
         updated.instrumental = false
+        if pastingFromGenius { updated.appleOriginal = nil }
         replace(with: updated)
         showTextEditor = false
+    }
+
+    private func loadGenius(_ mode: CreatorGenius) {
+        guard let song, geniusTask == nil else { return }
+        let original = document.lines
+        geniusTask = Task {
+            defer { geniusTask = nil }
+            do {
+                let text: String
+                if let geniusSource, geniusSource.song == song { text = geniusSource.text }
+                else { text = try await CreatorGenius.fetch(for: song) }
+                try Task.checkCancellation()
+                let worker = Task.detached(priority: .userInitiated) {
+                    mode.proposals(for: original, text: text, song: song)
+                }
+                let updated = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+                guard self.song?.uri == song.uri, document.lines == original else {
+                    notice = "The draft changed while Genius was loading. Fetch again to review suggestions."
+                    return
+                }
+                geniusSource = GeniusSource(song: song, text: text)
+                if mode == .lyrics {
+                    guard updated.contains(where: { !$0.text.isEmpty }) else {
+                        notice = "Genius returned no lyric lines for this track."
+                        return
+                    }
+                    pastedLyrics = CreatorLyricText.format(updated)
+                    pastingFromGenius = true
+                    showTextEditor = true
+                } else if updated != original {
+                    geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original, updated: updated)
+                } else {
+                    notice = "Genius has no matching changes for these lyrics."
+                }
+            } catch {
+                if !Task.isCancelled { notice = error.localizedDescription }
+            }
+        }
+    }
+
+    private func geniusReview(_ proposal: GeniusProposal) -> some View {
+        NavigationStack {
+            LyssnaList {
+                ForEach(proposal.updated.indices.filter { proposal.updated[$0] != proposal.original[$0] }, id: \.self) { index in
+                    let before = proposal.original[index]
+                    let after = proposal.updated[index]
+                    VStack(alignment: .leading, spacing: 4) {
+                        if proposal.mode == .sections {
+                            Text(after.section ?? "").font(.headline)
+                            Text(after.text).foregroundStyle(.secondary)
+                        } else {
+                            Text(before.text).foregroundStyle(.secondary)
+                            Text(after.text)
+                        }
+                    }
+                }
+            }
+            .lyssnaPage(proposal.mode.title, close: { geniusProposal = nil }) {
+                Button("Apply") {
+                    if song?.uri == proposal.songURI, document.lines == proposal.original { applyLineEdits(proposal.updated) }
+                    else { notice = "The draft changed. Fetch Genius suggestions again." }
+                    geniusProposal = nil
+                }
+                .buttonStyle(LyssnaButtonStyle(primary: true))
+            }
+        }
     }
 
     private var previewSheet: some View {
