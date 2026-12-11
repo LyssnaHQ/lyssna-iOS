@@ -21,6 +21,8 @@ struct CreatorScreen: View {
     @State private var selected: UUID?
     @State private var selectingLines = false
     @State private var pickedLines: Set<UUID> = []
+    @State private var batchTiming: BatchTiming?
+    @State private var shiftMilliseconds = 0
     @State private var selectedWord: Int?
     @State private var wordText = ""
     @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
@@ -97,6 +99,11 @@ struct CreatorScreen: View {
 
     private enum Boundary: Equatable {
         case start, end
+    }
+
+    private enum BatchTiming: String, Identifiable {
+        case shift, clear, delete
+        var id: Self { self }
     }
 
     private var matchesHost: Bool { song?.uri == session.playback.song?.uri && song != nil }
@@ -291,6 +298,7 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
+        .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
         .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
         .sheet(item: $editingPiece) { target in
@@ -472,6 +480,26 @@ struct CreatorScreen: View {
                             if let clipboard = session.creatorClipboard { pasteLines(clipboard.text) }
                         }
                     }
+                    if selectingLines {
+                        Button("Select all lines") { pickedLines = Set(document.lines.map(\.id)) }
+                    }
+                    if !lineActionIDs.isEmpty {
+                        Section("Selected lines") {
+                            Button("Shift timing", systemImage: "clock.arrow.circlepath") {
+                                shiftMilliseconds = 0
+                                batchTiming = .shift
+                            }
+                            Button("Clear timing", systemImage: "eraser") { batchTiming = .clear }
+                            Menu("Voice", systemImage: "person.wave.2") {
+                                ForEach(Singer.allCases) { singer in
+                                    Button(singer.title) { assignVoice(singer) }
+                                }
+                                Button("Make backing vocals") { assignBacking(true) }
+                                Button("Make main vocals") { assignBacking(false) }
+                            }
+                            Button("Delete selected lines", systemImage: "trash", role: .destructive) { batchTiming = .delete }
+                        }
+                    }
                 }
                 .labelStyle(.iconOnly)
             }
@@ -536,6 +564,131 @@ struct CreatorScreen: View {
                 changed()
             }
         }
+    }
+
+    private var lineActionIDs: Set<UUID> {
+        if selectingLines { return pickedLines.intersection(document.lines.map(\.id)) }
+        return selected.map { [$0] } ?? []
+    }
+
+    private func batchTimingSheet(_ operation: BatchTiming) -> some View {
+        let count = lineActionIDs.count
+        let title = operation == .shift ? "Shift Timing" : operation == .clear ? "Clear Timing" : "Delete Lines"
+        return NavigationStack {
+            LyssnaList {
+                LyssnaSection {
+                    LabeledContent("Selected lines", value: count.formatted())
+                    if operation == .shift {
+                        TextField("Shift in milliseconds", value: $shiftMilliseconds, format: .number.grouping(.never))
+                            .keyboardType(.numbersAndPunctuation)
+                        Text("Negative values move lyrics earlier. The shift stops at the track boundaries.")
+                            .foregroundStyle(.secondary)
+                    } else if operation == .clear {
+                        Text("Clear line, word, and reading timestamps from the selection.")
+                    } else {
+                        Text("Remove the selected lines from this draft.")
+                    }
+                }
+            }
+            .navigationTitle(title)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("Cancel") { batchTiming = nil } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button(operation == .delete ? "Delete" : "Apply", role: operation == .delete ? .destructive : nil) {
+                        batchTiming = nil
+                        applyBatchTiming(operation)
+                    }
+                    .disabled(count == 0 || (operation == .shift && shiftMilliseconds == 0))
+                }
+            }
+        }
+    }
+
+    private func applyBatchTiming(_ operation: BatchTiming) {
+        let ids = lineActionIDs
+        switch operation {
+        case .delete:
+            let remaining = document.lines.filter { !ids.contains($0.id) }.map { original in
+                var line = original
+                if let lead = line.backingFor, ids.contains(lead) { line.backingFor = nil }
+                return line
+            }
+            applyLineEdits(remaining)
+            pickedLines.removeAll()
+            selectingLines = false
+        case .clear:
+            updateSelectedLines { line in
+                line.start = 0
+                line.end = 0
+                for index in line.words.indices { line.words[index].start = 0; line.words[index].end = 0 }
+                line.romanizedWords = nil
+                line.displayTranslationWords = nil
+            }
+        case .shift:
+            let bounds = document.lines.lazy.filter { ids.contains($0.id) }.compactMap { line -> ClosedRange<Double>? in
+                var times = line.end > line.start || line.start > 0 ? [line.start, line.end].filter { $0 >= line.start } : []
+                for piece in line.words + (line.romanizedWords ?? []) + (line.displayTranslationWords ?? []) where piece.hasOnset {
+                    times.append(piece.start)
+                    if piece.hasTiming { times.append(piece.end) }
+                }
+                guard let low = times.min(), let high = times.max(), low.isFinite, high.isFinite else { return nil }
+                return low...high
+            }
+            guard let first = bounds.map(\.lowerBound).min(), let last = bounds.map(\.upperBound).max() else { return }
+            let requested = Double(shiftMilliseconds) / 1_000
+            let shift = requested < 0 ? max(-first, requested) : min(max(0, timingLimit - last), requested)
+            guard shift != 0 else { notice = "The selection is already at the track boundary."; return }
+            func moved(_ piece: LyricWord) -> LyricWord {
+                var changed = piece
+                if piece.hasOnset { changed.start = max(0, piece.start + shift) }
+                if piece.hasTiming { changed.end += shift }
+                else if piece.hasOnset { changed.end = -1 }
+                return changed
+            }
+            updateSelectedLines { line in
+                if line.end > line.start { line.start = max(0, line.start + shift); line.end += shift }
+                else if line.start > 0 { line.start = max(0, line.start + shift) }
+                line.words = line.words.map(moved)
+                line.romanizedWords = line.romanizedWords?.map(moved)
+                line.displayTranslationWords = line.displayTranslationWords?.map(moved)
+            }
+        }
+    }
+
+    private func assignVoice(_ singer: Singer) {
+        updateSelectedLines { line in
+            line.singer = singer
+            for index in line.words.indices { line.words[index].singer = nil }
+        }
+    }
+
+    private func assignBacking(_ backing: Bool) {
+        let ids = lineActionIDs
+        var lines = document.lines
+        for index in lines.indices {
+            if ids.contains(lines[index].id), lines[index].backing != backing {
+                lines[index].backing = backing
+                lines[index].backingFor = nil
+            }
+            if backing, let lead = lines[index].backingFor, ids.contains(lead) { lines[index].backingFor = nil }
+        }
+        applyLineEdits(lines)
+    }
+
+    private func updateSelectedLines(_ edit: (inout LyricLine) -> Void) {
+        let ids = lineActionIDs
+        var lines = document.lines
+        for index in lines.indices where ids.contains(lines[index].id) { edit(&lines[index]) }
+        applyLineEdits(lines)
+    }
+
+    private func applyLineEdits(_ lines: [LyricLine]) {
+        guard lines != document.lines else { return }
+        recordEdit()
+        document.lines = lines
+        if selectedIndex == nil { select(lines.first) }
+        changed()
     }
 
     private func copyLines() {
