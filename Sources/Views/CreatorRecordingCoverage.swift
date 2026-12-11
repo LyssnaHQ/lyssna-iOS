@@ -92,6 +92,8 @@ struct CreatorRecordingCoverage: Sendable {
             throw CocoaError(.fileWriteUnknown)
         }
         func time(_ seconds: TimeInterval) -> CMTime { CMTime(seconds: seconds, preferredTimescale: 60_000) }
+        var previous: Section?
+        var correction: TimeInterval = 0
         for section in plan {
             try Task.checkCancellation()
             let asset = AVURLAsset(url: section.take.url)
@@ -99,11 +101,31 @@ struct CreatorRecordingCoverage: Sendable {
                 throw CocoaError(.fileReadCorruptFile)
             }
             let trackRange = try await track.load(.timeRange)
-            let start = CMTimeAdd(trackRange.start, time(section.range.lowerBound - section.take.offset))
+            let aligned: TimeInterval
+            if let previous, previous.take.url != section.take.url {
+                let lastCorrection = correction
+                let worker = Task.detached(priority: .userInitiated) {
+                    CreatorRecordingAlignment.correction(previous: previous, previousCorrection: lastCorrection, next: section)
+                }
+                aligned = await withTaskCancellationHandler { await worker.value ?? 0 } onCancel: { worker.cancel() }
+                try Task.checkCancellation()
+            } else {
+                aligned = correction
+            }
+            let nominal = section.range.lowerBound - section.take.offset
+            correction = nominal + aligned >= 0 ? aligned : 0
+            previous = section
+            let start = CMTimeAdd(trackRange.start, time(nominal + correction))
             let wanted = CMTimeRange(start: start, duration: time(section.range.upperBound - section.range.lowerBound))
             let usable = wanted.intersection(trackRange)
             guard usable.isValid, usable.duration > .zero else { continue }
             try output.insertTimeRange(usable, of: track, at: time(section.range.lowerBound - first.range.lowerBound))
+        }
+        if let last = plan.last {
+            let expected = time(last.range.upperBound - first.range.lowerBound)
+            if expected > mix.duration {
+                output.insertEmptyTimeRange(CMTimeRange(start: mix.duration, end: expected))
+            }
         }
         guard mix.duration > .zero, let exporter = AVAssetExportSession(asset: mix, presetName: AVAssetExportPresetAppleM4A) else {
             throw CocoaError(.fileWriteUnknown)
