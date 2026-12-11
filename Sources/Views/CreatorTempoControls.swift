@@ -7,6 +7,7 @@ struct CreatorTempoControls: View {
     let audioOffset: TimeInterval
     let sourceVersion: Int
     @Binding var beat: CreatorBeat?
+    @Binding var automatic: Bool
     @Binding var subdivision: Int
     @Binding var click: Bool
 
@@ -17,6 +18,7 @@ struct CreatorTempoControls: View {
 
     var body: some View {
         DisclosureGroup {
+            Toggle("Auto Detect BPM", isOn: $automatic)
             HStack(spacing: 12) {
                 Button("Tap tempo", systemImage: "hand.tap") {
                     taps.tap(wall: ProcessInfo.processInfo.systemUptime, songTime: playing ? elapsed() : nil)

@@ -52,7 +52,10 @@ struct CreatorScreen: View {
     @State private var spectrogram = false
     @State private var showSpectrumSettings = false
     private var spectrumPreferences = CreatorSpectrumPreferences()
-    @State private var editorBeat: CreatorBeat?
+    @AppStorage("Lyssna.creator.autoDetectBPM") private var autoDetectBPM = true
+    @State private var savedEditorBeat: CreatorBeat?
+    @State private var detectedEditorBeat: CreatorBeat?
+    @State private var beatEdited = false
     @State private var beatDivision = 1
     @State private var timingMode = CreatorTimingMode.off
     @State private var timingAssistance = CreatorTimingAssistance()
@@ -151,6 +154,63 @@ struct CreatorScreen: View {
 
     private var coverageRequest: CoverageRequest {
         CoverageRequest(takes: takes, duration: song?.duration ?? 0)
+    }
+
+    private struct TempoSource: Equatable, Sendable {
+        let url: URL
+        let offset: TimeInterval
+    }
+
+    private struct TempoRequest: Equatable {
+        let songURI: String
+        let sources: [TempoSource]
+    }
+
+    private var editorBeat: CreatorBeat? {
+        savedEditorBeat ?? (autoDetectBPM && !beatEdited ? detectedEditorBeat : nil)
+    }
+
+    private var tempoRequest: TempoRequest? {
+        guard let song, autoDetectBPM, !beatEdited, savedEditorBeat == nil, !loadingAudio,
+              scenePhase == .active else { return nil }
+        var sources = [TempoSource]()
+        if let url = audio.sourceURL, audio.duration >= CreatorTempoAnalysis.minimumDuration {
+            sources.append(TempoSource(url: url, offset: activeTake?.offset ?? 0))
+        }
+        let recordings = recordingCoverage?.sections ?? []
+        let longest = recordings.filter {
+            takes.contains($0.take) && $0.take != activeTake &&
+                $0.range.upperBound - $0.range.lowerBound >= CreatorTempoAnalysis.minimumDuration
+        }.sorted {
+            $0.range.upperBound - $0.range.lowerBound > $1.range.upperBound - $1.range.lowerBound
+        }
+        sources += longest.prefix(3).map { TempoSource(url: $0.take.url, offset: $0.take.offset) }
+        return sources.isEmpty ? nil : TempoRequest(songURI: song.uri, sources: sources)
+    }
+
+    private func detectTempo(_ request: TempoRequest) async {
+        let worker = Task.detached(priority: .utility) { () -> CreatorBeat? in
+            for source in request.sources {
+                guard !Task.isCancelled else { return nil }
+                if var beat = (try? CreatorTempoAnalysis.read(source.url))?.first?.beat {
+                    beat.anchor += source.offset
+                    return beat
+                }
+            }
+            return nil
+        }
+        let beat = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+        guard !Task.isCancelled, tempoRequest == request else { return }
+        detectedEditorBeat = beat
+    }
+
+    private func setEditorBeat(_ beat: CreatorBeat?) {
+        guard let song else { return }
+        beatEdited = beat == nil
+        savedEditorBeat = beat
+        detectedEditorBeat = nil
+        do { try session.library.saveCreatorBeat(beat, for: song) }
+        catch { notice = error.localizedDescription }
     }
 
     private struct TypingEdit {
@@ -322,10 +382,8 @@ struct CreatorScreen: View {
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
         }
-        .onChange(of: editorBeat) { _, beat in
-            guard let song else { return }
-            do { try session.library.saveCreatorBeat(beat, for: song) }
-            catch { notice = error.localizedDescription }
+        .task(id: tempoRequest) { [request = tempoRequest] in
+            if let request { await detectTempo(request) }
         }
         .task(id: MetronomePlan(beat: editorBeat, enabled: metronomeEnabled && live && !capture.isActive && scenePhase == .active,
                                 source: audio.sourceVersion &+ audioSeekRevision)) {
@@ -1394,7 +1452,8 @@ struct CreatorScreen: View {
 
     @ViewBuilder private var tempoControls: some View {
         CreatorTempoControls(audio: audio, elapsed: { elapsed }, playing: live, audioOffset: activeTake?.offset ?? 0,
-                             sourceVersion: audio.sourceVersion &+ audioSeekRevision, beat: $editorBeat,
+                             sourceVersion: audio.sourceVersion &+ audioSeekRevision,
+                             beat: Binding(get: { editorBeat }, set: setEditorBeat), automatic: $autoDetectBPM,
                              subdivision: $beatDivision, click: $metronomeEnabled)
         CreatorTimingControls(localAudio: useLocalAudio || capture.phase == .recording, hasBeat: editorBeat != nil,
                               mode: $timingMode, settings: $timingAssistance)
@@ -1898,7 +1957,9 @@ struct CreatorScreen: View {
 
     private func openEditor(for current: Song, document: LyricDocument) {
         song = current
-        editorBeat = session.library.creatorBeat(for: current)
+        savedEditorBeat = session.library.creatorBeat(for: current)
+        detectedEditorBeat = nil
+        beatEdited = false
         takes = CreatorTake.takes(for: current)
         self.document = document
         select(document.lines.first)

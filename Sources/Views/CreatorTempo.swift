@@ -70,6 +70,8 @@ struct CreatorBeatTapSequence {
 }
 
 enum CreatorTempoAnalysis {
+    static let minimumDuration: TimeInterval = 5
+
     struct Candidate: Equatable, Identifiable, Sendable {
         var beat: CreatorBeat
         var score: Double
@@ -91,7 +93,7 @@ enum CreatorTempoAnalysis {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let format = file.processingFormat
         let rate = format.sampleRate
-        guard rate.isFinite, (8_000...384_000).contains(rate), Double(file.length) / rate >= 5,
+        guard rate.isFinite, (8_000...384_000).contains(rate), Double(file.length) / rate >= minimumDuration,
               let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096) else { return [] }
         var detector = OnsetDetector(rate: rate)
         let limit = min(file.length, AVAudioFramePosition(rate * 600))
