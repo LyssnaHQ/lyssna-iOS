@@ -2,6 +2,7 @@ import Foundation
 
 struct PlaylistLibraryEntry: Identifiable {
     static let libraryURI = "spotify:collection:playlists"
+    static let showArtworkKey = "Lyssna.playlists.showArtwork"
 
     let uri: String
     let title: String

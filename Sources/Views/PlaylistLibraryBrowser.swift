@@ -8,7 +8,7 @@ struct PlaylistLibraryBrowser: View {
     @State private var pending: UUID?
     @State private var notice: String?
     @State private var djPlaylist: PlaylistLibraryEntry?
-    @AppStorage("Lyssna.playlists.showArtwork") private var showArtwork = true
+    @AppStorage(PlaylistLibraryEntry.showArtworkKey) private var showArtwork = true
     @AppStorage(PlaylistLibraryPins.key) private var storedPins = ""
 
     private var pins: Set<String> { PlaylistLibraryPins.decode(storedPins) }
