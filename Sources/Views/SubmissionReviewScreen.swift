@@ -360,6 +360,7 @@ struct SubmissionDetailScreen: View {
     @State private var preview: LyricDocument?
     @State private var showingPreview = false
     @State private var comparison: ReviewDiff?
+    @State private var comparisonDocument: LyricDocument?
     @State private var showingComparison = false
     @State private var importing = false
     @State private var prompt: LyssnaPrompt?
@@ -371,6 +372,8 @@ struct SubmissionDetailScreen: View {
     @State private var pendingCorrection: ReviewCorrectionDraft?
     @State private var correctionExport: LyssnaFile?
     @State private var exportingCorrection = false
+    @State private var quotedDraft: ReviewQuoteDestination?
+    @FocusState private var focusedDraft: ReviewQuoteDestination?
 
     private struct Edit: Identifiable {
         let id = UUID()
@@ -392,6 +395,15 @@ struct SubmissionDetailScreen: View {
     }
 
     var body: some View {
+        ScrollViewReader { scroller in
+            reviewList
+                .onChange(of: focusedDraft) { _, destination in
+                    if let destination { scroller.scrollTo(destination, anchor: .center) }
+                }
+        }
+    }
+
+    private var reviewList: some View {
         LyssnaList {
             LyssnaSection(submission.songTitle) {
                 LabeledContent("Status", value: submission.statusText)
@@ -457,6 +469,8 @@ struct SubmissionDetailScreen: View {
                 }
                 if account != nil {
                     TextField("Write a comment", text: Binding(get: { reply }, set: updateReply), axis: .vertical)
+                        .focused($focusedDraft, equals: .comment)
+                        .id(ReviewQuoteDestination.comment)
                     Button("Send comment", systemImage: "paperplane", action: sendComment)
                         .disabled(reply.stripped.isEmpty || (reviewing && lock?.ours != true))
                 }
@@ -507,13 +521,23 @@ struct SubmissionDetailScreen: View {
         .task(id: seekRequest) {
             if let seekRequest { await seek(to: seekRequest.position) }
         }
-        .sheet(isPresented: $showingPreview) {
+        .sheet(isPresented: $showingPreview, onDismiss: focusQuotedDraft) {
             if let preview { NavigationStack {
                 submittedLyrics(preview)
             } }
         }
-        .sheet(isPresented: $showingComparison) {
-            if let comparison { ReviewDiffScreen(title: submission.songTitle, diff: comparison) }
+        .sheet(isPresented: $showingComparison, onDismiss: focusQuotedDraft) {
+            if let comparison, let comparisonDocument {
+                ReviewDiffScreen(title: submission.songTitle, diff: comparison, quoteDestinations: quoteDestinations) { row, destination in
+                    let quote: String?
+                    if let line = row.after {
+                        quote = ReviewQuote.format(line: line, in: comparisonDocument)
+                    } else {
+                        quote = row.before.flatMap { ReviewQuote.format(line: $0, in: LyricDocument()) }
+                    }
+                    if let quote, insertQuote(quote, into: destination) { showingComparison = false }
+                }
+            }
         }
         .sheet(item: $editing) { draft in
             if let session {
@@ -662,6 +686,8 @@ struct SubmissionDetailScreen: View {
                     }
                 }
                 TextField("Review note", text: decisionBinding(\.note), axis: .vertical)
+                    .focused($focusedDraft, equals: .decision)
+                    .id(ReviewQuoteDestination.decision)
                 let actionTitle = decisionDraft.decision == .approve && correction != nil ?
                     "Approve and submit correction" : decisionDraft.decision.title
                 Button(actionTitle, systemImage: "checkmark.circle") {
@@ -908,12 +934,16 @@ struct SubmissionDetailScreen: View {
                             if settings.translationMode != .off, !line.translation.stripped.isEmpty {
                                 Text(line.translation).foregroundStyle(.secondary).textSelection(.enabled)
                             }
-                            if account != nil, !reviewing || lock?.ours == true {
-                                Menu("Quote in comment", systemImage: "quote.bubble") {
-                                    Button("Quote line") { insertQuote(line, in: document) }
-                                    ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
-                                        if !word.text.stripped.isEmpty {
-                                            Button(word.text.stripped) { insertQuote(line, word: index, in: document) }
+                            if !quoteDestinations.isEmpty {
+                                Menu("Quote lyrics", systemImage: "quote.bubble") {
+                                    ForEach(quoteDestinations) { destination in
+                                        Menu(destination.rawValue) {
+                                            Button("Quote line") { quote(line, in: document, into: destination) }
+                                            ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
+                                                if !word.text.stripped.isEmpty {
+                                                    Button(word.text.stripped) { quote(line, word: index, in: document, into: destination) }
+                                                }
+                                            }
                                         }
                                     }
                                 }
@@ -935,15 +965,36 @@ struct SubmissionDetailScreen: View {
         }
     }
 
-    private func insertQuote(_ line: LyricLine, word: Int? = nil, in document: LyricDocument) {
+    private var quoteDestinations: [ReviewQuoteDestination] {
+        guard account != nil, !reviewing || lock?.ours == true else { return [] }
+        return reviewing && submission.awaitingReview ? [.comment, .decision] : [.comment]
+    }
+
+    private func quote(_ line: LyricLine, word: Int? = nil, in document: LyricDocument, into destination: ReviewQuoteDestination) {
         guard let quote = ReviewQuote.format(line: line, word: word, in: document) else { return }
-        let next = reply.isEmpty ? quote : reply + "\n" + quote
-        showingPreview = false
-        if next.utf8.count <= 8_000 {
-            updateReply(next)
-        } else {
-            show(LyricsServiceError.unavailable("The quote would make this comment larger than 8 KB."))
+        if insertQuote(quote, into: destination) { showingPreview = false }
+    }
+
+    private func insertQuote(_ quote: String, into destination: ReviewQuoteDestination) -> Bool {
+        guard quoteDestinations.contains(destination) else { return false }
+        let previous = destination == .comment ? reply : decisionDraft.note
+        let separator = previous.isEmpty || previous.hasSuffix("\n") ? "" : "\n"
+        let next = previous + separator + quote
+        guard next.utf8.count <= 8_000 else {
+            showingPreview = false
+            showingComparison = false
+            show(LyricsServiceError.unavailable("The quote would make this draft larger than 8 KB."))
+            return false
         }
+        if destination == .comment { updateReply(next) }
+        else { decisionBinding(\.note).wrappedValue = next }
+        quotedDraft = destination
+        return true
+    }
+
+    private func focusQuotedDraft() {
+        if let quotedDraft { focusedDraft = quotedDraft }
+        quotedDraft = nil
     }
 
     private func seek(to position: TimeInterval) async {
@@ -981,13 +1032,16 @@ struct SubmissionDetailScreen: View {
             async let pending = service.revisionTTML(head, account: revision)
             let (baseFile, headFile) = try await (earlier, pending)
             let work = Task.detached(priority: .userInitiated) {
-                try ReviewDiff.compare(LyricFiles.parse(baseFile), LyricFiles.parse(headFile))
+                let submitted = try LyricFiles.parse(headFile)
+                return (try ReviewDiff.compare(LyricFiles.parse(baseFile), submitted), submitted)
             }
-            comparison = try await withTaskCancellationHandler {
+            let (diff, document) = try await withTaskCancellationHandler {
                 try await work.value
             } onCancel: {
                 work.cancel()
             }
+            comparison = diff
+            comparisonDocument = document
             showingComparison = true
         }
     }

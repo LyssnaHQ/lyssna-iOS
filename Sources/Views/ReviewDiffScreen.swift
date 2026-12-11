@@ -3,6 +3,8 @@ import SwiftUI
 struct ReviewDiffScreen: View {
     let title: String
     let diff: ReviewDiff
+    var quoteDestinations = [ReviewQuoteDestination]()
+    var quote: ((ReviewDiff.Row, ReviewQuoteDestination) -> Void)?
     @Environment(\.dismiss) private var dismiss
     @State private var showUnchanged = false
 
@@ -64,6 +66,14 @@ struct ReviewDiffScreen: View {
                 Text(row.changes.map(\.rawValue).joined(separator: " · "))
                     .font(.caption)
                     .foregroundStyle(.secondary)
+            }
+            if let quote, !quoteDestinations.isEmpty {
+                Menu("Quote line", systemImage: "quote.bubble") {
+                    ForEach(quoteDestinations) { destination in
+                        Button(destination.rawValue) { quote(row, destination) }
+                    }
+                }
+                .buttonStyle(.borderless)
             }
         }
         .textSelection(.enabled)

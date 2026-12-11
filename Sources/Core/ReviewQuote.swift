@@ -1,5 +1,12 @@
 import Foundation
 
+enum ReviewQuoteDestination: String, CaseIterable, Identifiable {
+    case comment = "Comment"
+    case decision = "Review note"
+
+    var id: Self { self }
+}
+
 enum ReviewQuote {
     static func format(line: LyricLine, word: Int? = nil, in document: LyricDocument) -> String? {
         let matches = document.lines.filter { normalized($0.text) == normalized(line.text) }
