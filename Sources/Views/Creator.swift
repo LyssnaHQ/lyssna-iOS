@@ -94,6 +94,7 @@ struct CreatorScreen: View {
     @State private var showSubmit = false
     @State private var submissionDelegation: LyssnaDelegation?
     @State private var submitting = false
+    @StateObject private var firstUpload = FirstUploadNotice()
     @State private var dirty = false
     @State private var undoEdits = [EditSnapshot]()
     @State private var redoEdits = [EditSnapshot]()
@@ -458,6 +459,7 @@ struct CreatorScreen: View {
             }
         }
         .lyssnaPrompt(prompt, dismiss: dismissPrompt)
+        .firstUploadNotice(firstUpload, presented: $firstUpload.presented)
         .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
     }
 
@@ -2661,9 +2663,12 @@ struct CreatorScreen: View {
         Task {
             defer { submitting = false }
             do {
-                let response = try await session.service.submit(result, for: song, coverPNG: cover, as: delegation)
+                let response = try await session.service.submit(result, for: song, coverPNG: cover, as: delegation,
+                                                                confirmFirstUpload: { await firstUpload.confirm() })
                 notice = response.message
                 if response.approved { session.reload(clearSavedLookups: true) }
+            } catch is CancellationError {
+                return
             } catch { notice = error.localizedDescription }
         }
     }

@@ -822,6 +822,7 @@ private struct LyricFilesView: View {
     @State private var submissionSong: Song?
     @State private var submission: FileSubmission?
     @State private var submitting = false
+    @StateObject private var firstUpload = FirstUploadNotice()
     @State private var notice: String?
     @State private var filter = ""
     @State private var exporting = false
@@ -958,6 +959,7 @@ private struct LyricFilesView: View {
             else if submission != nil { submission = nil }
             else { notice = nil }
         }
+        .firstUploadNotice(firstUpload, presented: $firstUpload.presented)
         .sheet(item: $assignment) { issue in
             TrackAssignment(filename: issue.name) { track in
                 guard let file = issue.file else { return }
@@ -1055,9 +1057,13 @@ private struct LyricFilesView: View {
         Task {
             defer { submitting = false }
             do {
-                let result = try await session.service.submit(upload.document, for: upload.song, coverPNG: cover, as: upload.delegation)
+                let result = try await session.service.submit(upload.document, for: upload.song, coverPNG: cover,
+                                                              as: upload.delegation,
+                                                              confirmFirstUpload: { await firstUpload.confirm() })
                 if result.approved { session.refreshCommunityLyrics(for: upload.song) }
                 notice = result.message
+            } catch is CancellationError {
+                return
             } catch {
                 notice = error.localizedDescription
             }

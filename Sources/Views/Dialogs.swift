@@ -1,5 +1,27 @@
 import SwiftUI
 
+@MainActor
+final class FirstUploadNotice: ObservableObject {
+    @Published var presented = false
+    var available = false
+    private var decision: CheckedContinuation<Bool, Never>?
+
+    func confirm() async -> Bool {
+        guard available, !Task.isCancelled, decision == nil else { return false }
+        return await withCheckedContinuation { continuation in
+            decision = continuation
+            presented = true
+        }
+    }
+
+    func finish(_ accepted: Bool) {
+        let continuation = decision
+        decision = nil
+        presented = false
+        continuation?.resume(returning: accepted)
+    }
+}
+
 struct LyssnaPrompt {
     struct Alternative {
         let title: String
@@ -16,6 +38,30 @@ struct LyssnaPrompt {
 }
 
 extension View {
+    func firstUploadNotice(_ notice: FirstUploadNotice, presented: Binding<Bool>) -> some View {
+        onAppear { notice.available = true }
+        .onDisappear {
+            notice.available = false
+            notice.finish(false)
+        }
+        .sheet(isPresented: presented, onDismiss: { notice.finish(false) }) {
+            NavigationStack {
+                LyssnaList {
+                    LyssnaSection {
+                        Text("Published lyrics stay on Lyssna so the community can keep building on your sync. By uploading, you agree that you can’t remove your lyrics once they’re published.")
+                        Link(destination: URL(string: "https://lyssna.org/developers/terms#8-rights-in-the-data")!) {
+                            Label("Read the Lyssna terms", systemImage: "book")
+                        }
+                    }
+                }
+                .lyssnaPage("Before you upload", close: { notice.finish(false) }) {
+                    Button("Agree and upload") { notice.finish(true) }
+                        .buttonStyle(LyssnaButtonStyle(primary: true))
+                }
+            }
+        }
+    }
+
     func lyssnaPrompt(_ prompt: LyssnaPrompt?, dismiss: @escaping () -> Void) -> some View {
         modifier(LyssnaPromptOverlay(prompt: prompt, dismiss: dismiss))
     }

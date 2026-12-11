@@ -690,7 +690,8 @@ actor LyssnaService {
     }
 
     func submit(_ document: LyricDocument, for song: Song, coverPNG: Data? = nil,
-                as delegation: LyssnaDelegation? = nil) async throws -> LyssnaSubmission {
+                as delegation: LyssnaDelegation? = nil,
+                confirmFirstUpload: (@MainActor @Sendable () async -> Bool)? = nil) async throws -> LyssnaSubmission {
         guard !submitting else {
             throw LyricsServiceError.unavailable("A lyric submission is already in progress.")
         }
@@ -724,6 +725,18 @@ actor LyssnaService {
                 throw LyricsServiceError.staleConfiguration
             }
         }
+
+        if ttml != nil, let confirmFirstUpload {
+            let history = try await accountRequest("/v1/me/submissions", query: [.init(name: "limit", value: "1")])
+            try requireSuccess(history, fallback: "Couldn’t check your Lyssna upload history.")
+            if try history.decode([ReviewSubmission].self).isEmpty {
+                guard await confirmFirstUpload() else { throw CancellationError() }
+            }
+            guard revision == accountRevision, activeDelegation() == delegation else {
+                throw LyricsServiceError.staleConfiguration
+            }
+        }
+        try Task.checkCancellation()
 
         var links = [SubmissionLink]()
         if let isrc { links.append(.init(platform: "isrc", externalID: isrc)) }
