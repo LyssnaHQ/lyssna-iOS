@@ -153,8 +153,7 @@ struct AudioAnalysis: Sendable {
                     last = next
                 }
                 let power = max(0, last * last + previous * previous - coefficient * previous * last)
-                let db = 10 * log10(max(power / Float(sampleCount * sampleCount), 0.000_000_001))
-                return min(max((db + 73) / 65, 0), 1)
+                return 10 * log10(max(power / (Float(sampleCount * sampleCount) / 16), 0.000_000_001))
             })
         }
         guard !peaks.isEmpty else { return nil }
@@ -164,23 +163,26 @@ struct AudioAnalysis: Sendable {
 
 struct EditorWaveform: View {
     let analysis: AudioAnalysis
-    let spectrogram: Bool
+    let spectrumStyle: CreatorSpectrumStyle?
     let progress: Double
     var beat: CreatorBeat?
     var timeSpan: ClosedRange<TimeInterval>?
     var subdivision = 1
 
     var body: some View {
+        let colors = spectrumStyle?.colors.map(LyssnaColor.rgb)
         Canvas { context, size in
             let width = size.width / CGFloat(max(1, analysis.peaks.count))
-            if spectrogram, let rows = analysis.bands.first?.count, rows > 0 {
+            if let spectrumStyle, let colors, let rows = analysis.bands.first?.count, rows > 0 {
                 let height = size.height / CGFloat(rows)
+                context.fill(Path(CGRect(origin: .zero, size: size)), with: .color(colors[0]))
                 for (column, bands) in analysis.bands.enumerated() {
-                    for (row, intensity) in bands.enumerated() where intensity > 0.025 {
+                    for (row, decibels) in bands.enumerated() {
+                        let index = spectrumStyle.colorIndex(decibels: decibels)
+                        guard index > 0 else { continue }
                         let rect = CGRect(x: CGFloat(column) * width, y: size.height - CGFloat(row + 1) * height,
                                           width: width + 0.4, height: height + 0.4)
-                        let hue = 0.76 - Double(intensity) * 0.58
-                        context.fill(Path(rect), with: .color(Color(hue: hue, saturation: 0.72, brightness: Double(intensity))))
+                        context.fill(Path(rect), with: .color(colors[index]))
                     }
                 }
             } else {
@@ -203,7 +205,7 @@ struct EditorWaveform: View {
         .frame(height: 88)
         .background(LyssnaColor.ink, in: .rect(cornerRadius: 9))
         .clipShape(.rect(cornerRadius: 9))
-        .accessibilityLabel(spectrogram ? "Spectrogram" : "Waveform")
+        .accessibilityLabel(spectrumStyle != nil ? "Spectrogram" : "Waveform")
     }
 }
 

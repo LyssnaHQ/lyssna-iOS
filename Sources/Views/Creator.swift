@@ -22,6 +22,8 @@ struct CreatorScreen: View {
     @State private var useLocalAudio = false
     @State private var audioSeekRevision = 0
     @State private var spectrogram = false
+    @State private var showSpectrumSettings = false
+    private var spectrumPreferences = CreatorSpectrumPreferences()
     @State private var editorBeat: CreatorBeat?
     @State private var beatDivision = 1
     @State private var timingMode = CreatorTimingMode.off
@@ -235,6 +237,7 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
+        .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
         .sheet(isPresented: $calibratingTapOffset) {
             CreatorTapCalibration(offset: $tapOffset) {
                 metronome.stop()
@@ -708,6 +711,7 @@ struct CreatorScreen: View {
                 }
                 Toggle("Spectrogram", isOn: $spectrogram)
                 if spectrogram, let source = audio.sourceURL {
+                    Button("Spectrogram colors", systemImage: "paintpalette") { showSpectrumSettings = true }
                     if spectrogramExport != nil {
                         ProgressView("Rendering spectrogram")
                     } else {
@@ -721,11 +725,12 @@ struct CreatorScreen: View {
     }
 
     private var playbackTimeline: some View {
-        TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
+        let style = spectrogram && useLocalAudio ? spectrumPreferences.style : nil
+        return TimelineView(.animation(minimumInterval: 0.08, paused: !live)) { _ in
             let time = scrub ?? elapsed
             VStack(spacing: 4) {
                 if useLocalAudio, let analysis = audio.waveform {
-                    EditorWaveform(analysis: analysis, spectrogram: spectrogram,
+                    EditorWaveform(analysis: analysis, spectrumStyle: style,
                                    progress: audio.duration > 0 ? (time - audioOffset) / audio.duration : 0,
                                    beat: editorBeat, timeSpan: audioOffset...(audioOffset + audio.duration),
                                    subdivision: beatDivision)

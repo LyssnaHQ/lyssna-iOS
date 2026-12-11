@@ -15,13 +15,15 @@ struct CreatorSpectrogramExport: ViewModifier {
     @State private var filename = "Spectrogram"
     @State private var exporting = false
     @State private var notice: String?
+    private var spectrumPreferences = CreatorSpectrumPreferences()
 
     func body(content: Content) -> some View {
         content
             .task(id: request) {
                 guard let current = request else { return }
+                let style = spectrumPreferences.style
                 let render = Task.detached(priority: .userInitiated) {
-                    try CreatorSpectrogramPNG.render(current.audio)
+                    try CreatorSpectrogramPNG.render(current.audio, style: style)
                 }
                 do {
                     let data = try await withTaskCancellationHandler {
@@ -46,7 +48,7 @@ struct CreatorSpectrogramExport: ViewModifier {
 }
 
 private enum CreatorSpectrogramPNG {
-    static func render(_ url: URL) throws -> Data {
+    static func render(_ url: URL, style: CreatorSpectrumStyle) throws -> Data {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let sampleRate = file.processingFormat.sampleRate
         let channelCount = Int(file.processingFormat.channelCount)
@@ -71,7 +73,6 @@ private enum CreatorSpectrogramPNG {
             let frequency = 20 * pow(upperFrequency / 20, 1 - Double(row) / Double(rows - 1))
             return min(Double(size / 2), frequency * Double(size) / sampleRate)
         }
-        let ramp = palette()
         var pixels = [UInt8](repeating: 255, count: width * rows * 4)
         var real = [Float](repeating: 0, count: size)
         var imaginary = real
@@ -114,31 +115,16 @@ private enum CreatorSpectrogramPNG {
                 let low = real[lower] * real[lower] + imaginary[lower] * imaginary[lower]
                 let high = real[upper] * real[upper] + imaginary[upper] * imaginary[upper]
                 let power = (low + (high - low) * Float(bin - Double(lower))) / normalization
-                let level = 10 * log10(max(power, 0.000_000_01))
-                let color = ramp[level.isFinite ? Int(min(255, max(0, (level + 80) * 255 / 80))) : 0]
+                let level = 10 * log10(max(power, 0.000_000_001))
+                let color = style.colors[style.colorIndex(decibels: level)]
                 let pixel = (row * width + column) * 4
-                pixels[pixel] = color.0
-                pixels[pixel + 1] = color.1
-                pixels[pixel + 2] = color.2
+                pixels[pixel] = UInt8((color >> 16) & 255)
+                pixels[pixel + 1] = UInt8((color >> 8) & 255)
+                pixels[pixel + 2] = UInt8(color & 255)
             }
         }
         try Task.checkCancellation()
         return try png(pixels, width: width, height: rows)
-    }
-
-    private static func palette() -> [(UInt8, UInt8, UInt8)] {
-        let stops: [(Double, Double, Double)] = [
-            (0, 0, 0), (24, 24, 82), (37, 92, 177), (68, 188, 226), (238, 252, 255),
-        ]
-        return (0...255).map { level in
-            let position = Double(level) * Double(stops.count - 1) / 255
-            let index = min(Int(position), stops.count - 2)
-            let fraction = position - Double(index)
-            let (r, g, b) = stops[index]
-            let (nextR, nextG, nextB) = stops[index + 1]
-            return (UInt8(r + (nextR - r) * fraction), UInt8(g + (nextG - g) * fraction),
-                    UInt8(b + (nextB - b) * fraction))
-        }
     }
 
     private static func png(_ pixels: [UInt8], width: Int, height: Int) throws -> Data {
