@@ -21,6 +21,8 @@ struct CreatorScreen: View {
     @State private var selected: UUID?
     @State private var selectedWord: Int?
     @State private var wordText = ""
+    @AppStorage("Lyssna.creator.rememberedSplits") private var rememberedSplits = Data()
+    @State private var suggestingSplits = false
     @State private var resetWordsLine: UUID?
     @State private var editingPiece: CreatorPieceEditor.Target?
     @State private var useLocalAudio = false
@@ -544,6 +546,11 @@ struct CreatorScreen: View {
     private func wordTiming(_ line: LyricLine) -> some View {
         LyssnaSection {
             TextField("Words or syllables", text: $wordText, axis: .vertical)
+            Menu("Suggest split", systemImage: "textformat.characters") {
+                Button("English syllables") { suggestWordSplits(line, byCharacter: false) }
+                Button("Character groups") { suggestWordSplits(line, byCharacter: true) }
+            }
+            .disabled(suggestingSplits || wordText.stripped.isEmpty)
             Button(line.words.isEmpty ? "Split for timing" : "Apply word split", systemImage: "scissors") { prepareWords() }
                 .disabled(wordText.stripped.isEmpty)
             if !line.words.isEmpty {
@@ -1154,7 +1161,12 @@ struct CreatorScreen: View {
         selected = line?.id
         let words = line?.words ?? []
         selectedWord = nextCapture(in: words) ?? words.indices.first
-        wordText = words.isEmpty ? (line?.text ?? "") : words.reduce(into: "") { text, word in
+        wordText = line.map(splitFieldText) ?? ""
+    }
+
+    private func splitFieldText(_ line: LyricLine) -> String {
+        if line.words.isEmpty { return line.text }
+        return line.words.reduce(into: "") { text, word in
             if !text.isEmpty, word.text.first?.isWhitespace == false { text += "|" }
             text += word.text
         }
@@ -1342,6 +1354,40 @@ struct CreatorScreen: View {
         document.lines[index].text = text
         selectedWord = nextCapture(in: words) ?? words.indices.first
         replaceWords(words, line: index)
+    }
+
+    private func suggestWordSplits(_ line: LyricLine, byCharacter: Bool) {
+        let text = wordText
+        let useExisting = !line.words.isEmpty && text == splitFieldText(line)
+        let input = useExisting ? line.words.map { $0.text.stripped } :
+            text.split(whereSeparator: \.isWhitespace).map(String.init)
+        let learned = CreatorSyllables.remembered(from: rememberedSplits)
+        suggestingSplits = true
+        Task {
+            defer { suggestingSplits = false }
+            let suggestions = await Task.detached(priority: .userInitiated) {
+                input.map { word in
+                    if word.contains("|") { return [word] }
+                    return byCharacter ? CreatorSyllables.characters(word) : CreatorSyllables.split(word, learned: learned)
+                }
+            }.value
+            guard let row = selectedIndex, document.lines[row] == line, wordText == text else { return }
+            guard suggestions.contains(where: { $0.count > 1 }) else {
+                notice = "No splits were suggested for this line."
+                return
+            }
+            if useExisting {
+                let words = zip(line.words, suggestions).flatMap { word, pieces in
+                    pieces.count > 1 ? (splitPiece(word, into: pieces) ?? [word]) : [word]
+                }
+                guard words != line.words else { return }
+                recordEdit()
+                replaceWords(words, line: row)
+                select(document.lines[row])
+            } else {
+                wordText = suggestions.map { $0.joined(separator: "|") }.joined(separator: " ")
+            }
+        }
     }
 
     private func replacePiece(_ target: CreatorPieceEditor.Target, with pieces: [String], allMatches: Bool) -> String? {

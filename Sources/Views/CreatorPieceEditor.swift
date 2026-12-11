@@ -16,6 +16,7 @@ struct CreatorPieceEditor: View {
     @State private var allMatches = false
     @State private var remember = false
     @State private var problem: String?
+    @State private var suggestion: String?
 
     private var pieces: [String] {
         text.split(separator: "|", omittingEmptySubsequences: false).map { String($0).stripped }
@@ -36,8 +37,11 @@ struct CreatorPieceEditor: View {
                     TextField("Text or syllables", text: $text, axis: .vertical)
                         .autocorrectionDisabled()
                         .textInputAutocapitalization(.never)
-                    if let split = remembered[target.original.stripped], split != text {
+                    if let split = CreatorSyllables.savedSplit(target.original.stripped, learned: remembered)?.joined(separator: "|"),
+                       split != text {
                         Button("Use remembered split") { text = split }
+                    } else if let suggestion, suggestion != text {
+                        Button("Use suggested syllables") { text = suggestion }
                     }
                     Toggle("Apply to matching pieces", isOn: $allMatches)
                     if canRemember { Toggle("Remember this split", isOn: $remember) }
@@ -58,19 +62,25 @@ struct CreatorPieceEditor: View {
             }
         }
         .onAppear { text = target.original.stripped }
+        .task {
+            let word = target.original.stripped
+            let learned = remembered
+            let result = await Task.detached(priority: .userInitiated) { CreatorSyllables.split(word, learned: learned) }.value
+            if !Task.isCancelled, result.count > 1 { suggestion = result.joined(separator: "|") }
+        }
     }
 
-    private var remembered: [String: String] {
-        (try? JSONDecoder().decode([String: String].self, from: saved)) ?? [:]
-    }
+    private var remembered: [String: [Int]] { CreatorSyllables.remembered(from: saved) }
 
     private func commit() {
         guard valid else { return }
         if let message = apply(pieces, allMatches) { problem = message; return }
-        if canRemember, remember {
+        if remember, let learned = CreatorSyllables.learn(target.original.stripped, parts: pieces) {
             var splits = remembered
-            if splits.count >= 256, let key = splits.keys.sorted().first { splits.removeValue(forKey: key) }
-            splits[target.original.stripped] = pieces.joined(separator: "|")
+            if splits[learned.key] == nil, splits.count >= 256, let key = splits.keys.sorted().first {
+                splits.removeValue(forKey: key)
+            }
+            splits[learned.key] = learned.offsets
             if let data = try? JSONEncoder().encode(splits) { saved = data }
         }
         dismiss()
