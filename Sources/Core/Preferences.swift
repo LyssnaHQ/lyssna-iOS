@@ -291,6 +291,7 @@ struct LyssnaSettings: Codable, Equatable {
 final class LyssnaPreferences: ObservableObject {
     static let shared = LyssnaPreferences()
     private static let key = "Lyssna.preferences.v1"
+    static var hasSavedPreferences: Bool { UserDefaults.standard.data(forKey: key) != nil }
     static let settingsPageKey = "Lyssna.settings.lastPage"
     static let playbackLyricsButtonKey = "Lyssna.playbar.lyrics"
     static let playbackCinemaKey = "Lyssna.playbar.cinema"

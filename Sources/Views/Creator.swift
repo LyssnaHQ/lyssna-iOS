@@ -1679,9 +1679,12 @@ struct CreatorScreen: View {
                     !$0.romanization.stripped.isEmpty && $0.romanizedWords?.isEmpty != false && $0.words.contains(where: \.hasTiming)
                 })
             } label: {
-                Label("Romanization · \(romanizationMode.rawValue)", systemImage: "character")
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                HStack {
+                    Label("Romanization · \(romanizationMode.rawValue)", systemImage: "character")
+                    SettingsBadge(ids: [.creatorRomanization])
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(12)
             }
             Divider().padding(.vertical, 4)
             creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)

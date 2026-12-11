@@ -312,6 +312,7 @@ struct LyssnaTabRow: View {
     let icon: String
     var selected = false
     var arrow = false
+    var badges: [SettingsBadgeID] = []
     @Environment(\.lyssnaInterfaceFont) private var font
 
     var body: some View {
@@ -323,6 +324,7 @@ struct LyssnaTabRow: View {
                 .accessibilityHidden(true)
             Text(title).font(font.styled(.subheadline, size: 15, weight: .semibold))
             Spacer(minLength: 0)
+            if !badges.isEmpty { SettingsBadge(ids: badges, seenOnAppear: false) }
             if arrow {
                 Image(systemName: "chevron.right").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(LyssnaSurface.muted)

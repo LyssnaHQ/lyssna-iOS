@@ -60,7 +60,7 @@ struct SettingsScreen: View {
                                 searchField
                                 ForEach(listedPages) { page in
                                     Button { selection = page } label: {
-                                        LyssnaTabRow(title: page.rawValue, icon: page.icon, selected: selection == page)
+                                        LyssnaTabRow(title: page.rawValue, icon: page.icon, selected: selection == page, badges: page.badges)
                                     }
                                     .buttonStyle(.plain)
                                     .contextMenu { hideAction(page) }
@@ -84,7 +84,7 @@ struct SettingsScreen: View {
                             searchField
                             ForEach(listedPages) { item in
                                 NavigationLink(value: item) {
-                                    LyssnaTabRow(title: item.rawValue, icon: item.icon, arrow: true)
+                                    LyssnaTabRow(title: item.rawValue, icon: item.icon, arrow: true, badges: item.badges)
                                 }
                                 .buttonStyle(.plain)
                                 .contextMenu { hideAction(item) }
@@ -172,6 +172,14 @@ struct SettingsScreen: View {
         case playlists = "Playlist order"
         case advanced = "Advanced"
         var id: Self { self }
+
+        var badges: [SettingsBadgeID] {
+            switch self {
+            case .appearance: return [.romanization, .translations, .rainbow]
+            case .sources: return [.unison]
+            default: return []
+            }
+        }
 
         var icon: String {
             switch self {
@@ -341,13 +349,28 @@ struct SettingsScreen: View {
 
             LyssnaSection("Effects") {
                 ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
-                    Toggle(effect.rawValue, systemImage: effect.icon, isOn: membership($preferences.values.effects, effect))
+                    Toggle(isOn: membership($preferences.values.effects, effect)) {
+                        HStack {
+                            Label(effect.rawValue, systemImage: effect.icon)
+                            if effect == .rainbow { SettingsBadge(ids: [.rainbow]) }
+                        }
+                    }
                 }
-                Picker("Romanization", selection: $preferences.values.romanizationMode) {
+                Picker(selection: $preferences.values.romanizationMode) {
                     ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+                } label: {
+                    HStack {
+                        Text("Romanization")
+                        SettingsBadge(ids: [.romanization])
+                    }
                 }
-                Picker("Translations", selection: $preferences.values.translationMode) {
+                Picker(selection: $preferences.values.translationMode) {
                     ForEach(LyricLanguageMode.allCases) { Text($0.rawValue).tag($0) }
+                } label: {
+                    HStack {
+                        Text("Translations")
+                        SettingsBadge(ids: [.translations])
+                    }
                 }
                 Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
                 if preferences.values.effects.contains(.gravity) {
@@ -451,7 +474,10 @@ struct SettingsScreen: View {
                         }
                     )) {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text(source.title)
+                            HStack {
+                                Text(source.title)
+                                if source == .unison { SettingsBadge(ids: [.unison]) }
+                            }
                             Text(source.detail).font(.caption).foregroundStyle(.secondary)
                         }
                     }
