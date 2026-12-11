@@ -629,6 +629,15 @@ import OSLog
         winterSchedule = winter
     }
 
+    func winterClassificationChanged(for song: Song) async {
+        await remote.invalidateWinterSchedules()
+        guard playback.song?.uri == song.uri else { return }
+        winterSchedule = nil
+        document?.winterSchedule = nil
+        reload()
+        if preferences.values.snowfall { await loadWinterSchedule(for: song) }
+    }
+
     private func trackChanged(to song: Song?) {
         cancelLoad()
         playbackGeneration = UUID()

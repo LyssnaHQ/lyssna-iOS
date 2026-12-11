@@ -1,5 +1,31 @@
 import Foundation
 
+enum WinterClassification: String, CaseIterable, Identifiable, Sendable {
+    case automatic = "Automatic"
+    case winter = "Winter song"
+    case excluded = "No winter effect"
+
+    var id: Self { self }
+    var fits: Bool? {
+        switch self {
+        case .automatic: return nil
+        case .winter: return true
+        case .excluded: return false
+        }
+    }
+}
+
+struct WinterClassificationTarget: Sendable {
+    enum Recording: Sendable {
+        case song(UUID)
+        case isrc(String)
+    }
+
+    let recording: Recording
+    let account: Int
+    let current: WinterClassification?
+}
+
 struct WinterSchedule: Codable, Equatable, Sendable {
     var fits: Bool
     var starts: String

@@ -119,6 +119,10 @@ actor RemoteLyrics {
         return (try? await cachedWinterSchedule(identified)) ?? direct
     }
 
+    func invalidateWinterSchedules() {
+        winterCache.removeAll()
+    }
+
     private func cachedWinterSchedule(_ endpoint: (path: String, query: [URLQueryItem])) async throws -> WinterSchedule? {
         let url = LyricsHTTP.url(host: "api.lyssna.org", path: endpoint.path, query: endpoint.query)
         if let cached = winterCache[url], cached.expires > Date() { return cached.schedule }

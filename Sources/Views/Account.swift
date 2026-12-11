@@ -36,6 +36,8 @@ struct LyssnaAccountScreen: View {
                         Button("Connect staff access", systemImage: "checkmark.shield") { beginSignIn(staff: true) }
                     }
                     if account.isAdministrator {
+                        WinterClassificationSection(session: session)
+                            .id(account.id)
                         NavigationLink("Act as another user") {
                             AccountDelegationScreen(service: session.service)
                                 .environment(\.lyssnaPageBack, true)
@@ -144,6 +146,66 @@ struct LyssnaAccountScreen: View {
             defer { busy = false }
             do { try await action() }
             catch { notice = error.localizedDescription }
+        }
+    }
+}
+
+private struct WinterClassificationSection: View {
+    let session: LyssnaSession
+    @State private var loaded: (song: Song, target: WinterClassificationTarget)?
+    @State private var current: WinterClassification?
+    @State private var selection: WinterClassification?
+    @State private var saving = false
+    @State private var notice: String?
+
+    var body: some View {
+        let song = session.identifiedSong
+        if let song {
+            let target = loaded?.song == song ? loaded?.target : nil
+            LabeledContent("Winter effect", value: song.displayName)
+                .task(id: song) { await load(song) }
+            Picker("Classification", selection: $selection) {
+                Text("Choose status").tag(nil as WinterClassification?)
+                ForEach(WinterClassification.allCases) { choice in
+                    Text(choice.rawValue).tag(Optional(choice))
+                }
+            }
+            .disabled(target == nil || saving)
+            Button("Save Winter status") {
+                guard let target, let selection, session.identifiedSong == song, !saving else { return }
+                saving = true
+                Task {
+                    defer { saving = false }
+                    do {
+                        try await session.service.setWinterClassification(selection, target: target)
+                        if session.identifiedSong == song {
+                            current = selection
+                            notice = "Winter status saved."
+                        }
+                        await session.winterClassificationChanged(for: song)
+                    } catch {
+                        if session.identifiedSong == song { notice = error.localizedDescription }
+                    }
+                }
+            }
+            .disabled(target == nil || selection == nil || current == selection || saving)
+            if let notice { Text(notice).font(.caption).foregroundStyle(.secondary) }
+        }
+    }
+
+    private func load(_ song: Song) async {
+        loaded = nil
+        current = nil
+        selection = nil
+        notice = nil
+        do {
+            let result = try await session.service.winterClassification(for: song)
+            guard !Task.isCancelled, session.identifiedSong == song else { return }
+            loaded = (song, result)
+            current = result.current
+            selection = result.current
+        } catch {
+            if !Task.isCancelled { notice = error.localizedDescription }
         }
     }
 }

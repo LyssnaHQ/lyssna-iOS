@@ -454,6 +454,78 @@ actor LyssnaService {
         return (profile, revision)
     }
 
+    func winterClassification(for song: Song) async throws -> WinterClassificationTarget {
+        struct Track: Decodable {
+            struct Match: Decodable { let id: UUID }
+            let song: Match?
+            let isrcs: [String]?
+        }
+        struct Tracks: Decodable { let tracks: [Track] }
+        struct Status: Decodable {
+            struct Gimmicks: Decodable {
+                struct Decision: Decodable { let fits: Bool; let decided: Bool }
+                let winter: Decision?
+            }
+            let gimmicks: Gimmicks?
+        }
+
+        let (profile, revision) = try await reviewIdentity()
+        guard profile.isAdministrator, activeDelegation() == nil else {
+            throw LyricsServiceError.unavailable("Connect directly as a Lyssna administrator to mark Winter songs.")
+        }
+        let match: Track?
+        if let id = song.spotifyID {
+            match = try await lookup("/v1/tracks/spotify/\(id)")?.decode(Track.self)
+        } else if let code = song.recordingCode {
+            match = try await lookup("/v1/tracks/resolve", query: [
+                .init(name: "q", value: code), .init(name: "local", value: "true")
+            ])?.decode(Tracks.self).tracks.first
+        } else {
+            throw LyricsServiceError.unavailable("Match this local file to its ISRC first.")
+        }
+        let recording: WinterClassificationTarget.Recording
+        let current: WinterClassification?
+        if let id = match?.song?.id {
+            recording = .song(id)
+            guard let reply = try await lookup("/v1/songs/\(id.uuidString.lowercased())") else {
+                throw LyricsServiceError.unavailable("Couldn’t load this song’s Winter status.")
+            }
+            let decision = try reply.decode(Status.self).gimmicks?.winter
+            current = decision.map { !$0.decided ? .automatic : ($0.fits ? .winter : .excluded) }
+        } else if let code = song.recordingCode ?? match?.isrcs?.compactMap(\.normalizedISRC).first {
+            recording = .isrc(code)
+            current = nil
+        } else {
+            throw LyricsServiceError.unavailable("Lyssna couldn’t find a song or ISRC for this recording.")
+        }
+        try Task.checkCancellation()
+        guard revision == accountRevision, activeDelegation() == nil else { throw LyricsServiceError.staleConfiguration }
+        return WinterClassificationTarget(recording: recording, account: revision, current: current)
+    }
+
+    func setWinterClassification(_ choice: WinterClassification, target: WinterClassificationTarget) async throws {
+        struct Body: Encodable {
+            let fits: Bool?
+            let recording: WinterClassificationTarget.Recording
+            enum CodingKeys: String, CodingKey { case fits, songs, isrcs }
+
+            func encode(to encoder: any Encoder) throws {
+                var body = encoder.container(keyedBy: CodingKeys.self)
+                try body.encode(fits, forKey: .fits)
+                switch recording {
+                case .song(let id): try body.encode([id.uuidString.lowercased()], forKey: .songs)
+                case .isrc(let code): try body.encode([code], forKey: .isrcs)
+                }
+            }
+        }
+        let (profile, revision) = try await reviewIdentity()
+        guard revision == target.account, activeDelegation() == nil else { throw LyricsServiceError.staleConfiguration }
+        guard profile.isAdministrator else { throw LyricsServiceError.unavailable("Administrator access is required.") }
+        let body = try json(Body(fits: choice.fits, recording: target.recording))
+        let reply = try await accountRequest("/v1/gimmicks/winter", method: "PUT", body: body)
+        try requireSuccess(reply, fallback: "Couldn’t save the Winter status.")
+    }
+
     func submissions(in lane: SubmissionLane, offset: Int = 0, account expectedAccount: Int? = nil) async throws -> [ReviewSubmission] {
         if let expectedAccount, expectedAccount != accountRevision { throw LyricsServiceError.staleConfiguration }
         let limit = lane == .mine ? 200 : 50
