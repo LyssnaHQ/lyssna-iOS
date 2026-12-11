@@ -17,22 +17,33 @@ struct CreatorTempoControls: View {
     @State private var message: String?
 
     var body: some View {
+        let tapped = taps.estimate()
         DisclosureGroup {
             Toggle("Auto Detect BPM", isOn: $automatic)
             HStack(spacing: 12) {
                 Button("Tap tempo", systemImage: "hand.tap") {
                     taps.tap(wall: ProcessInfo.processInfo.systemUptime, songTime: playing ? elapsed() : nil)
                 }
-                if let tapped = taps.estimate(fallbackAnchor: elapsed()) {
-                    Button("Use \(bpmLabel(tapped.bpm))") { beat = tapped }
+                if let tapped {
+                    Button("Use \(bpmLabel(tapped.bpm))") {
+                        beat = CreatorBeat(bpm: tapped.bpm, anchor: tapped.anchor ?? beat?.anchor ?? elapsed())
+                    }
                 } else if taps.count > 0 {
                     Text("\(taps.count) taps").font(.caption).foregroundStyle(.secondary)
+                }
+                if taps.count > 0 {
+                    Button("Reset taps", systemImage: "arrow.counterclockwise") { taps.reset() }
+                        .labelStyle(.iconOnly)
                 }
             }
             .buttonStyle(.borderless)
             if audio.loaded {
-                Button(analysis == nil ? "Find BPM in audio" : "Analyzing audio…", systemImage: "waveform", action: search)
+                Button(analysis == nil ? "Find BPM in audio" : "Analyzing audio…", systemImage: "waveform") { search() }
                     .disabled(analysis != nil)
+                if let tapped {
+                    Button("Refine taps with audio", systemImage: "waveform.path") { search(near: tapped) }
+                        .disabled(analysis != nil)
+                }
             }
             if !candidates.isEmpty {
                 ForEach(candidates) { candidate in
@@ -53,6 +64,13 @@ struct CreatorTempoControls: View {
                           bounds: -2...604_800), format: .number.precision(.fractionLength(0...3)))
                     .keyboardType(.numbersAndPunctuation)
                 Button("Set beat at playhead", systemImage: "scope") { self.beat?.anchor = elapsed() }
+                HStack {
+                    Button("Half BPM") { self.beat?.bpm = beat.bpm / 2 }
+                        .disabled(!CreatorBeat.range.contains(beat.bpm / 2))
+                    Button("Double BPM") { self.beat?.bpm = beat.bpm * 2 }
+                        .disabled(!CreatorBeat.range.contains(beat.bpm * 2))
+                }
+                .buttonStyle(.borderless)
                 Picker("Beat division", selection: $subdivision) {
                     ForEach([1, 2, 3, 4, 8], id: \.self) { Text($0 == 1 ? "Whole beats" : "\($0) per beat").tag($0) }
                 }
@@ -82,19 +100,25 @@ struct CreatorTempoControls: View {
     }
 
     private func bpmLabel(_ bpm: Double) -> String {
-        "\(bpm.formatted(.number.precision(.fractionLength(0...2)))) BPM"
+        "\(bpm.formatted(.number.precision(.fractionLength(0)))) BPM"
     }
 
-    private func search() {
+    private func search(near taps: CreatorBeatTapSequence.Estimate? = nil) {
         guard analysis == nil else { return }
+        var localTaps = taps
+        localTaps?.anchor = taps?.anchor.map { $0 - audioOffset }
+        let hint = localTaps
         message = nil
         candidates = []
         analysis = Task {
             do {
-                let results = try await audio.findTempos()
+                let results = try await audio.findTempos(near: hint)
                 guard !Task.isCancelled else { return }
                 candidates = results
-                if results.isEmpty { message = "No steady beat found. Try a longer clip or tap the tempo." }
+                if results.isEmpty {
+                    message = hint == nil ? "No steady beat found. Try a longer clip or tap the tempo." :
+                        "The audio doesn’t confirm that tempo. You can still use your taps."
+                }
             } catch {
                 if !Task.isCancelled { message = error.localizedDescription }
             }

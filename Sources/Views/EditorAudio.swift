@@ -210,10 +210,10 @@ import SwiftUI
         return settings.adjusted(target, ending: ending, file: timingFile)
     }
 
-    func findTempos() async throws -> [CreatorTempoAnalysis.Candidate] {
+    func findTempos(near taps: CreatorBeatTapSequence.Estimate?) async throws -> [CreatorTempoAnalysis.Candidate] {
         guard let file = copy else { return [] }
         let version = sourceVersion
-        let task = Task.detached(priority: .userInitiated) { try CreatorTempoAnalysis.read(file) }
+        let task = Task.detached(priority: .userInitiated) { try CreatorTempoAnalysis.read(file, near: taps) }
         let result = try await withTaskCancellationHandler {
             try await task.value
         } onCancel: {

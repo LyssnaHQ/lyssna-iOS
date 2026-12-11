@@ -3,6 +3,12 @@ import Foundation
 
 // Native adaptation of the Lyssna Lyrics Creator tap fit and spectral-flux tempo analysis.
 struct CreatorBeatTapSequence {
+    struct Estimate: Sendable {
+        let bpm: Double
+        var anchor: TimeInterval?
+        let error: Double
+    }
+
     private struct Tap {
         var wall: TimeInterval
         var songTime: TimeInterval?
@@ -27,7 +33,7 @@ struct CreatorBeatTapSequence {
         if taps.count > 24 { taps.removeFirst() }
     }
 
-    func estimate(fallbackAnchor: TimeInterval) -> CreatorBeat? {
+    func estimate() -> Estimate? {
         guard taps.count >= 3, let first = taps.first else { return nil }
         let gaps = zip(taps.dropFirst(), taps).map { $0.time - $1.time }.filter { (0.075...4).contains($0) }.sorted()
         guard !gaps.isEmpty else { return nil }
@@ -45,14 +51,15 @@ struct CreatorBeatTapSequence {
         }
         guard let rough = fit(points) else { return nil }
         let inTime = points.filter { abs($0.time - rough.origin - $0.beat * rough.period) < rough.period / 4 }
-        let refined = fit(inTime) ?? rough
+        let used = inTime.count >= 3 ? inTime : points
+        let refined = fit(used) ?? rough
         let bpm = (60 / refined.period * 100).rounded() / 100
         guard CreatorBeat.range.contains(bpm) else { return nil }
-        let anchor = first.songTime != nil ? refined.origin.truncatingRemainder(dividingBy: refined.period) : fallbackAnchor
-        return CreatorBeat(bpm: bpm, anchor: anchor)
+        let anchor = first.songTime.map { _ in refined.origin }
+        return Estimate(bpm: bpm, anchor: anchor, error: bpm / refined.period * refined.error)
     }
 
-    private func fit(_ points: [(beat: Double, time: TimeInterval)]) -> (period: TimeInterval, origin: TimeInterval)? {
+    private func fit(_ points: [(beat: Double, time: TimeInterval)]) -> (period: TimeInterval, origin: TimeInterval, error: Double)? {
         guard points.count >= 3 else { return nil }
         let meanBeat = points.reduce(0) { $0 + $1.beat } / Double(points.count)
         let meanTime = points.reduce(0) { $0 + $1.time } / Double(points.count)
@@ -65,7 +72,11 @@ struct CreatorBeatTapSequence {
         }
         guard spread > 0, along > 0 else { return nil }
         let period = along / spread
-        return (period, meanTime - period * meanBeat)
+        let residual = points.reduce(0.0) { sum, point in
+            let delta = point.time - meanTime - (point.beat - meanBeat) * period
+            return sum + delta * delta
+        }
+        return (period, meanTime - period * meanBeat, sqrt(residual / (Double(points.count - 2) * spread)))
     }
 }
 
@@ -89,7 +100,7 @@ enum CreatorTempoAnalysis {
         var noise: Double
     }
 
-    static func read(_ url: URL) throws -> [Candidate] {
+    static func read(_ url: URL, near taps: CreatorBeatTapSequence.Estimate? = nil) throws -> [Candidate] {
         let file = try AVAudioFile(forReading: url, commonFormat: .pcmFormatFloat32, interleaved: false)
         let format = file.processingFormat
         let rate = format.sampleRate
@@ -110,7 +121,7 @@ enum CreatorTempoAnalysis {
                 detector.add(sample / Double(count))
             }
         }
-        return try candidates(detector.onsets)
+        return try candidates(detector.onsets, near: taps)
     }
 
     private struct OnsetDetector {
@@ -175,7 +186,7 @@ enum CreatorTempoAnalysis {
         }
     }
 
-    private static func candidates(_ onsets: [Onset]) throws -> [Candidate] {
+    private static func candidates(_ onsets: [Onset], near taps: CreatorBeatTapSequence.Estimate?) throws -> [Candidate] {
         guard onsets.count >= 8, let origin = onsets.first?.time, let last = onsets.last?.time, last - origin >= 5 else { return [] }
         let selected = onsets.count <= 4_096 ? onsets : Array(onsets.sorted { $0.strength > $1.strength }.prefix(4_096))
         let hits = selected.sorted { $0.time < $1.time }.map { Onset(time: $0.time - origin, strength: sqrt($0.strength)) }
@@ -192,7 +203,8 @@ enum CreatorTempoAnalysis {
         let maxPower = windows.reduce(0) { $0 + $1.weight * $1.weight } - noise
         guard maxPower > 0, total > 0 else { return [] }
         let deviation = sqrt(windows.reduce(0) { $0 + $1.noise * $1.noise })
-        let minimumStrength = max(0.16, sqrt(3 * deviation / maxPower))
+        let hintedStrength = max(0.10, sqrt(2 * deviation / maxPower))
+        let minimumStrength = taps == nil ? max(0.16, sqrt(3 * deviation / maxPower)) : hintedStrength
 
         func score(_ bpm: Double) -> (Candidate, Double) {
             let period = 60 / bpm
@@ -222,7 +234,7 @@ enum CreatorTempoAnalysis {
             let global = hypot(real, imaginary) / total
             let strength = sqrt(max(0, power - noise) / maxPower)
             let harmonic = sqrt(max(0, harmony - noise) / maxPower)
-            let distance = log2(bpm / 120)
+            let distance = taps == nil ? log2(bpm / 120) : 0
             let phase = global >= strength * 0.8 ? atan2(imaginary, real) : bestPhase
             let at = origin + phase / turn
             let anchor = at - floor(at / period) * period
@@ -230,30 +242,67 @@ enum CreatorTempoAnalysis {
             return (Candidate(beat: CreatorBeat(bpm: bpm, anchor: anchor), score: fit), strength)
         }
 
-        var coarse = [(Candidate, Double)]()
-        for bpm in stride(from: 30.0, through: 400.0, by: 0.25) {
-            try Task.checkCancellation()
-            coarse.append(score(bpm))
-        }
-        let peaks = coarse.indices.filter { index in
-            let value = coarse[index].0.score
-            return (index == 0 || value >= coarse[index - 1].0.score) &&
-                (index == coarse.count - 1 || value >= coarse[index + 1].0.score)
-        }.sorted { coarse[$0].0.score > coarse[$1].0.score }
-        var found = [Candidate]()
-        for index in peaks.prefix(16) {
-            try Task.checkCancellation()
-            var best = coarse[index]
+        func refine(_ estimate: (Candidate, Double), within range: ClosedRange<Double>) -> (Candidate, Double) {
+            var best = estimate
             let base = best.0.beat.bpm
             for step in -25...25 {
                 let bpm = (base * 100 + Double(step)).rounded() / 100
-                guard CreatorBeat.range.contains(bpm) else { continue }
+                guard range.contains(bpm) else { continue }
                 let point = score(bpm)
                 if point.0.score > best.0.score { best = point }
             }
-            guard best.1 >= minimumStrength, !found.contains(where: { abs($0.beat.bpm / best.0.beat.bpm - 1) < 0.02 }) else { continue }
-            found.append(best.0)
+            return best
         }
-        return Array(found.sorted { $0.score > $1.score }.prefix(5))
+
+        func search(_ range: ClosedRange<Double>) throws -> [Candidate] {
+            var coarse = [(Candidate, Double)]()
+            for bpm in stride(from: range.lowerBound, to: range.upperBound, by: 0.25) {
+                try Task.checkCancellation()
+                coarse.append(score(bpm))
+            }
+            coarse.append(score(range.upperBound))
+            let peaks = coarse.indices.filter { index in
+                let value = coarse[index].0.score
+                return (index == 0 || value >= coarse[index - 1].0.score) &&
+                    (index == coarse.count - 1 || value >= coarse[index + 1].0.score)
+            }.sorted { coarse[$0].0.score > coarse[$1].0.score }
+            var found = [Candidate]()
+            for index in peaks.prefix(16) {
+                try Task.checkCancellation()
+                let best = refine(coarse[index], within: range)
+                guard best.1 >= minimumStrength,
+                      !found.contains(where: { abs($0.beat.bpm / best.0.beat.bpm - 1) < 0.02 }) else { continue }
+                found.append(best.0)
+            }
+            return found.sorted { $0.score > $1.score }
+        }
+
+        let supported = CreatorBeat.range
+        if let taps {
+            let tolerance = min(taps.bpm * 0.02, max(0.5, 3 * taps.error))
+            for subdivision in [1.0, 2.0, 4.0] {
+                let lower = max(supported.lowerBound, (taps.bpm - tolerance) * subdivision)
+                let upper = min(supported.upperBound, (taps.bpm + tolerance) * subdivision)
+                guard lower <= upper, var candidate = try search(lower...upper).first else { continue }
+                let pulse = candidate.beat.period
+                candidate.beat.bpm = (candidate.beat.bpm / subdivision * 100).rounded() / 100
+                if let anchor = taps.anchor {
+                    let adjustment = (candidate.beat.anchor - anchor).remainder(dividingBy: pulse)
+                    candidate.beat.anchor = anchor + (abs(adjustment) < pulse / 4 ? adjustment : 0)
+                }
+                return [candidate]
+            }
+            return []
+        }
+
+        let found = try search(supported)
+        guard let best = found.first, best.beat.bpm > 300 else { return Array(found.prefix(5)) }
+        let half = refine(score(best.beat.bpm / 2), within: supported)
+        var corrected = best
+        corrected.beat = half.1 >= hintedStrength
+            ? half.0.beat
+            : CreatorBeat(bpm: (best.beat.bpm * 50).rounded() / 100, anchor: best.beat.anchor)
+        let alternatives = found.filter { abs($0.beat.bpm / corrected.beat.bpm - 1) >= 0.02 }
+        return [corrected] + alternatives.prefix(4)
     }
 }

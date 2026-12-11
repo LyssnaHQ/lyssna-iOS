@@ -61,7 +61,7 @@ struct CreatorScreen: View {
     @State private var beatDivision = 1
     @State private var timingMode = CreatorTimingMode.off
     @State private var timingAssistance = CreatorTimingAssistance()
-    @AppStorage("Lyssna.creator.predictAfterPause") private var predictAfterPause = true
+    @AppStorage("Lyssna.creator.predictAfterPause") private var predictAfterPause = false
     @AppStorage("Lyssna.creator.replayOnDoubleTap") private var replayOnDoubleTap = true
     @State private var manualTimingPiece: CreatorTimingLanes.Selection?
     @State private var metronomeEnabled = false
@@ -522,8 +522,6 @@ struct CreatorScreen: View {
             Button("Split Japanese by symbol") { splitDraft(japanese: true) }
             if showIngSplitFixes {
                 Button("Fix “ing” splits") { fixIngSplits() }
-            } else {
-                Button("Enable “ing” split fixes") { showIngSplitFixes = true; fixIngSplits() }
             }
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
@@ -1668,6 +1666,9 @@ struct CreatorScreen: View {
         CreatorTimingControls(localAudio: useLocalAudio || hasLiveRecording, hasBeat: editorBeat != nil,
                               mode: $timingMode, settings: $timingAssistance, predictAfterPause: $predictAfterPause,
                               replayOnDoubleTap: $replayOnDoubleTap)
+        DisclosureGroup("Experimental") {
+            Toggle("Show Fix “ing” splits", isOn: $showIngSplitFixes)
+        }
         LabeledContent("Tap offset (ms)") {
             TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
                 tapOffset = min(2_000, max(-2_000, value))
