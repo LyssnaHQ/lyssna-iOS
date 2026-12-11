@@ -33,10 +33,21 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
         return reply.text
     }
 
-    func proposals(for draft: [LyricLine], text: String, song: Song) -> [LyricLine] {
+    struct Proposal: Sendable {
+        var lines: [LyricLine]
+        var missing = [MissingLine]()
+    }
+
+    struct MissingLine: Identifiable, Sendable {
+        let index: Int
+        let line: LyricLine
+        var id: UUID { line.id }
+    }
+
+    func proposals(for draft: [LyricLine], text: String, song: Song) -> Proposal {
         let reference = GeniusLyrics.parse(text, for: song)
         switch self {
-        case .lyrics: return reference
+        case .lyrics: return Proposal(lines: reference)
         case .sections, .fixes:
             return Self.align(draft, reference: reference, sections: self == .sections)
         }
@@ -60,10 +71,12 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
         return result
     }
 
-    private static func align(_ draft: [LyricLine], reference: [LyricLine], sections: Bool) -> [LyricLine] {
+    private static func align(_ draft: [LyricLine], reference: [LyricLine], sections: Bool) -> Proposal {
         let ours = words(draft, includeBacking: !sections)
         let theirs = words(reference, includeBacking: !sections)
-        guard !ours.isEmpty, !theirs.isEmpty, ours.count <= 4_000, theirs.count <= 4_000 else { return draft }
+        guard !ours.isEmpty, !theirs.isEmpty, ours.count <= 4_000, theirs.count <= 4_000 else {
+            return Proposal(lines: draft)
+        }
         let difference = theirs.map(\.name).difference(from: ours.map(\.name))
         let removed = Set(difference.removals.map(offset))
         let inserted = Set(difference.insertions.map(offset))
@@ -126,8 +139,44 @@ enum CreatorGenius: String, CaseIterable, Identifiable, Sendable {
                 updated[row].backing = true
                 updated[row].backingFor = updated[draftParent].id
             }
+            let matches = Dictionary(grouping: matched, by: { theirs[$0.1].line })
+                .mapValues { $0.map { ours[$0.0].line } }
+            let parents = Dictionary(uniqueKeysWithValues: draftRows.map { (reference[$0.key].id, draft[$0.value].id) })
+            let missing = mapped.isEmpty ? [] : missingLines(reference, ours: ours, theirs: theirs,
+                                                             matches: matches, parents: parents)
+            return Proposal(lines: updated, missing: missing)
         }
-        return updated
+        return Proposal(lines: updated)
+    }
+
+    private static func missingLines(_ reference: [LyricLine], ours: [Word], theirs: [Word],
+                                     matches: [Int: [Int]], parents: [UUID: UUID]) -> [MissingLine] {
+        let draftWords = Dictionary(grouping: ours, by: \.line).mapValues {
+            Dictionary(grouping: $0, by: \.name).mapValues(\.count)
+        }
+        let referenceWords = Dictionary(grouping: theirs, by: \.line)
+        var index = 0
+        var result = [MissingLine]()
+        for row in reference.indices {
+            guard let words = referenceWords[row] else { continue }
+            let hits = matches[row] ?? []
+            if hits.count * 4 < words.count {
+                let counts = Dictionary(grouping: words, by: \.name).mapValues(\.count)
+                let nearby = (max(0, index - 5)..<(index + 4)).contains { neighbor in
+                    guard let possible = draftWords[neighbor] else { return false }
+                    let overlap = counts.reduce(0) { $0 + min($1.value, possible[$1.key, default: 0]) }
+                    return overlap * 2 >= words.count
+                }
+                if !nearby {
+                    var line = reference[row]
+                    line.section = nil
+                    if let parent = line.backingFor { line.backingFor = parents[parent] ?? parent }
+                    result.append(MissingLine(index: index, line: line))
+                }
+            }
+            if let end = hits.max() { index = max(index, end + 1) }
+        }
+        return result
     }
 
     private static func applyVoices(to line: inout LyricLine, reference: LyricLine) {

@@ -87,6 +87,7 @@ struct CreatorScreen: View {
     @State private var geniusSource: GeniusSource?
     @State private var geniusProposal: GeniusProposal?
     @State private var selectedGeniusRows = Set<Int>()
+    @State private var selectedGeniusAdditions = Set<UUID>()
     @State private var geniusImport: [LyricLine]?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var recordingExport: CreatorRecordingExport.Request?
@@ -134,6 +135,7 @@ struct CreatorScreen: View {
         let mode: CreatorGenius
         let original: [LyricLine]
         let updated: [LyricLine]
+        let missing: [CreatorGenius.MissingLine]
     }
 
     private struct EditSnapshot {
@@ -1701,13 +1703,14 @@ struct CreatorScreen: View {
                 let worker = Task.detached(priority: .userInitiated) {
                     mode.proposals(for: original, text: text, song: song)
                 }
-                let updated = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                let result = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
                 try Task.checkCancellation()
                 guard self.song?.uri == song.uri, document.lines == original else {
                     notice = "The draft changed while Genius was loading. Fetch again to review suggestions."
                     return
                 }
                 geniusSource = GeniusSource(song: song, text: text)
+                let updated = result.lines
                 if mode == .lyrics {
                     guard updated.contains(where: { !$0.text.isEmpty }) else {
                         notice = "Genius returned no lyric lines for this track."
@@ -1716,9 +1719,11 @@ struct CreatorScreen: View {
                     pastedLyrics = CreatorLyricText.format(updated)
                     geniusImport = updated
                     showTextEditor = true
-                } else if updated != original {
+                } else if updated != original || !result.missing.isEmpty {
                     selectedGeniusRows = Set(updated.indices.filter { updated[$0] != original[$0] })
-                    geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original, updated: updated)
+                    selectedGeniusAdditions.removeAll()
+                    geniusProposal = GeniusProposal(songURI: song.uri, mode: mode, original: original,
+                                                    updated: updated, missing: result.missing)
                 } else {
                     notice = "Genius has no matching changes for these lyrics."
                 }
@@ -1757,20 +1762,53 @@ struct CreatorScreen: View {
                         }
                     }
                 }
+                if !proposal.missing.isEmpty {
+                    LyssnaSection("Missing lines") {
+                        ForEach(proposal.missing) { addition in
+                            Toggle(isOn: Binding(get: { selectedGeniusAdditions.contains(addition.id) }, set: { enabled in
+                                if enabled { selectedGeniusAdditions.insert(addition.id) }
+                                else { selectedGeniusAdditions.remove(addition.id) }
+                            })) {
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text(addition.line.text)
+                                    Text(addition.line.backing ? "Untimed backing vocal" : "Untimed lyric")
+                                        .font(.caption).foregroundStyle(.secondary)
+                                    Text(addition.index == 0 ? "Before the first line" : "After “\(proposal.original[addition.index - 1].text)”")
+                                        .lineLimit(1).font(.caption).foregroundStyle(.secondary)
+                                }
+                            }
+                        }
+                    }
+                }
             }
             .lyssnaPage(proposal.mode.title, close: { geniusProposal = nil }) {
                 Button("Apply selected") {
                     if song?.uri == proposal.songURI, document.lines == proposal.original {
-                        var lines = proposal.original
-                        for index in selectedGeniusRows { lines[index] = proposal.updated[index] }
-                        applyLineEdits(lines)
+                        applyGeniusProposal(proposal)
                     } else { notice = "The draft changed. Fetch Genius suggestions again." }
                     geniusProposal = nil
                 }
-                .disabled(selectedGeniusRows.isEmpty)
+                .disabled(selectedGeniusRows.isEmpty && selectedGeniusAdditions.isEmpty)
                 .buttonStyle(LyssnaButtonStyle(primary: true))
             }
         }
+    }
+
+    private func applyGeniusProposal(_ proposal: GeniusProposal) {
+        var lines = proposal.original
+        for index in selectedGeniusRows { lines[index] = proposal.updated[index] }
+        let additions = proposal.missing.filter { selectedGeniusAdditions.contains($0.id) }
+        guard additions.isEmpty || lines.count + additions.count <= 2_000 else {
+            notice = "Creator can hold up to 2,000 lines."
+            return
+        }
+        let leadIDs = Set((lines + additions.map(\.line)).lazy.filter { !$0.backing }.map(\.id))
+        for addition in additions.reversed() {
+            var line = addition.line
+            line.backingFor = line.backingFor.flatMap { leadIDs.contains($0) ? $0 : nil }
+            lines.insert(line, at: addition.index)
+        }
+        applyLineEdits(lines)
     }
 
     private var previewSheet: some View {
