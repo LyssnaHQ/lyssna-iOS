@@ -13,14 +13,18 @@ struct LyricWording: Equatable {
     var filter: LyricWordCase
     var romanization: LyricLanguageMode
     var translation: LyricLanguageMode
+    var romajiAsWritten = true
 
-    func apply(to document: inout LyricDocument) {
+    func apply(to document: inout LyricDocument, engineReadings: [LyricRomanizer.Reading?]? = nil) {
         guard !document.instrumental,
               filter != .original || romanization != .off || translation != .off else { return }
-        document.lines = document.lines.map(displayLine)
+        document.lines = document.lines.enumerated().map { index, line in
+            let reading = engineReadings.flatMap { $0.indices.contains(index) ? $0[index] : nil }
+            return displayLine(line, reading: reading, allowFallback: engineReadings == nil)
+        }
     }
 
-    private func displayLine(_ original: LyricLine) -> LyricLine {
+    private func displayLine(_ original: LyricLine, reading engineReading: LyricRomanizer.Reading?, allowFallback: Bool) -> LyricLine {
         var line = original
         if filter == .gibberish {
             let spellings = LyricGibberish.syllables(line.words.map(\.text))
@@ -32,10 +36,13 @@ struct LyricWording: Equatable {
         }
 
         if romanization != .off {
-            let reading = original.romanization.isEmpty ? Self.generatedReading(original.text) : original.romanization
+            let reading = engineReading?.text ?? (original.romanization.isEmpty
+                ? (allowFallback ? Self.generatedReading(original.text) : nil)
+                : original.romanization)
             if let reading, !reading.isEmpty {
+                let engineWords = engineReading?.timedWords(from: original.words).filter(\.hasTiming) ?? []
                 let words = original.romanizedWords.flatMap { $0.isEmpty ? nil : $0 }
-                    ?? Self.timedWords(for: reading, from: original.words)
+                    ?? (engineWords.isEmpty ? Self.timedWords(for: reading, from: original.words) : engineWords)
                 if romanization == .replace {
                     line.text = reading
                     line.words = words

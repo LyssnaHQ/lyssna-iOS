@@ -111,18 +111,25 @@ struct CreatorScreen: View {
     private static let minimumSpan: TimeInterval = 0.001
     private static let historyLimit = 24
 
-    private var readingRequest: [CreatorRomanization.Row] {
-        romanizationMode == .off ? [] : document.lines.map(CreatorRomanization.Row.init)
+    private struct ReadingRequest: Equatable, Sendable {
+        let lines: [LyricLine]
+        let asWritten: Bool
     }
 
-    private func updateReadings(_ rows: [CreatorRomanization.Row]) async {
-        guard !rows.isEmpty else { visibleReadings = [:]; return }
+    private var readingRequest: ReadingRequest {
+        ReadingRequest(lines: romanizationMode == .off ? [] : document.lines,
+                       asWritten: session.preferences.values.romajiAsWritten)
+    }
+
+    private func updateReadings(_ request: ReadingRequest) async {
+        guard !request.lines.isEmpty else { visibleReadings = [:]; return }
         let worker = Task.detached(priority: .userInitiated) {
+            let engine = LyricRomanizer.read(request.lines, asWritten: request.asWritten)
             var cache = [String: String]()
             var readings = [UUID: CreatorRomanization]()
-            for row in rows {
+            for (index, line) in request.lines.enumerated() {
                 if Task.isCancelled { break }
-                readings[row.id] = CreatorRomanization.read(row, cached: &cache)
+                readings[line.id] = CreatorRomanization.read(.init(line), engineReading: engine?[index], cached: &cache)
             }
             return readings
         }
@@ -1233,6 +1240,10 @@ struct CreatorScreen: View {
     }
 
     private func syncRomanization(_ id: UUID, generate: Bool) {
+        if generate {
+            writeDraftReadings(generate: true, only: id)
+            return
+        }
         guard let index = document.lines.firstIndex(where: { $0.id == id }) else { return }
         let original = document.lines[index]
         let line = CreatorRomanization.writtenReading(in: original, generate: generate)
@@ -1245,16 +1256,19 @@ struct CreatorScreen: View {
         changed()
     }
 
-    private func writeDraftReadings(generate: Bool) {
+    private func writeDraftReadings(generate: Bool, only: UUID? = nil) {
         guard writingReadings == nil else { return }
         let original = document.lines
         let track = song?.uri
+        let asWritten = session.preferences.values.romajiAsWritten
         writingReadings = Task {
             defer { writingReadings = nil }
             let worker = Task.detached(priority: .userInitiated) {
-                original.map { line in
-                    guard !Task.isCancelled, line.romanizedWords?.isEmpty != false else { return line }
-                    return CreatorRomanization.writtenReading(in: line, generate: generate)
+                let readings = generate ? LyricRomanizer.read(original, asWritten: asWritten) : nil
+                return original.enumerated().map { index, line in
+                    guard !Task.isCancelled, only == nil || only == line.id,
+                          line.romanizedWords?.isEmpty != false else { return line }
+                    return CreatorRomanization.writtenReading(in: line, generate: generate, reading: readings?[index])
                 }
             }
             let updated = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }

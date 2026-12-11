@@ -33,6 +33,8 @@ Open **Lyrics** from Now Playing. Open **Lyssna** from Spotify’s profile or se
 
 Use Xcode with the iOS 26 SDK or newer. The deployment target is iOS 17. Lyssna uses native Liquid Glass on iOS 26 and later, with a material fallback on earlier versions.
 
+Install the Rust stable toolchain with rustup for the shared romanization engine. Add the target for your build with `rustup target add aarch64-apple-ios` for device, `rustup target add aarch64-apple-ios-sim` for Apple silicon Simulator, or `rustup target add x86_64-apple-ios` for Intel Simulator.
+
 The first build downloads checksum-pinned LAME, libogg, and libvorbis source archives for Creator audio export. The build links them into the replaceable `LyssnaAudioCodecs.dylib` and includes their license notices in the app.
 
 ### Simulator preview

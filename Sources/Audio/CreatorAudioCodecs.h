@@ -2,6 +2,7 @@
 #define LYSSNA_CREATOR_AUDIO_CODECS_H
 
 #include <stdint.h>
+#include "../Romanization/Romanization.h"
 
 #define LYSSNA_AUDIO_API __attribute__((visibility("default")))
 

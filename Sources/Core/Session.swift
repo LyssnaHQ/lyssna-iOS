@@ -21,7 +21,12 @@ import OSLog
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
     private(set) var document: LyricDocument? {
-        didSet { preparedLyrics = nil }
+        didSet {
+            preparedLyrics = nil
+            romanizationTask?.cancel()
+            romanizationTask = nil
+            romanized = nil
+        }
     }
     private(set) var state: LyricsState = .noSong
     private(set) var motionCover: URL?
@@ -41,6 +46,8 @@ import OSLog
     @ObservationIgnored private var readings = [String: [String: String]]()
     @ObservationIgnored private var activeLoad: Load?
     @ObservationIgnored private var preparedLyrics: (Presentation, LyricDocument)?
+    @ObservationIgnored private var romanizationTask: Task<Void, Never>?
+    private var romanized: (asWritten: Bool, readings: [LyricRomanizer.Reading?]?)?
 
     private struct Presentation: Equatable {
         var duration: TimeInterval
@@ -162,16 +169,36 @@ import OSLog
                                         estimateWords: !reviewing && settings.estimateWords,
                                         wording: LyricWording(filter: reviewing ? .original : settings.wordCase,
                                                               romanization: settings.romanizationMode,
-                                                              translation: settings.translationMode))
+                                                              translation: settings.translationMode,
+                                                              romajiAsWritten: settings.romajiAsWritten))
+        let engineReadings = displayReadings(for: document, settings: settings)
         if let (previous, prepared) = preparedLyrics, previous == presentation { return prepared }
         if presentation.estimateWords {
             document = document.estimatingWords(duration: presentation.duration)
         } else if presentation.estimateLines {
             document = document.estimatingLines(duration: presentation.duration)
         }
-        presentation.wording.apply(to: &document)
+        presentation.wording.apply(to: &document, engineReadings: engineReadings)
         preparedLyrics = (presentation, document)
         return document
+    }
+
+    private func displayReadings(for document: LyricDocument, settings: LyssnaSettings) -> [LyricRomanizer.Reading?]? {
+        guard settings.romanizationMode != .off, !document.instrumental else { return nil }
+        if let romanized, romanized.asWritten == settings.romajiAsWritten { return romanized.readings }
+        if romanizationTask == nil {
+            let lines = document.lines
+            let asWritten = settings.romajiAsWritten
+            romanizationTask = Task {
+                let worker = Task.detached(priority: .userInitiated) { LyricRomanizer.read(lines, asWritten: asWritten) }
+                let readings = await withTaskCancellationHandler { await worker.value } onCancel: { worker.cancel() }
+                guard !Task.isCancelled else { return }
+                romanizationTask = nil
+                preparedLyrics = nil
+                romanized = (asWritten, readings)
+            }
+        }
+        return nil
     }
 
     func timedLyrics(for songURI: String) -> LyricDocument? {

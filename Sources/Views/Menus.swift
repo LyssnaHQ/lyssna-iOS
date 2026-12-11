@@ -372,6 +372,9 @@ struct SettingsScreen: View {
                         SettingsBadge(ids: [.translations])
                     }
                 }
+                if preferences.values.romanizationMode != .off {
+                    Toggle("Romaji as written", isOn: $preferences.values.romajiAsWritten)
+                }
                 Toggle("Seasonal snowfall", systemImage: "snowflake", isOn: $preferences.values.snowfall)
                 if preferences.values.effects.contains(.gravity) {
                     Toggle("Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)

@@ -1,0 +1,5 @@
+Lyssna romanization engine
+https://github.com/LyssnaHQ/lyssna-lyrics/tree/629e212a6103787c6d42a4899eac7795f995377a/crates/lyric-romanize
+
+The iOS build statically links the desktop engine with an iOS C interface.
+The accompanying files include the upstream license and dependency notices.

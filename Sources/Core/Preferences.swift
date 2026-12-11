@@ -83,6 +83,7 @@ struct LyssnaSettings: Codable, Equatable {
     var pinnedEffects = Set<LyricEffect>()
     var pinnedPickers = Set<LyricQuickPicker>()
     var romanizationBelow = true
+    var romajiAsWritten = true
     var translationBelow = true
     var sourceOrder = LyricSource.defaultOrder
     var disabledSources: Set<LyricSource> = [.lrclib, .netease]
@@ -213,6 +214,7 @@ struct LyssnaSettings: Codable, Equatable {
         pinnedEffects = value(.pinnedEffects, pinnedEffects)
         pinnedPickers = value(.pinnedPickers, pinnedPickers)
         romanizationBelow = value(.romanizationBelow, romanizationBelow)
+        romajiAsWritten = value(.romajiAsWritten, romajiAsWritten)
         translationBelow = value(.translationBelow, translationBelow)
         sourceOrder = value(.sourceOrder, sourceOrder)
         if sourceOrder == LyricSource.allCases.filter({ $0 != .unison }) { sourceOrder = LyricSource.defaultOrder }
@@ -435,6 +437,7 @@ enum DesktopPreferences {
             "lrcred_allow_ai_syncs": settings.allowLrcRedModelTiming,
             "lyrics_apple_sync_preference": settings.syncPreference.rawValue,
             "romanization_below": settings.romanizationBelow,
+            "romaji_as_written": settings.romajiAsWritten,
             "lyrics_translation_below": settings.translationBelow,
             "lyrics_early_scroll": settings.followLead > 0,
             "lyrics_early_scroll_ms": settings.followLead * 1_000,
@@ -516,6 +519,7 @@ enum DesktopPreferences {
             settings.syncPreference = preference
         }
         if let below = values["romanization_below"] as? Bool { settings.romanizationBelow = below }
+        if let written = values["romaji_as_written"] as? Bool { settings.romajiAsWritten = written }
         if let below = values["lyrics_translation_below"] as? Bool { settings.translationBelow = below }
         if values["lyrics_early_scroll"] as? Bool == false {
             settings.followLead = 0
