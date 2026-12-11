@@ -54,11 +54,19 @@ struct LyricReader: View {
                         LazyVStack(alignment: .leading, spacing: 0) {
                             ForEach(reading.items) { item in
                                 if let gap = item.gap {
-                                    VStack(spacing: 0) {
+                                    let line = reading.lines[item.index]
+                                    let trailing = lyricTrails(singer: reading.alignmentSinger(for: line), duet: reading.duet, settings: settings)
+                                    VStack(alignment: trailing ? .trailing : .leading, spacing: 5) {
+                                        if !reviewing, settings.showSectionHeaders, let section = line.section, !section.isEmpty {
+                                            LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing)
+                                                .modifier(LyricRainbow(frame: rainbowFrame))
+                                                .padding(.bottom, gap.nextID == activeGap?.nextID ? 0 : 5)
+                                        }
                                         if gap.nextID == activeGap?.nextID {
-                                            countdown(gap, at: scrollSample.position)
+                                            countdown(gap, at: scrollSample.position, trailing: trailing)
                                         }
                                     }
+                                    .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
                                     .allowsHitTesting(false)
                                     .id(item.id)
                                 } else {
@@ -161,11 +169,9 @@ struct LyricReader: View {
         }
     }
 
-    private func countdown(_ gap: ReaderGap, at position: TimeInterval) -> some View {
-        let trailing = settings.lyricAlignment == .trailing ||
-            (settings.lyricAlignment == .natural && ((gap.singer == .duet) != settings.flipDuet))
-        return CountdownDots(gap: gap, time: position, frame: frame, simple: settings.simpleLyrics,
-                             fontSize: settings.fontSize, inCard: inCard)
+    private func countdown(_ gap: ReaderGap, at position: TimeInterval, trailing: Bool) -> some View {
+        CountdownDots(gap: gap, time: position, frame: frame, simple: settings.simpleLyrics,
+                      fontSize: settings.fontSize, inCard: inCard)
             .frame(maxWidth: .infinity, alignment: trailing ? .trailing : .leading)
     }
 
@@ -187,7 +193,8 @@ struct LyricReader: View {
                            nextMarkerStart: reading.nextMarkerStarts[index],
                            time: animation, active: active, past: past, timed: timed,
                            duet: reading.duet, settings: settings, reviewing: reviewing,
-                           inCard: inCard, estimated: document.estimated)
+                           inCard: inCard, estimated: document.estimated,
+                           headingAboveCountdown: reading.targetIndices[.countdown(line.id)] != nil)
             .equatable()
             .modifier(LyricRainbow(frame: rainbowFrame))
         let distance = lead.map { abs(index - $0) } ?? 0
@@ -339,7 +346,6 @@ private struct ReaderGap {
     let start: TimeInterval
     let end: TimeInterval
     let nextID: UUID
-    let singer: Singer
 
     var exit: TimeInterval { end - 0.5 }
     func includesAnimation(at time: TimeInterval) -> Bool { start <= time && time < exit + 0.6 }
@@ -438,7 +444,7 @@ private final class ReaderTiming {
         var priorEnd = 0.0
         for (index, line) in lines.enumerated() {
             if timed && !line.backing && line.start - priorEnd >= 2.5 {
-                let pause = ReaderGap(start: priorEnd, end: line.start, nextID: line.id, singer: line.singer)
+                let pause = ReaderGap(start: priorEnd, end: line.start, nextID: line.id)
                 let id = ReaderTarget.countdown(line.id)
                 gaps.append(pause)
                 items.append(Item(id: id, index: index, gap: pause))
@@ -509,6 +515,28 @@ private struct ManualLyricScroll: ViewModifier {
         }
     }
 }
+private func lyricTrails(singer: Singer, duet: Bool, settings: LyssnaSettings) -> Bool {
+    switch settings.lyricAlignment {
+    case .leading: return false
+    case .trailing: return true
+    case .natural: return (singer == .duet) != (settings.flipDuet && duet)
+    }
+}
+
+private struct LyricSectionHeading: View {
+    let title: String
+    let font: StageFont
+    let trailing: Bool
+
+    var body: some View {
+        Text(title)
+            .font(font.styled(.caption, size: 12, weight: .semibold))
+            .foregroundStyle(.secondary)
+            .multilineTextAlignment(trailing ? .trailing : .leading)
+            .accessibilityAddTraits(.isHeader)
+    }
+}
+
 private struct LyricRow: View, Equatable {
     let line: LyricLine
     let alignmentSinger: Singer
@@ -523,16 +551,11 @@ private struct LyricRow: View, Equatable {
     let reviewing: Bool
     let inCard: Bool
     let estimated: Bool
+    let headingAboveCountdown: Bool
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .largeTitle) private var size: CGFloat = 36
 
-    private var trailing: Bool {
-        switch settings.lyricAlignment {
-        case .leading: return false
-        case .trailing: return true
-        case .natural: return (alignmentSinger == .duet) != (settings.flipDuet && duet)
-        }
-    }
+    private var trailing: Bool { lyricTrails(singer: alignmentSinger, duet: duet, settings: settings) }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
     private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
     private var font: Font { (reviewing ? .inter : settings.effectiveLyricFont).sized(points, weight: line.backing ? .semibold : .bold) }
@@ -559,16 +582,15 @@ private struct LyricRow: View, Equatable {
             && lhs.end == rhs.end && lhs.nextMarkerStart == rhs.nextMarkerStart && lhs.time == rhs.time && lhs.active == rhs.active
             && lhs.past == rhs.past && lhs.timed == rhs.timed && lhs.duet == rhs.duet
             && lhs.settings == rhs.settings && lhs.reviewing == rhs.reviewing && lhs.inCard == rhs.inCard && lhs.estimated == rhs.estimated
+            && lhs.headingAboveCountdown == rhs.headingAboveCountdown
     }
 
     var body: some View {
         VStack(alignment: alignment, spacing: 5) {
             if reviewing {
                 ReviewVocalLabels(line: line)
-            } else if settings.showSectionHeaders, let section = line.section, !section.isEmpty {
-                Text(section)
-                    .font(settings.effectiveInterfaceFont.styled(.caption, size: 12, weight: .semibold))
-                    .foregroundStyle(.secondary)
+            } else if !headingAboveCountdown, settings.showSectionHeaders, let section = line.section, !section.isEmpty {
+                LyricSectionHeading(title: section, font: settings.effectiveInterfaceFont, trailing: trailing)
             }
             let marker = timed && !reviewing && settings.effects.contains(.highlighter)
             if timed, !line.words.isEmpty || marker {
