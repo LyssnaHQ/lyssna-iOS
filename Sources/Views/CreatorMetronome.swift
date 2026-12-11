@@ -29,8 +29,16 @@ import Foundation
     }
 
     private static var clickAudio: Data {
+        wave(samples: 882, sampleRate: 22_050) { sample in
+            let progress = Double(sample) / 882
+            let time = Double(sample) / 22_050
+            let envelope = min(1, Double(sample) / 14) * pow(1 - progress, 4)
+            return Int16(13_500 * envelope * sin(2 * .pi * 1_400 * time))
+        }
+    }
+
+    static func wave(samples: UInt32, sampleRate: UInt32, sample: (UInt32) -> Int16) -> Data {
         var data = Data()
-        let samples: UInt32 = 882
         func bytes<T: FixedWidthInteger>(_ value: T) {
             var order = value.littleEndian
             withUnsafeBytes(of: &order) { data.append(contentsOf: $0) }
@@ -41,18 +49,13 @@ import Foundation
         bytes(UInt32(16))
         bytes(UInt16(1))
         bytes(UInt16(1))
-        bytes(UInt32(22_050))
-        bytes(UInt32(44_100))
+        bytes(sampleRate)
+        bytes(sampleRate * 2)
         bytes(UInt16(2))
         bytes(UInt16(16))
         data.append(contentsOf: "data".utf8)
         bytes(samples * 2)
-        for sample in 0..<samples {
-            let progress = Double(sample) / Double(samples)
-            let time = Double(sample) / 22_050
-            let envelope = min(1, Double(sample) / 14) * pow(1 - progress, 4)
-            bytes(Int16(13_500 * envelope * sin(2 * .pi * 1_400 * time)))
-        }
+        for index in 0..<samples { bytes(sample(index)) }
         return data
     }
 }

@@ -28,6 +28,8 @@ struct CreatorScreen: View {
     @State private var timingAssistance = CreatorTimingAssistance()
     @State private var metronomeEnabled = false
     @State private var metronome = CreatorMetronome()
+    @AppStorage("Lyssna.creator.tapOffsetMs") private var tapOffset = 0
+    @State private var calibratingTapOffset = false
     @State private var scrub: Double?
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
@@ -90,7 +92,9 @@ struct CreatorScreen: View {
     private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
     private func markedLyricTime(_ boundary: Boundary) -> TimeInterval {
-        let position = elapsed
+        let rate = useLocalAudio ? Double(audio.rate) : session.playback.rate
+        let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
+        let position = max(0, elapsed + correction * (live ? rate : 0))
         switch timingMode {
         case .beat:
             let limit = duration > 0 ? duration : 604_800
@@ -218,6 +222,14 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
+        .sheet(isPresented: $calibratingTapOffset) {
+            CreatorTapCalibration(offset: $tapOffset) {
+                metronome.stop()
+                if useLocalAudio { audio.pause(); return true }
+                if matchesHost, session.playback.playing { return session.playback.command(.toggle) }
+                return true
+            }
+        }
         .lyssnaPrompt(prompt, dismiss: dismissPrompt)
         .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
     }
@@ -727,6 +739,17 @@ struct CreatorScreen: View {
                              subdivision: $beatDivision, click: $metronomeEnabled)
         CreatorTimingControls(localAudio: useLocalAudio, hasBeat: editorBeat != nil,
                               mode: $timingMode, settings: $timingAssistance)
+        LabeledContent("Tap offset (ms)") {
+            TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
+                tapOffset = min(2_000, max(-2_000, value))
+            }), format: .number.grouping(.never))
+                .keyboardType(.numbersAndPunctuation)
+                .multilineTextAlignment(.trailing)
+                .monospacedDigit()
+                .frame(width: 88)
+        }
+        Button("Calibrate tap offset", systemImage: "timer") { calibratingTapOffset = true }
+            .disabled(capture.isActive)
     }
 
     private struct MetronomePlan: Equatable {
