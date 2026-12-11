@@ -51,5 +51,6 @@ import UIKit
         oldestFirst.append(source)
         if oldestFirst.count > 12 { images.removeValue(forKey: oldestFirst.removeFirst()) }
         images[source] = thumbnail
+        ArtworkColors.shared.receive(thumbnail, from: .local(source))
     }
 }

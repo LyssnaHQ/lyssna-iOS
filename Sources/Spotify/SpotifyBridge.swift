@@ -186,9 +186,13 @@ final class LyssnaSpotifyBridge: NSObject {
         session.invalidateNativeLyrics(for: uri)
     }
 
-    @objc(receiveLocalArtwork:source:)
-    static func receiveLocalArtwork(_ image: UIImage, source: String) {
-        LocalArtwork.shared.receive(image, source: source)
+    @objc(receiveArtwork:source:)
+    static func receiveArtwork(_ image: UIImage, source: String) {
+        if LocalArtwork.source(source) != nil {
+            LocalArtwork.shared.receive(image, source: source)
+        } else if let url = artworkURL(source) {
+            ArtworkColors.shared.receive(image, from: .spotify(url))
+        }
     }
 
     private static func song(_ track: [String: Any]) -> Song? {

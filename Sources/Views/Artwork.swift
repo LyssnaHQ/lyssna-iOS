@@ -144,6 +144,7 @@ struct StageBackdrop: View {
 
     static func color(for song: Song?) -> Color {
         guard let song else { return Color(red: 0.10, green: 0.30, blue: 0.27) }
+        if let tint = ArtworkColors.shared.color(for: song) { return tint }
         if song.uri == "preview:afterlight" { return Color(red: 0.10, green: 0.35, blue: 0.33) }
         if song.uri == "preview:shore" { return Color(red: 0.22, green: 0.18, blue: 0.38) }
         let hash = song.uri.utf8.reduce(0) { ($0 * 31 + Int($1)) % 257 }
