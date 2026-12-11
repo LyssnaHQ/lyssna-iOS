@@ -107,6 +107,7 @@ private struct FloatingContent: View {
         }
         .preferredColorScheme(.dark)
         .environment(\.lyssnaMotionDisabled, preferences.values.reduceLyricMotion)
+        .modifier(LyssnaVisiblePlay(session: session, enabled: preferences.values.reportLyssnaActivity))
         .task(id: session.request) { [request = session.request] in
             await session.load(request)
         }

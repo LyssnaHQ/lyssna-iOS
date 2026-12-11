@@ -159,6 +159,7 @@ actor RemoteLyrics {
         guard view.source == "apple_music",
               let appleID = view.appleID, appleID.range(of: #"^[0-9]{1,15}$"#, options: .regularExpression) != nil else { return nil }
         guard var document = try fromLyssna(view, source: .apple, duration: duration) else { return nil }
+        document.appleTrackID = appleID
         let resolvedISRC = Self.isrc(view.isrc) ?? isrc
         if document.timing == .word, let ttml = view.ttml,
            let resolvedISRC {

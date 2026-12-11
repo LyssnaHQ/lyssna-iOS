@@ -95,6 +95,8 @@ struct LyssnaSettings: Codable, Equatable {
     var declutter: Set<DeclutterItem> = [.homePromos, .homePreviews, .playerExtras, .playerAssistant, .searchPreviews]
     var cleanLinks = true
     var spotifyShareActions = true
+    var collectLyricDiagnostics = false
+    var reportLyssnaActivity = false
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
@@ -205,6 +207,8 @@ struct LyssnaSettings: Codable, Equatable {
         declutter = value(.declutter, declutter)
         cleanLinks = value(.cleanLinks, cleanLinks)
         spotifyShareActions = value(.spotifyShareActions, spotifyShareActions)
+        collectLyricDiagnostics = value(.collectLyricDiagnostics, collectLyricDiagnostics)
+        reportLyssnaActivity = value(.reportLyssnaActivity, reportLyssnaActivity)
         reviewer = value(.reviewer, reviewer)
         normalize()
     }

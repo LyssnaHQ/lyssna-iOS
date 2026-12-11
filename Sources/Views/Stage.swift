@@ -59,6 +59,8 @@ struct LyssnaRoot: View {
         .preferredColorScheme(.dark)
         .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
         .environment(\.lyssnaMotionDisabled, preferences.values.reduceLyricMotion)
+        .modifier(LyssnaPresence(service: session.service, enabled: !session.preview && preferences.values.reportLyssnaActivity))
+        .modifier(LyssnaVisiblePlay(session: session, enabled: initialScreen == .lyrics && preferences.values.reportLyssnaActivity))
         .tint(LyssnaColor.accent)
         .task(id: session.request) { [request = session.request] in
             if initialScreen == .lyrics { await session.load(request) }

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LyssnaAccountScreen: View {
     let session: LyssnaSession
+    @ObservedObject private var preferences = LyssnaPreferences.shared
 
     @Environment(\.openURL) private var openURL
     @State private var configuration = LyssnaConfiguration()
@@ -81,6 +82,13 @@ struct LyssnaAccountScreen: View {
                 Text("Provider access")
             } footer: {
                 Text("Lyssna includes publishable keys for Lyssna and Spicy Lyrics. To use a different Spicy Lyrics key, enable native access for it. Motion cover lookup sends the album UPC to Apple.")
+            }
+            if !session.preview {
+                LyssnaSection {
+                    Toggle("Share Lyssna listening activity", isOn: $preferences.values.reportLyssnaActivity)
+                } footer: {
+                    Text("Report a play when Lyssna or Apple Music lyrics are visible. Lyssna can also count this device as active while its screen is open.")
+                }
             }
         }
         .lyssnaPage("Account and providers")

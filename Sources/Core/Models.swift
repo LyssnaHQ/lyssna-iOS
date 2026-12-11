@@ -154,6 +154,7 @@ struct LyricDocument: Codable, Equatable, Sendable {
     var artist: String?
     var estimated = false
     var appleOriginal: AppleOriginal?
+    var appleTrackID: String?
     var winterSchedule: WinterSchedule?
     var timingByModel: Bool?
 

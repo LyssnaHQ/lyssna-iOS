@@ -12,6 +12,7 @@ import OSLog
     let preferences: LyssnaPreferences
     let library: LyricLibrary
     let service: LyssnaService
+    let diagnostics = LyricDiagnostics()
     let preview: Bool
     private let remote = RemoteLyrics()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
@@ -23,6 +24,8 @@ import OSLog
     private(set) var winterSchedule: WinterSchedule?
     private(set) var syncVersions: LyricSyncVersions?
     private(set) var revision = 0
+    private(set) var playbackGeneration = UUID()
+    @ObservationIgnored private var reportedPlay: UUID?
 
     @ObservationIgnored private var native = [String: LyricDocument]()
     @ObservationIgnored private var nativePayloads = [String: Int]()
@@ -246,6 +249,17 @@ import OSLog
 
     func localLyricsChanged() { invalidateLoad() }
 
+    func recordVisiblePlay(generation: UUID) async {
+        guard !preview, generation == playbackGeneration, reportedPlay != generation,
+              preferences.values.reportLyssnaActivity, playback.playing, let document,
+              let song = playback.song, displayedSong == song.uri else { return }
+        let songID = document.attribution?.songID
+        let appleID = document.appleTrackID
+        guard songID != nil || appleID != nil else { return }
+        reportedPlay = generation
+        await service.recordPlay(songID: songID, appleID: appleID)
+    }
+
     func performCacheAction(_ action: LyricCacheAction) {
         switch action {
         case .song:
@@ -342,6 +356,7 @@ import OSLog
 
     private func trackChanged(to song: Song?) {
         cancelLoad()
+        playbackGeneration = UUID()
         library.trackChanged(to: song)
         displayedSong = song?.uri
         document = nil
@@ -371,15 +386,32 @@ import OSLog
         default:
             guard !preview else { return nil }
             let key = Lookup(source, song: song, request: request)
-            if let hit = cache[key], hit.expires > Date() { return hit.document }
-            let result = try await remote.fetch(source, for: song, uncurated: key.uncurated, modelTiming: key.modelTiming)
+            let started = Date()
+            if let hit = cache[key], hit.expires > Date() {
+                recordLookup(source, status: hit.document == nil ? "Cached miss" : "Cache hit", started: started)
+                return hit.document
+            }
+            let result: LyricDocument?
+            do {
+                result = try await remote.fetch(source, for: song, uncurated: key.uncurated, modelTiming: key.modelTiming)
+            } catch {
+                if isCurrent(request) { recordLookup(source, status: "Request failed", started: started) }
+                throw error
+            }
             guard isCurrent(request) else { return nil }
+            recordLookup(source, status: result?.timingTitle ?? "No sync found", started: started)
             if cache[key] == nil, cache.count >= 128,
                let oldest = cache.min(by: { $0.value.expires < $1.value.expires })?.key {
                 cache.removeValue(forKey: oldest)
             }
             cache[key] = Entry(document: result, expires: Date().addingTimeInterval(result == nil ? 40 : 240))
             return result
+        }
+    }
+
+    private func recordLookup(_ source: LyricSource, status: String, started: Date) {
+        if preferences.values.collectLyricDiagnostics {
+            diagnostics.record(provider: source, status: status, started: started)
         }
     }
 

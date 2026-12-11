@@ -239,6 +239,7 @@ struct SpotifyLyricsSurface: View {
         }
         .id(request.song?.uri)
         .environment(\.lyssnaMotionDisabled, settings.reduceLyricMotion)
+        .modifier(LyssnaVisiblePlay(session: session, enabled: settings.reportLyssnaActivity))
         .task(id: request) { await session.load(request) }
     }
 }

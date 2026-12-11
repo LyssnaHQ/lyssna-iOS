@@ -112,6 +112,37 @@ actor LyssnaService {
 
     func configuration() -> LyssnaConfiguration { config }
 
+    func recordPlay(songID: UUID?, appleID: String?) async {
+        guard let installation = registeredInstallation else { return }
+        let key = "Lyssna.activityClientID"
+        let defaults = UserDefaults.standard
+        let client = defaults.string(forKey: key) ?? UUID().uuidString.lowercased()
+        defaults.set(client, forKey: key)
+        guard let body = try? json(["client_id": client]) else { return }
+        if let songID {
+            let path = "/v1/songs/\(songID.uuidString.lowercased())/play"
+            if (try? loadCredentials().tokens) != nil {
+                _ = try? await accountRequest(path, method: "POST", body: body)
+            } else {
+                _ = try? await send(path, method: "POST", body: body, installation: installation)
+            }
+        } else if let appleID, appleID.wholeMatch(of: #/[0-9]{1,15}/#) != nil {
+            _ = try? await send("/v1/external/apple_music/\(appleID)/play", method: "POST", body: body, installation: installation)
+        }
+    }
+
+    func updatePresence() async -> TimeInterval {
+        guard let reply = try? await api("/v1/presence", method: "POST") else { return 60 }
+        if reply.status == 429 { return min(86_400, max(60, reply.retryDate().timeIntervalSinceNow)) }
+        let seconds = reply.response.value(forHTTPHeaderField: "Lyssna-Presence").flatMap(Double.init)
+        return min(86_400, max(60, (seconds?.isFinite == true ? seconds ?? 3_600 : 3_600) - 60))
+    }
+
+    func leavePresence() async {
+        guard let installation = registeredInstallation else { return }
+        _ = try? await send("/v1/presence", method: "DELETE", body: nil, installation: installation)
+    }
+
     func configure(_ value: LyssnaConfiguration) throws {
         var updated = try value.validated()
         if updated.projectKey.isEmpty || updated.spicyKey.isEmpty {
