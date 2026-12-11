@@ -76,6 +76,8 @@ struct CreatorScreen: View {
     @State private var export: LyssnaFile?
     @State private var exportFormat: TimedLyricFormat?
     @State private var showingExportFormats = false
+    @State private var showingDraftSplits = false
+    @AppStorage("Lyssna.creator.showIngSplitFixes") private var showIngSplitFixes = false
     @State private var showingGenius = false
     @State private var geniusTask: Task<Void, Never>?
     @State private var geniusSource: GeniusSource?
@@ -381,6 +383,15 @@ struct CreatorScreen: View {
                         Button(format.title) { exportLyrics(as: format) }
                     }
                 }
+            }
+        }
+        .confirmationDialog("Split draft lyrics", isPresented: $showingDraftSplits, titleVisibility: .visible) {
+            Button("Split all English syllables") { splitDraft() }
+            Button("Split Japanese by symbol") { splitDraft(japanese: true) }
+            if showIngSplitFixes {
+                Button("Fix “ing” splits") { fixIngSplits() }
+            } else {
+                Button("Enable “ing” split fixes") { showIngSplitFixes = true; fixIngSplits() }
             }
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
@@ -1502,6 +1513,8 @@ struct CreatorScreen: View {
             creatorAction("Undo edit", "arrow.uturn.backward") { undoEdit() }.disabled(undoEdits.isEmpty)
             creatorAction("Redo edit", "arrow.uturn.forward") { redoEdit() }.disabled(redoEdits.isEmpty)
             creatorAction("Creator tour", "questionmark.circle") { openTour() }
+            creatorAction("Split draft lyrics", "scissors") { showingDraftSplits = true }
+                .disabled(document.lines.isEmpty)
             Menu {
                 Picker("Romanization", selection: $romanizationMode) {
                     ForEach(LyricLanguageMode.allCases) { mode in Text(mode.rawValue).tag(mode) }
@@ -2056,6 +2069,70 @@ struct CreatorScreen: View {
             let end = word.hasTiming ? (last ? word.end : start + step) : first ? word.end : 0
             return LyricWord(text: text, start: start, end: end, singer: word.singer)
         }
+    }
+
+    private func splitDraft(japanese: Bool = false) {
+        let learned = CreatorSyllables.remembered(from: rememberedSplits)
+        var count = 0
+        let lines = document.lines.map { line -> LyricLine in
+            guard line.romanizedWords?.isEmpty != false else { return line }
+            let words = line.words.isEmpty ? line.text.matches(of: #/\s*\S+\s*/#).map {
+                LyricWord(text: String($0.output), start: 0, end: 0)
+            } : line.words
+            var updated = line
+            updated.words = words.enumerated().flatMap { index, word -> [LyricWord] in
+                let leftJoined = index > 0 && word.text.first?.isWhitespace == false && words[index - 1].text.last?.isWhitespace == false
+                let rightJoined = index + 1 < words.count && word.text.last?.isWhitespace == false && words[index + 1].text.first?.isWhitespace == false
+                let text = word.text.stripped
+                guard !leftJoined, !rightJoined, !word.awaitsEnd, !text.isEmpty else { return [word] }
+                if japanese && text.firstMatch(of: #/[\p{Script=Hiragana}\p{Script=Katakana}]/#) == nil { return [word] }
+                let pieces = japanese ? CreatorSyllables.characters(text) : CreatorSyllables.split(text, learned: learned)
+                guard pieces.count > 1, let split = splitPiece(word, into: pieces) else { return [word] }
+                count += 1
+                return split
+            }
+            return updated.words == words ? line : updated
+        }
+        applySyllableEdits(lines, count: count, empty: "No whole words found for this split.")
+    }
+
+    private func fixIngSplits() {
+        var count = 0
+        let lines = document.lines.map { line -> LyricLine in
+            guard line.words.count > 1, line.romanizedWords?.isEmpty != false else { return line }
+            var updated = line
+            for index in 1..<line.words.count {
+                var first = line.words[index - 1]
+                var suffix = line.words[index]
+                let joinedAfter = index + 1 < line.words.count && suffix.text.last?.isWhitespace == false &&
+                    line.words[index + 1].text.first?.isWhitespace == false
+                guard !joinedAfter, suffix.text.first?.isWhitespace == false,
+                      suffix.text.stripped.wholeMatch(of: #/in(?:g|['’])\p{P}*/#.ignoresCase()) != nil,
+                      first.text.last?.isWhitespace == false,
+                      first.text.firstMatch(of: #/[b-df-hj-np-tv-xz]$/#.ignoresCase()) != nil,
+                      let ending = first.text.last, first.singer == suffix.singer,
+                      first.text.dropLast().contains(where: \.isLetter) else { continue }
+                let boundary = min(first.hasTiming ? first.end : .infinity, suffix.hasOnset ? suffix.start : .infinity)
+                let shift = min(0.05, max(0, boundary - max(0.001, first.start + Self.minimumSpan)))
+                first.text.removeLast()
+                suffix.text.insert(ending, at: suffix.text.startIndex)
+                if first.hasTiming { first.end -= shift }
+                if suffix.hasOnset { suffix.start -= shift }
+                updated.words[index - 1] = first
+                updated.words[index] = suffix
+                count += 1
+            }
+            return updated
+        }
+        applySyllableEdits(lines, count: count, empty: "No “ing” splits to fix.")
+    }
+
+    private func applySyllableEdits(_ lines: [LyricLine], count: Int, empty: String) {
+        guard count > 0 else { notice = empty; return }
+        let current = selected
+        applyLineEdits(lines)
+        select(lines.first(where: { $0.id == current }) ?? lines.first)
+        notice = count == 1 ? "Updated 1 split." : "Updated \(count) splits."
     }
 
     private func mergePieces(_ id: UUID, first index: Int) {
