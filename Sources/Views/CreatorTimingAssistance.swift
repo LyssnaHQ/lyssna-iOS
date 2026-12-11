@@ -111,6 +111,7 @@ struct CreatorTimingControls: View {
     let hasBeat: Bool
     @Binding var mode: CreatorTimingMode
     @Binding var settings: CreatorTimingAssistance
+    @Binding var predictAfterPause: Bool
 
     var body: some View {
         DisclosureGroup("Timing assistance") {
@@ -129,6 +130,9 @@ struct CreatorTimingControls: View {
                 Text("Set a tempo to snap timing marks to the beat grid.")
                     .font(.caption).foregroundStyle(.secondary)
             }
+            Toggle("Predict word starts after a pause", isOn: $predictAfterPause)
+            Text("Moves a tapped start up to 50 ms earlier when the same voice has a gap.")
+                .font(.caption).foregroundStyle(.secondary)
         }
     }
 }

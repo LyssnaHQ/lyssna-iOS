@@ -60,6 +60,7 @@ struct CreatorScreen: View {
     @State private var beatDivision = 1
     @State private var timingMode = CreatorTimingMode.off
     @State private var timingAssistance = CreatorTimingAssistance()
+    @AppStorage("Lyssna.creator.predictAfterPause") private var predictAfterPause = true
     @State private var metronomeEnabled = false
     @State private var metronome = CreatorMetronome()
     @AppStorage("Lyssna.creator.tapOffsetMs") private var tapOffset = 0
@@ -1159,7 +1160,10 @@ struct CreatorScreen: View {
             }
             DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
-                    editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime(.start), exact: true)
+                    guard let row = document.lines.firstIndex(where: { $0.id == line.id }),
+                          document.lines[row].words.indices.contains(index) else { return }
+                    let time = markedPieceTime(.start, row: row, word: index)
+                    editWordTime(line.id, index: index, boundary: .start, value: time, exact: true)
                 }
                 .disabled(!canMark)
                 Button("End at playhead", systemImage: "flag.checkered") {
@@ -1527,7 +1531,7 @@ struct CreatorScreen: View {
                              beat: Binding(get: { editorBeat }, set: setEditorBeat), automatic: $autoDetectBPM,
                              subdivision: $beatDivision, click: $metronomeEnabled)
         CreatorTimingControls(localAudio: useLocalAudio || capture.phase == .recording, hasBeat: editorBeat != nil,
-                              mode: $timingMode, settings: $timingAssistance)
+                              mode: $timingMode, settings: $timingAssistance, predictAfterPause: $predictAfterPause)
         LabeledContent("Tap offset (ms)") {
             TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
                 tapOffset = min(2_000, max(-2_000, value))
@@ -1651,7 +1655,7 @@ struct CreatorScreen: View {
     private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool) {
         var words = document.lines[row].words
         let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
-        let time = markedLyricTime(edge, assisted: assisted)
+        let time = markedPieceTime(edge, row: row, word: word, assisted: assisted)
         guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
             notice = "Move the playhead between the neighboring piece times."
             return
@@ -2478,12 +2482,50 @@ struct CreatorScreen: View {
         words.firstIndex(where: \.awaitsEnd) ?? words.firstIndex { !$0.hasTiming }
     }
 
+    private func markedPieceTime(_ boundary: Boundary, row: Int, word: Int, assisted: Bool = true) -> TimeInterval {
+        let time = markedLyricTime(boundary, assisted: assisted)
+        guard boundary == .start, assisted, predictAfterPause,
+              !(timingMode == .beat && editorBeat != nil),
+              !(timingMode == .spectrum && (useLocalAudio || capture.phase == .recording)) else { return time }
+
+        let line = document.lines[row]
+        let voice = line.words[word].singer ?? line.singer
+        let precedingLimit = line.words.prefix(word).lazy.filter(\.hasOnset)
+            .map { $0.hasTiming ? $0.end : $0.start + Self.minimumSpan }.max() ?? 0
+        var start = min(time, max(precedingLimit, time - 0.05))
+        var latestOnset = -TimeInterval.infinity
+        var awaitingEnd = false
+
+        func consider(onset: TimeInterval, end: TimeInterval?) {
+            guard onset <= time else { return }
+            if onset >= latestOnset {
+                awaitingEnd = end == nil || (onset == latestOnset && awaitingEnd)
+                latestOnset = onset
+            }
+            if let end { start = max(start, min(time, end)) }
+        }
+
+        for (lineIndex, other) in document.lines.enumerated() where other.backing == line.backing {
+            let hasPieces = other.words.contains(where: \.hasOnset)
+            if lineIndex != row, !hasPieces, other.singer == voice, other.end > other.start {
+                consider(onset: other.start, end: other.end)
+            } else if hasPieces {
+                for (wordIndex, piece) in other.words.enumerated()
+                    where piece.hasOnset && (piece.singer ?? other.singer) == voice && (lineIndex != row || wordIndex != word) {
+                    consider(onset: piece.start, end: piece.hasTiming ? piece.end : nil)
+                }
+            }
+            if start >= time { return time }
+        }
+        return awaitingEnd ? time : start
+    }
+
     private func markWord(_ id: UUID) {
         guard let line = document.lines.firstIndex(where: { $0.id == id }) else { return }
         var words = document.lines[line].words
         guard let index = nextCapture(in: words) else { return }
         let ending = words[index].awaitsEnd
-        let mark = markedLyricTime(ending ? .end : .start)
+        let mark = markedPieceTime(ending ? .end : .start, row: line, word: index)
         guard setBoundary(ending ? .end : .start, at: mark, index: index, words: &words, exact: true) else {
             notice = "Move the playhead between the neighboring piece times."
             return
