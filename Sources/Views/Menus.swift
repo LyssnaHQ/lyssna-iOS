@@ -404,10 +404,11 @@ struct SettingsScreen: View {
                 settingToggle("reduce_motion", "Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
                 setting("lyrics_background_brightness", "Background brightness") {
                     LyssnaRange(title: "Background brightness", value: $preferences.values.backgroundBrightness,
-                                range: 0.2...1.5, format: percent)
+                                range: 0.2...1.5, inputScale: 100, unit: "%", format: percent)
                 }
                 setting("lyrics_background_blur", "Background blur") {
-                    LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1, format: percent)
+                    LyssnaRange(title: "Background blur", value: $preferences.values.backgroundBlur, range: 0...1,
+                                inputScale: 100, unit: "%", format: percent)
                 }
             }
             LyssnaSection("Floating lyrics") {
@@ -418,7 +419,7 @@ struct SettingsScreen: View {
                 FontChoices(preferences: preferences, library: preferences.fonts)
                 setting("lyric_size", "Lyrics size") {
                     LyssnaRange(title: "Lyrics size", value: $preferences.values.fontSize,
-                                range: 0.7...1.7, step: 0.05, format: percent)
+                                range: 0.7...1.7, step: 0.05, inputScale: 100, unit: "%", format: percent)
                 }
                 setting("lyrics_word_filter", "Word filter") {
                     Picker("Word filter", selection: $preferences.values.wordCase) {
@@ -504,7 +505,8 @@ struct SettingsScreen: View {
                 if preferences.values.effects.contains(.gravity) {
                     settingToggle("lyrics_seek_compensation", "Seek early when tapping floating words", isOn: $preferences.values.gravitySeekCompensation)
                     setting("gravity_word_density", "Word density") {
-                        LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150, step: 5) {
+                        LyssnaRange(title: "Word density", value: $preferences.values.gravityDensity, range: 50...150,
+                                    step: 5, unit: "%") {
                             "\(Int($0))%"
                         }
                     }
@@ -515,7 +517,7 @@ struct SettingsScreen: View {
                         if preferences.values.gravityLinks {
                             setting("gravity_link_width", "Connecting line thickness") {
                                 LyssnaRange(title: "Connecting line thickness", value: $preferences.values.gravityLinkWidth,
-                                            range: 10...100, step: 5) { "\(Int($0))%" }
+                                            range: 10...100, step: 5, unit: "%") { "\(Int($0))%" }
                             }
                         }
                     }
@@ -529,7 +531,7 @@ struct SettingsScreen: View {
                 if preferences.values.effects.contains(.pulse) {
                     setting("lyrics_visualiser_opacity", "Visualizer opacity") {
                         LyssnaRange(title: "Visualizer opacity", value: $preferences.values.pulseOpacity,
-                                    range: 0...1, step: 0.05, format: percent)
+                                    range: 0...1, step: 0.05, inputScale: 100, unit: "%", format: percent)
                     }
                 }
                 NavigationLink("Pinned effects") {
@@ -584,11 +586,12 @@ struct SettingsScreen: View {
                     LyssnaRange(title: "Animation frame rate limit", value: Binding(
                         get: { Double(preferences.values.animationFrameRate) },
                         set: { preferences.values.animationFrameRate = Int($0.rounded()) }
-                    ), range: 15...60, step: 1) { "\(Int($0)) fps" }
+                    ), range: 15...60, step: 1, unit: "fps") { "\(Int($0)) fps" }
                 }
                 settingToggle("lyrics_smooth_scroll", "Spring scrolling", isOn: $preferences.values.smoothScroll)
                 setting("lyrics_early_scroll_ms", "Scroll lead") {
-                    LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1, step: 0.05) {
+                    LyssnaRange(title: "Scroll lead", value: $preferences.values.followLead, range: 0...1,
+                                step: 0.05, inputScale: 1_000, unit: "ms") {
                         "\(Int(($0 * 1_000).rounded())) ms"
                     }
                 }
@@ -729,8 +732,9 @@ private struct OffsetControl: View {
     @Binding var value: Double
 
     var body: some View {
-        Stepper(value: $value, in: -10...10, step: 0.05) {
-            LabeledContent(title, value: String(format: "%+.2f s", value))
+        LyssnaRange(title: title, value: $value, range: -10...10, step: 0.05, typedStep: 0.001,
+                    inputScale: 1_000, unit: "ms") {
+            String(format: "%+.0f ms", $0 * 1_000)
         }
         if value != 0 { Button("Reset \(title.lowercased())") { value = 0 } }
     }

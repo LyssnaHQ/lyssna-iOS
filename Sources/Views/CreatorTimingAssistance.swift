@@ -126,8 +126,8 @@ struct CreatorTimingControls: View {
                     Text("Open or record audio to use the spectrogram assistant.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
-                LyssnaRange(title: "Softness", value: $settings.softness, range: 0...100, step: 1) { "\(Int($0))%" }
-                LyssnaRange(title: "Accuracy", value: $settings.accuracy, range: 0...100, step: 1) { "\(Int($0))%" }
+                LyssnaRange(title: "Softness", value: $settings.softness, range: 0...100, step: 1, unit: "%") { "\(Int($0))%" }
+                LyssnaRange(title: "Accuracy", value: $settings.accuracy, range: 0...100, step: 1, unit: "%") { "\(Int($0))%" }
             }
             if mode == .beat, !hasBeat {
                 Text("Set a tempo to snap timing marks to the beat grid.")

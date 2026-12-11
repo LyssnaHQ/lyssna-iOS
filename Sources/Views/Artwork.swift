@@ -283,7 +283,7 @@ struct CanvasFramePicker: View {
                         LyssnaRange(title: "Canvas frame", value: Binding(
                             get: { min(frameLimit, heldFrame ?? playhead) },
                             set: { heldFrame = $0 }
-                        ), range: 0...frameLimit, step: 0.01) {
+                        ), range: 0...frameLimit, step: 0.01, unit: "s") {
                             "\($0.formatted(.number.precision(.fractionLength(2)))) s"
                         }
                         if heldFrame != nil {

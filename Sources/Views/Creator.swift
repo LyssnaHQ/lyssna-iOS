@@ -1555,7 +1555,7 @@ struct CreatorScreen: View {
                     }
                 }
                 if audio.recorded {
-                    LyssnaRange(title: "Saved audio gain", value: $savedAudioGain, range: 0...24, step: 0.5) {
+                    LyssnaRange(title: "Saved audio gain", value: $savedAudioGain, range: 0...24, step: 0.5, unit: "dB") {
                         "\($0.formatted(.number.precision(.fractionLength(0...1)))) dB"
                     }
                 }

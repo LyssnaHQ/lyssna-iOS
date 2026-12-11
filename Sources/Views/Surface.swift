@@ -267,32 +267,73 @@ struct LyssnaRange: View {
     @Binding var value: Double
     let range: ClosedRange<Double>
     var step: Double? = nil
+    var typedStep: Double? = nil
+    var inputScale = 1.0
+    var unit = ""
     let format: (Double) -> String
     @Environment(\.isEnabled) private var enabled
+    @ScaledMetric(relativeTo: .subheadline) private var numericFieldWidth = 80.0
+    @FocusState private var editingValue: Bool
+    @State private var draft: String?
 
     private var span: Double { range.upperBound - range.lowerBound }
 
     var body: some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: 12) {
-                readout(fixedTitle: true)
-                bar.frame(width: 168)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 7) {
+                Text(title).accessibilityHidden(true)
+                Spacer(minLength: 3)
+                numericField
             }
-            VStack(alignment: .leading, spacing: 0) {
-                readout(fixedTitle: false)
-                bar
-            }
+            bar
         }
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func readout(fixedTitle: Bool) -> some View {
-        HStack(spacing: 7) {
-            Text(title).fixedSize(horizontal: fixedTitle, vertical: false)
-            Spacer(minLength: 3)
-            Text(format(value)).monospacedDigit().foregroundStyle(LyssnaSurface.muted)
+    private var numericField: some View {
+        HStack(spacing: 3) {
+            TextField("\(title) value", text: Binding(
+                get: { draft ?? (editingValue ? numericValue : format(value)) },
+                set: { draft = $0 }
+            ))
+            .multilineTextAlignment(.trailing)
+            .keyboardType(.numbersAndPunctuation)
+            .submitLabel(.done)
+            .focused($editingValue)
+            .onSubmit { editingValue = false }
+            .onChange(of: editingValue) { _, active in
+                if !active { commitDraft() }
+            }
+            .onKeyPress(.escape) {
+                draft = nil
+                editingValue = false
+                return .handled
+            }
+            .frame(width: min(130, numericFieldWidth))
+            if editingValue, !unit.isEmpty {
+                Text(unit).foregroundStyle(LyssnaSurface.muted).accessibilityHidden(true)
+            }
         }
-        .accessibilityHidden(true)
+        .monospacedDigit()
+        .padding(.horizontal, 7)
+        .padding(.vertical, 5)
+        .background(LyssnaSurface.field, in: .rect(cornerRadius: 5))
+    }
+
+    private var numericValue: String {
+        (value * inputScale).formatted(.number.grouping(.never).precision(.fractionLength(0...6)))
+    }
+
+    private func commitDraft() {
+        guard let draft else { return }
+        self.draft = nil
+        let separator = Locale.current.decimalSeparator ?? "."
+        let text = draft.stripped.replacingOccurrences(of: separator, with: ".")
+            .replacingOccurrences(of: "−", with: "-")
+        let ascii = text.map { character in character.wholeNumberValue.map(String.init) ?? String(character) }.joined()
+        guard ascii.wholeMatch(of: #/[+-]?(?:[0-9]+\.?[0-9]*|\.[0-9]+)/#) != nil,
+              let number = Double(ascii), number.isFinite else { return }
+        apply(number / inputScale - range.lowerBound, step: typedStep ?? step)
     }
 
     private var bar: some View {
@@ -302,7 +343,14 @@ struct LyssnaRange: View {
     }
 
     private func update(_ position: Double) {
-        let next = step.map { (position / $0).rounded() * $0 } ?? position
+        draft = nil
+        editingValue = false
+        apply(position, step: step)
+    }
+
+    private func apply(_ position: Double, step: Double?) {
+        let bounded = min(span, max(0, position))
+        let next = step.map { (bounded / $0).rounded() * $0 } ?? bounded
         value = min(range.upperBound, max(range.lowerBound, range.lowerBound + next))
     }
 }
