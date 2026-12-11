@@ -163,6 +163,12 @@ struct LyssnaSettings: Codable, Equatable {
     var effectiveLyricFont: StageFont { customLyricsFont ? font : .system }
     var effectiveInterfaceFont: StageFont { customInterfaceFont ? interfaceFont : .system }
 
+    func applyingLyricFont(_ font: StageFont) -> Self {
+        var copy = self
+        copy.font = font
+        return copy
+    }
+
     init() {}
 
     init(from decoder: any Decoder) throws {

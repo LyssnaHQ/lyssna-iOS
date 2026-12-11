@@ -104,6 +104,37 @@ enum StageTypography {
         _ = metropolis
     }
 
+    static func lyricFont(_ selected: StageFont, for lines: [LyricLine]) -> StageFont {
+        let face: CTFont
+        switch selected {
+        case .system:
+            return .system
+        case .inter:
+            guard let interDescriptor else { return .system }
+            face = CTFontCreateWithFontDescriptor(interDescriptor, 48, nil)
+        case .imported(let name):
+            guard let font = UIFont(name: name, size: 48) else { return .system }
+            face = CTFontCreateWithName(font.fontName as CFString, 48, nil)
+        default:
+            face = CTFontCreateWithName(selected.nativeBold(size: 48).fontName as CFString, 48, nil)
+        }
+        let supported = CTFontCopyCharacterSet(face)
+        var total = 0
+        var missing = 0
+        for line in lines where !line.backing {
+            for scalar in line.text.precomposedStringWithCanonicalMapping.unicodeScalars {
+                if scalar.properties.isWhitespace { continue }
+                switch scalar.properties.generalCategory {
+                case .control, .format, .nonspacingMark, .spacingMark, .enclosingMark: continue
+                default: break
+                }
+                total += 1
+                if !CFCharacterSetIsLongCharacterMember(supported, scalar.value) { missing += 1 }
+            }
+        }
+        return total > 0 && missing * 2 >= total ? .system : selected
+    }
+
     static func inter(_ size: CGFloat, weight: StageFontWeight) -> Font {
         guard let interDescriptor else { return .system(size: size, weight: weight.system) }
         let key = "\(size):\(weight.rawValue)" as NSString

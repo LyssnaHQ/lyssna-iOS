@@ -69,7 +69,7 @@ private extension LyricDocument {
     @ObservationIgnored private var displayedSong: String?
     @ObservationIgnored private var readings = [String: [String: String]]()
     @ObservationIgnored private var activeLoad: Load?
-    @ObservationIgnored private var preparedLyrics: (Presentation, LyricDocument)?
+    @ObservationIgnored private var preparedLyrics: (Presentation, DisplayedLyrics)?
     @ObservationIgnored private var romanizationTask: Task<Void, Never>?
     private var romanized: (asWritten: Bool, repairedApple: Bool, readings: [LyricRomanizer.Reading?]?)?
     @ObservationIgnored private var onlineTranslationTask: Task<Void, Never>?
@@ -104,6 +104,7 @@ private extension LyricDocument {
 
     private struct Presentation: Equatable {
         var duration: TimeInterval
+        var lyricFont: StageFont
         var estimateLines: Bool
         var estimateWords: Bool
         var estimateRequest: EstimateRequest?
@@ -112,6 +113,11 @@ private extension LyricDocument {
         var splitBrackets: Bool
         var writerRequest: WriterRequest?
         var wording: LyricWording
+    }
+
+    struct DisplayedLyrics {
+        let document: LyricDocument
+        let font: StageFont
     }
 
     private struct Lookup: Hashable {
@@ -223,6 +229,10 @@ private extension LyricDocument {
     }
 
     func lyricsForDisplay(_ settings: LyssnaSettings) -> LyricDocument? {
+        displayedLyrics(settings)?.document
+    }
+
+    func displayedLyrics(_ settings: LyssnaSettings) -> DisplayedLyrics? {
         guard let source = document else { return nil }
         var document = source
         let reviewing = reviewingLyrics(settings)
@@ -238,6 +248,7 @@ private extension LyricDocument {
             : nil
         let writerLookup = missingWriterRequest(for: document, settings: settings)
         let presentation = Presentation(duration: playback.song?.duration ?? 0,
+                                        lyricFont: settings.effectiveLyricFont,
                                         estimateLines: estimateLines,
                                         estimateWords: estimateWords, estimateRequest: timingRequest,
                                         onlineLanguage: translateOnline ? OnlineLyricTranslation.language : nil,
@@ -297,8 +308,10 @@ private extension LyricDocument {
             }
         }
         presentation.wording.apply(to: &document, engineReadings: readingsByID)
-        preparedLyrics = (presentation, document)
-        return document
+        let font = StageTypography.lyricFont(presentation.lyricFont, for: document.lines)
+        let displayed = DisplayedLyrics(document: document, font: font)
+        preparedLyrics = (presentation, displayed)
+        return displayed
     }
 
     private func missingWriterRequest(for document: LyricDocument, settings: LyssnaSettings) -> WriterRequest? {

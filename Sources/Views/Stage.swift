@@ -760,7 +760,9 @@ private struct StageView: View {
     @ViewBuilder private var lyricReader: some View {
         switch session.state {
         case .ready:
-            if let document = session.lyricsForDisplay(settings) {
+            if let displayed = session.displayedLyrics(settings) {
+                let document = displayed.document
+                let settings = self.settings.applyingLyricFont(displayed.font)
                 let offset = session.offset + document.offset
                 let reviewing = session.reviewingLyrics(settings)
                 let seek: ((TimeInterval) -> Void)? = session.playback.seekAction == nil ? nil : {
@@ -1050,7 +1052,8 @@ struct LyricPanel<Handle: View>: View {
         case .unavailable, .failed:
             Text("Lyrics unavailable").font(.callout)
         case .ready:
-            if let document = session.lyricsForDisplay(settings) {
+            if let displayed = session.displayedLyrics(settings) {
+                let document = displayed.document
                 if document.instrumental {
                     LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
                         Text("Instrumental").font(.callout).modifier(LyricRainbow(frame: frame))
@@ -1061,7 +1064,7 @@ struct LyricPanel<Handle: View>: View {
                         let time = session.playback.time(at: frame) - session.offset - document.offset
                         if let line = currentLine(in: document, time: time) {
                             captionLine(line, time: LyricAnimationTime(position: time, frame: frame),
-                                        timed: document.timing != .text, estimated: document.estimated)
+                                        timed: document.timing != .text, estimated: document.estimated, font: displayed.font)
                                 .modifier(LyricRainbow(frame: rainbowLyrics ? frame : nil))
                                 .id(line.id)
                         }
@@ -1081,9 +1084,10 @@ struct LyricPanel<Handle: View>: View {
             ?? lines.first
     }
 
-    private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool, estimated: Bool) -> some View {
+    private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool,
+                             estimated: Bool, font choice: StageFont) -> some View {
         let text = line.text
-        let font = settings.effectiveLyricFont.sized(captionSize, weight: .bold)
+        let font = choice.sized(captionSize, weight: .bold)
         let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white
         let end = line.vocalEnd
         let past = time.position >= end

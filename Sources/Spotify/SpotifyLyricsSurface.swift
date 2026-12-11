@@ -221,7 +221,9 @@ struct SpotifyLyricsSurface: View {
         let request = session.request
         let replacing = compact || Self.replacesCard(session, settings: settings)
         let loading = compact || !settings.hideNowPlayingLyrics ? request : nil
-        let lyrics = replacing ? session.lyricsForDisplay(settings) : nil
+        let displayed = replacing ? session.displayedLyrics(settings) : nil
+        let lyrics = displayed?.document
+        let lyricSettings = settings.applyingLyricFont(displayed?.font ?? settings.effectiveLyricFont)
         let offset = session.offset + (lyrics?.offset ?? 0)
         let reviewing = session.reviewingLyrics(settings)
         let rainbow = settings.effects.contains(.rainbow) && !reviewing
@@ -240,7 +242,7 @@ struct SpotifyLyricsSurface: View {
                     LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
                                           animatesWhilePaused: rainbow) { frame in
                         SpotifyCaption(lyrics: lyrics, time: session.playback.time(at: frame) - offset,
-                                       frame: frame, settings: settings)
+                                       frame: frame, settings: lyricSettings)
                             .modifier(LyricRainbow(frame: rainbow ? frame : nil))
                     }
                 }
@@ -260,7 +262,7 @@ struct SpotifyLyricsSurface: View {
                     if let lyrics {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
                                               animatesWhilePaused: rainbow) { frame in
-                            LyricReader(document: lyrics, time: session.playback.time(at: frame) - offset, settings: settings,
+                            LyricReader(document: lyrics, time: session.playback.time(at: frame) - offset, settings: lyricSettings,
                                         frame: frame, reviewing: reviewing, showsEndCredits: true,
                                         inCard: true, seek: { _ = session.playback.seek($0 + offset) })
                         }
