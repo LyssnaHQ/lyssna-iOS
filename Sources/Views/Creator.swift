@@ -1198,6 +1198,16 @@ struct CreatorScreen: View {
                 if index + 1 < line.words.count {
                     Button("Merge with next", systemImage: "arrow.right") { mergePieces(line.id, first: index) }
                 }
+                if line.words.count > 1 {
+                    Button("Move this piece to a new line", systemImage: "text.append") {
+                        splitTimedLine(line.id, at: index, onlyPiece: true)
+                    }
+                    if index > 0, index + 1 < line.words.count {
+                        Button("Move this and following pieces to a new line", systemImage: "text.insert") {
+                            splitTimedLine(line.id, at: index, onlyPiece: false)
+                        }
+                    }
+                }
             }
             DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
@@ -2533,6 +2543,108 @@ struct CreatorScreen: View {
         applyLineEdits(lines)
         select(lines.first(where: { $0.id == current }) ?? lines.first)
         notice = count == 1 ? "Updated 1 split." : "Updated \(count) splits."
+    }
+
+    private func splitTimedLine(_ id: UUID, at index: Int, onlyPiece: Bool) {
+        guard let row = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        guard document.lines.count < 2_000 else { notice = "Creator can hold up to 2,000 lines."; return }
+        var lines = document.lines
+        var original = lines[row]
+        guard original.words.indices.contains(index), original.words.count > 1, onlyPiece || index > 0 else { return }
+        let movedRange = index..<(onlyPiece ? index + 1 : original.words.count)
+        let allPieces = original.words
+        let moved = Array(allPieces[movedRange])
+        var staying = allPieces
+        staying.removeSubrange(movedRange)
+        let capitalize = original.words[0].text.first(where: { !$0.isWhitespace })?.isUppercase == true
+        let retained = cleanedLinePieces(staying, capitalize: capitalize)
+        let movedPieces = cleanedLinePieces(moved, capitalize: capitalize)
+        guard !retained.isEmpty, !movedPieces.isEmpty else { return }
+
+        var newLine = LyricLine(text: "", singer: original.singer, backing: original.backing, backingFor: original.backingFor)
+        func assign(_ pieces: [LyricWord], to line: inout LyricLine) {
+            line.words = pieces
+            line.text = pieces.map(\.text).joined()
+            let starts = pieces.lazy.filter(\.hasOnset).map(\.start)
+            if let start = starts.min() {
+                line.start = start
+                line.end = pieces.lazy.filter(\.hasTiming).map(\.end).max() ?? start
+            }
+        }
+        assign(retained, to: &original)
+        assign(movedPieces, to: &newLine)
+
+        func moveAnnotations(_ words: WritableKeyPath<LyricLine, [LyricWord]?>,
+                             text: WritableKeyPath<LyricLine, String>) {
+            guard let pieces = original[keyPath: words] else { return }
+            let movedIndexes = pieces.indices.filter { position in
+                let piece = pieces[position]
+                if piece.hasTiming {
+                    func overlap(_ group: [LyricWord]) -> TimeInterval {
+                        group.lazy.filter(\.hasTiming)
+                            .map { max(0, min($0.end, piece.end) - max($0.start, piece.start)) }.max() ?? 0
+                    }
+                    let moving = overlap(moved)
+                    let remaining = overlap(staying)
+                    if moving > 0 || remaining > 0 { return moving > remaining }
+                }
+                return pieces.count == allPieces.count && movedRange.contains(position)
+            }
+            guard !movedIndexes.isEmpty else { return }
+            let movedSet = Set(movedIndexes)
+            let kept = pieces.indices.filter { !movedSet.contains($0) }.map { pieces[$0] }
+            let annotations = movedIndexes.map { pieces[$0] }
+            let originalText = original[keyPath: text]
+            if originalText.isEmpty || originalText.stripped == pieces.map(\.text).joined().stripped {
+                original[keyPath: text] = kept.map(\.text).joined().stripped
+            }
+            original[keyPath: words] = kept.isEmpty ? nil : kept
+            newLine[keyPath: words] = annotations
+            newLine[keyPath: text] = annotations.map(\.text).joined().stripped
+        }
+        moveAnnotations(\.romanizedWords, text: \.romanization)
+        moveAnnotations(\.translationWords, text: \.translation)
+        original.displayTranslationWords = nil
+
+        if index == 0 {
+            newLine.section = original.section
+            newLine.blankLinesBefore = original.blankLinesBefore
+            original.section = nil
+            original.blankLinesBefore = nil
+        }
+        lines[row] = original
+        lines.insert(newLine, at: index == 0 ? row : row + 1)
+        if !original.backing, newLine.end > newLine.start {
+            for i in lines.indices where lines[i].backingFor == original.id &&
+                lines[i].start >= newLine.start && lines[i].end <= newLine.end &&
+                (lines[i].start >= original.end || lines[i].end <= original.start) {
+                lines[i].backingFor = newLine.id
+            }
+        }
+        applyLineEdits(lines)
+        select(newLine)
+        selectedWord = 0
+    }
+
+    private func cleanedLinePieces(_ pieces: [LyricWord], capitalize: Bool) -> [LyricWord] {
+        var result = pieces
+        while let last = result.indices.last {
+            let text = result[last].text.reversed().drop(while: { $0.isWhitespace || ",，、".contains($0) })
+            if text.isEmpty {
+                result.removeLast()
+            } else {
+                result[last].text = String(text.reversed())
+                break
+            }
+        }
+        guard !result.isEmpty else { return [] }
+        let first = result[0].text.drop(while: \.isWhitespace)
+        if capitalize, let letter = first.first, letter.isLowercase {
+            result[0].text = letter.uppercased() + first.dropFirst()
+        } else {
+            result[0].text = String(first)
+        }
+        return result
     }
 
     private func pieceSpacing(in words: [LyricWord], before index: Int) -> Bool? {
