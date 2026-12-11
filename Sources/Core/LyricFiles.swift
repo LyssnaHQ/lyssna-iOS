@@ -269,16 +269,9 @@ enum LyricFiles {
             guard let value, !value.stripped.isEmpty else { return "" }
             return "<amll:meta key=\"\(xml(key))\" value=\"\(xml(value))\"/>"
         }
-        func voice(_ singer: Singer) -> String {
-            switch singer {
-            case .lead: return "v1"
-            case .duet: return "v2"
-            case .third: return "v3"
-            }
-        }
         func spans(_ words: [LyricWord]) -> String {
             words.map { word in
-                let agent = word.singer.map { " ttm:agent=\"\(voice($0))\"" } ?? ""
+                let agent = word.singer.map { " ttm:agent=\"\($0.agentID)\"" } ?? ""
                 return "<span begin=\"\(timestamp(word.start))\" end=\"\(timestamp(max(word.start, word.end)))\"\(agent)>\(xml(word.text))</span>"
             }.joined()
         }
@@ -317,7 +310,7 @@ enum LyricFiles {
             let key = "L\(index + 1)"
             let reading = line.romanizedWords ?? []
             if !reading.isEmpty { readings.append("<text for=\"\(key)\">\(spans(reading))</text>") }
-            var paragraph = "<p\(times(line))\(role) ttm:agent=\"\(voice(line.singer))\" itunes:key=\"\(key)\">"
+            var paragraph = "<p\(times(line))\(role) ttm:agent=\"\(line.singer.agentID)\" itunes:key=\"\(key)\">"
                 + bodyText(line) + notes(line)
             index += 1
             while !line.backing, index < document.lines.count {
@@ -325,7 +318,7 @@ enum LyricFiles {
                 guard backing.backing, backing.section == nil,
                       backing.backingFor == line.id || (backing.backingFor == nil && backing.start < line.end) else { break }
                 let reading = backing.romanizedWords.flatMap { $0.isEmpty ? nil : spans($0) }
-                paragraph += "<span ttm:role=\"x-bg\"\(times(backing)) ttm:agent=\"\(voice(backing.singer))\">"
+                paragraph += "<span ttm:role=\"x-bg\"\(times(backing)) ttm:agent=\"\(backing.singer.agentID)\">"
                     + bodyText(backing) + notes(backing, timedReading: reading) + "</span>"
                 index += 1
             }
@@ -333,9 +326,16 @@ enum LyricFiles {
         }
         if openSection { entries.append("</div>") }
 
-        let identities = Singer.allCases.map { singer in
+        var usedSingers = Set(Singer.defaults)
+        for line in document.lines {
+            usedSingers.insert(line.singer)
+            usedSingers.formUnion(line.words.compactMap(\.singer))
+            usedSingers.formUnion(line.romanizedWords?.compactMap(\.singer) ?? [])
+            usedSingers.formUnion(line.translationWords?.compactMap(\.singer) ?? [])
+        }
+        let identities = usedSingers.sorted { $0.index < $1.index }.map { singer in
             let type = singer == .lead ? "person" : "other"
-            return "<ttm:agent type=\"\(type)\" xml:id=\"\(voice(singer))\"/>"
+            return "<ttm:agent type=\"\(type)\" xml:id=\"\(singer.agentID)\"/>"
         }.joined()
         let writers = document.writers.map { "<songwriter>\(xml($0))</songwriter>" }.joined()
         let iTunesMetadata = "<iTunesMetadata xmlns=\"http://music.apple.com/lyric-ttml-internal\">"
@@ -551,14 +551,24 @@ private struct TTML {
             guard let id = node.attribute("id") else { return nil }
             return (id, node.attribute("type"), node.children.first(where: { $0.name == "name" })?.text.stripped)
         }
-        let lead = definitions.first(where: { $0.type == "person" && !$0.id.hasSuffix("000") })?.id ?? "v1"
-        var singers = [lead: Singer.lead]
+        let numbered = definitions.compactMap { definition -> (String, Singer)? in
+            guard definition.type != "group", let singer = Singer(rawValue: definition.id),
+                  definition.id.lowercased() == singer.agentID else { return nil }
+            return (definition.id, singer)
+        }
+        var singers = Dictionary(numbered, uniquingKeysWith: { first, _ in first })
+        let lead = definitions.first(where: { $0.type == "person" && singers[$0.id] == nil && !$0.id.hasSuffix("000") })?.id ?? "v1"
+        if !singers.values.contains(.lead) { singers[lead] = .lead }
+        var occupied = Set(singers.values)
         var names = [String: String]()
-        var alternatives = Array(Singer.allCases.dropFirst())
+        var next = 1
         for (id, type, name) in definitions {
             if let name, !name.isEmpty { names[id] = name }
-            guard singers[id] == nil, !id.hasSuffix("000"), type != "group", !alternatives.isEmpty else { continue }
-            singers[id] = alternatives.removeFirst()
+            guard singers[id] == nil, !id.hasSuffix("000"), type != "group" else { continue }
+            while occupied.contains(Singer(index: next)) { next += 1 }
+            let singer = Singer(index: next)
+            singers[id] = singer
+            occupied.insert(singer)
         }
         agents = singers
         agentNames = names
@@ -834,27 +844,21 @@ private struct TTML {
         let voice = node.attribute("voice")
         let agent = node.attribute("agent")?.split(whereSeparator: \.isWhitespace).first.map(String.init)
         let name = voice ?? agent.flatMap { agentNames[$0] }
-        if let name, let index = voices.firstIndex(where: { $0.caseInsensitiveCompare(name) == .orderedSame }),
-           Singer.allCases.indices.contains(index) { return Singer.allCases[index] }
-        if let voice {
-            switch voice.lowercased() {
-            case "lead", "first", "v1": return .lead
-            case "duet", "second", "v2": return .duet
-            case "third", "v3": return .third
-            default: break
-            }
+        if let name, let index = voices.firstIndex(where: { $0.caseInsensitiveCompare(name) == .orderedSame }) {
+            return Singer(index: index)
         }
+        if let voice, let singer = Singer(rawValue: voice) { return singer }
         guard let agent else { return fallback }
         if let mapped = agents[agent] { return mapped }
-        if agent == "v2" { return .duet }
-        if agent == "v3" { return .third }
-        if agent.hasSuffix("000"), let group = voices.firstIndex(where: { $0.contains(" & ") }),
-           Singer.allCases.indices.contains(group) { return Singer.allCases[group] }
+        if agent.hasSuffix("000"), let group = voices.firstIndex(where: { $0.contains(" & ") }) {
+            return Singer(index: group)
+        }
+        if agent != "v1", !agent.hasSuffix("000"), let singer = Singer(rawValue: agent) { return singer }
         return agent == "v1" || agent.hasSuffix("000") ? fallback : .duet
     }
 
     private func sectionVoices(_ value: String) -> [String] {
-        value.components(separatedBy: value.contains(",") ? "," : " & ").compactMap(\.nonempty)
+        LyricSectionVoices.voiceNames(in: value)
     }
 
     private func interval(_ node: XMLNode, inherited: Timing) -> Timing {

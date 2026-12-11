@@ -32,10 +32,11 @@ enum LyssnaColor {
     }
 
     static func singer(_ singer: Singer) -> Color {
-        switch singer {
-        case .lead: return mint
-        case .duet: return lilac
-        case .third: return citron
+        switch singer.index {
+        case 0: return mint
+        case 1: return lilac
+        case 2: return citron
+        default: return rgb(LyricSectionVoices.defaultColor(for: singer))
         }
     }
 }

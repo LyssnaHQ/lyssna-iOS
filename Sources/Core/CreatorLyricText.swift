@@ -24,9 +24,13 @@ enum CreatorLyricText {
                 lead = nil
                 continue
             }
-            let prefix = row.prefix(3).lowercased()
-            let singer: Singer = prefix == "v2:" ? .duet : prefix == "v3:" ? .third : .lead
-            var body = singer == .lead ? row : String(row.dropFirst(3)).stripped
+            var singer = Singer.lead
+            var body = row
+            if let marker = row.firstMatch(of: #/^(?i:v)[1-9][0-9]*:/#),
+               let voice = Singer(rawValue: String(marker.output.dropLast())) {
+                singer = voice
+                body = String(row[marker.range.upperBound...]).stripped
+            }
             let backing = enclosed(body)
             if backing { body = String(body.dropFirst().dropLast()).stripped }
             let words = pieces(body)
@@ -54,7 +58,7 @@ enum CreatorLyricText {
                 result += item.element.text
             }
             let body = line.backing ? "(\(text))" : text
-            rows.append((line.singer == .duet ? "v2: " : line.singer == .third ? "v3: " : "") + body)
+            rows.append((line.singer == .lead ? "" : "\(line.singer.agentID): ") + body)
             return rows
         }.joined(separator: "\n")
     }

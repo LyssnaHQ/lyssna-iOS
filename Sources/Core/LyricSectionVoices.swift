@@ -13,11 +13,7 @@ struct LyricSectionVoices {
         let singer: Singer
 
         func color(for wordSinger: Singer? = nil) -> Int? {
-            let index = switch wordSinger ?? singer {
-            case .lead: 0
-            case .duet: 1
-            case .third: 2
-            }
+            let index = (wordSinger ?? singer).index
             return colors.indices.contains(index) ? colors[index] : colors.first
         }
     }
@@ -41,6 +37,10 @@ struct LyricSectionVoices {
     }
 
     private static let separator = #/(?i)\s*(?:&|\band\b)\s*/#
+
+    static func voiceNames(in text: String) -> [String] { names(in: text).map(\.1) }
+
+    static func defaultColor(for singer: Singer) -> Int { Palette.color(at: singer.index, group: false) }
 
     private static func artists(in text: String) -> [String] {
         var names = Set<String>()
@@ -77,19 +77,21 @@ struct LyricSectionVoices {
             let group = artists.count > 1
             let index = group ? groupCount : soloCount
             if group { groupCount += 1 } else { soloCount += 1 }
-            let seeds = group ? Self.groups : Self.solos
-            let tiers = group ? Self.groupTiers : Self.soloTiers
-            let color: Int
-            if seeds.indices.contains(index) {
-                color = seeds[index]
-            } else {
-                let extra = index - seeds.count
-                let (lightness, chroma) = tiers[extra % tiers.count]
-                let degrees = (group ? 295 : 195) + Double(extra + (group ? 1 : 0)) * 137.50776405003785
-                color = Self.srgb(lightness: lightness, chroma: chroma, angle: degrees * .pi / 180)
-            }
+            let color = Self.color(at: index, group: group)
             assigned[key] = color
             return color
+        }
+
+        static func color(at index: Int, group: Bool) -> Int {
+            let seeds = group ? groups : solos
+            let tiers = group ? groupTiers : soloTiers
+            if seeds.indices.contains(index) {
+                return seeds[index]
+            }
+            let extra = index - seeds.count
+            let (lightness, chroma) = tiers[extra % tiers.count]
+            let degrees = (group ? 295 : 195) + Double(extra + (group ? 1 : 0)) * 137.50776405003785
+            return Self.srgb(lightness: lightness, chroma: chroma, angle: degrees.truncatingRemainder(dividingBy: 360) * .pi / 180)
         }
 
         private static func srgb(lightness: Double, chroma: Double, angle: Double) -> Int {

@@ -94,15 +94,68 @@ enum LyricTiming: String, Codable, Sendable {
     }
 }
 
-enum Singer: String, CaseIterable, Codable, Identifiable, Sendable {
-    case lead, duet, third
+struct Singer: RawRepresentable, Codable, Identifiable, Hashable, Sendable {
+    static let lead = Singer(index: 0)
+    static let duet = Singer(index: 1)
+    static let third = Singer(index: 2)
+    static let defaults = [lead, duet, third]
 
+    let index: Int
     var id: Self { self }
+
+    init(index: Int) { self.index = index }
+
+    init?(rawValue: String) {
+        switch rawValue.lowercased() {
+        case "lead", "first": self = .lead
+        case "duet", "second": self = .duet
+        case "third": self = .third
+        case let value:
+            let number: Substring
+            if value.hasPrefix("v") && !value.hasPrefix("voice-") {
+                number = value.dropFirst()
+            } else if value.hasPrefix("voice-") {
+                number = value.dropFirst(6)
+            } else {
+                return nil
+            }
+            guard !number.isEmpty, number.allSatisfy({ $0.isASCII && $0.isNumber }),
+                  let ordinal = Int(number), ordinal > 0 else { return nil }
+            self.init(index: ordinal - 1)
+        }
+    }
+
+    init(from decoder: Decoder) throws {
+        let container = try decoder.singleValueContainer()
+        let value = try container.decode(String.self)
+        guard let singer = Singer(rawValue: value) else {
+            throw DecodingError.dataCorruptedError(in: container, debugDescription: "Invalid lyric voice")
+        }
+        self = singer
+    }
+
+    func encode(to encoder: Encoder) throws {
+        var container = encoder.singleValueContainer()
+        try container.encode(rawValue)
+    }
+
+    var agentID: String { "v\(index + 1)" }
+
+    var rawValue: String {
+        switch index {
+        case 0: return "lead"
+        case 1: return "duet"
+        case 2: return "third"
+        default: return "voice-\(index + 1)"
+        }
+    }
+
     var title: String {
-        switch self {
-        case .lead: return "Lead"
-        case .duet: return "Duet"
-        case .third: return "Third voice"
+        switch index {
+        case 0: return "Lead"
+        case 1: return "Duet"
+        case 2: return "Third voice"
+        default: return "Voice \(index + 1)"
         }
     }
 }

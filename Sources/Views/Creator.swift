@@ -794,7 +794,7 @@ struct CreatorScreen: View {
                             }
                             Button("Clear timing", systemImage: "eraser") { batchTiming = .clear }
                             Menu("Voice", systemImage: "person.wave.2") {
-                                ForEach(Singer.allCases) { singer in
+                                ForEach(availableVoices) { singer in
                                     Button(singer.title) { assignVoice(singer) }
                                 }
                                 Button("Make backing vocals") { assignBacking(true) }
@@ -984,6 +984,22 @@ struct CreatorScreen: View {
         }
     }
 
+    private var availableVoices: [Singer] {
+        var choices = Set(Singer.defaults)
+        for line in document.lines {
+            choices.insert(line.singer)
+            choices.formUnion(line.words.compactMap(\.singer))
+            if let section = line.section {
+                let names = LyricSectionVoices.voiceNames(in: CreatorLyricText.sectionFields(section).singers)
+                choices.formUnion(names.indices.map { Singer(index: $0) })
+            }
+        }
+        var next = Singer.defaults.count
+        while choices.contains(Singer(index: next)) { next += 1 }
+        choices.insert(Singer(index: next))
+        return choices.sorted { $0.index < $1.index }
+    }
+
     private func assignBacking(_ backing: Bool) {
         let ids = lineActionIDs
         var lines = document.lines
@@ -1087,7 +1103,7 @@ struct CreatorScreen: View {
 
     @ViewBuilder private func lineDetails(_ line: LyricLine) -> some View {
         Picker("Voice", selection: lineField(line, \.singer)) {
-            ForEach(Singer.allCases) { Text($0.title).tag($0) }
+            ForEach(availableVoices) { Text($0.title).tag($0) }
         }
         Toggle("Backing vocal", isOn: lineField(line, \.backing))
         Button {
@@ -1205,6 +1221,10 @@ struct CreatorScreen: View {
                 }.disabled(!canSeek)
             }
             Menu("Edit piece", systemImage: "ellipsis.circle") {
+                Picker("Piece voice", selection: pieceVoice(line.id, index: index)) {
+                    Text("Same as line").tag(nil as Singer?)
+                    ForEach(availableVoices) { Text($0.title).tag(Optional($0)) }
+                }
                 Button("Replace or split", systemImage: "scissors") {
                     editingPiece = .init(line: line.id, index: index, original: word.text)
                 }
@@ -1260,6 +1280,20 @@ struct CreatorScreen: View {
             } label: { Label("Set time", systemImage: "clock") }
         }
         .buttonStyle(.borderless)
+    }
+
+    private func pieceVoice(_ id: UUID, index: Int) -> Binding<Singer?> {
+        Binding {
+            guard let line = document.lines.first(where: { $0.id == id }), line.words.indices.contains(index) else { return nil }
+            return line.words[index].singer
+        } set: { singer in
+            guard let row = document.lines.firstIndex(where: { $0.id == id }),
+                  document.lines[row].words.indices.contains(index),
+                  document.lines[row].words[index].singer != singer else { return }
+            recordEdit()
+            document.lines[row].words[index].singer = singer
+            changed()
+        }
     }
 
     private func wordCapture(_ line: LyricLine) -> some View {

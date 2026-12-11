@@ -680,9 +680,7 @@ struct ReviewVocalLabels: View {
     @Environment(\.lyssnaInterfaceFont) private var font
 
     var body: some View {
-        let singers = Singer.allCases.filter { singer in
-            line.singer == singer || line.words.contains { $0.singer == singer }
-        }
+        let singers = Set([line.singer] + line.words.compactMap(\.singer)).sorted { $0.index < $1.index }
         if line.section?.isEmpty == false || line.backing || singers.contains(where: { $0 != .lead }) {
             HStack(spacing: 6) {
                 if let section = line.section, !section.isEmpty { Text(section).foregroundStyle(.secondary) }

@@ -53,12 +53,7 @@ enum DesktopLyrics {
     }
 
     private static func singer(_ name: String?) -> Singer? {
-        switch name?.lowercased() {
-        case "first": return .lead
-        case "second": return .duet
-        case "third": return .third
-        default: return nil
-        }
+        name.flatMap(Singer.init(rawValue:))
     }
 
     private static func clock(_ milliseconds: UInt64) -> TimeInterval? {

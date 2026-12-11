@@ -43,7 +43,7 @@ struct LyricPlaybackTimeline<Content: View>: View {
 }
 
 struct LyricVoiceTint {
-    private static let palette = Dictionary(uniqueKeysWithValues: Singer.allCases.compactMap { singer in
+    private static let palette = Dictionary(uniqueKeysWithValues: Singer.defaults.compactMap { singer in
         LyssnaColor.rgb(of: LyssnaColor.singer(singer)).map { (singer, $0) }
     })
     private let singer: Singer
@@ -63,7 +63,8 @@ struct LyricVoiceTint {
     }
 
     func ink(for wordSinger: Singer? = nil, strength: Double = 1) -> Color {
-        guard let rgb = namedVoices?.color(for: wordSinger) ?? Self.palette[wordSinger ?? singer] else { return .white }
+        let voice = wordSinger ?? singer
+        let rgb = namedVoices?.color(for: wordSinger) ?? Self.palette[voice] ?? LyricSectionVoices.defaultColor(for: voice)
         let amount = presence * strength * 0.25
         func channel(_ shift: Int) -> Double { 1 - (1 - Double((rgb >> shift) & 255) / 255) * amount }
         return Color(red: channel(16), green: channel(8), blue: channel(0))
