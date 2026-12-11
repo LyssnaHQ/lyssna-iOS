@@ -292,10 +292,11 @@ private extension LyricDocument {
             }
         }
         let generatedWords = document.estimated && presentation.estimateWords
-        if presentation.splitBrackets, document.timing == .word,
-           generatedWords || repairApple || document.source == .lrcred {
-            document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred && !generatedWords,
-                                                 joinsAcrossLines: generatedWords)
+        if presentation.splitBrackets, document.timing == .word {
+            if generatedWords { document.splitGeneratedVocals() }
+            else if repairApple || document.source == .lrcred {
+                document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred)
+            }
         }
         if repairApple, AppleWordTiming.split(&document.lines) { document.splitProviderWords = true }
 
@@ -401,6 +402,24 @@ private extension LyricDocument {
         guard displayedSong == songURI, playback.song?.uri == songURI,
               let document, document.timing != .text, !document.instrumental else { return nil }
         return document
+    }
+
+    func currentCreatorLyrics(for song: Song, estimateWords: Bool) -> LyricDocument? {
+        guard displayedSong == song.uri, playback.song?.uri == song.uri, let source = document,
+              var seed = source.creatorSeed else { return nil }
+        guard estimateWords else { return seed }
+        seed = seed.estimatingWords(duration: song.duration)
+        guard seed.estimated, seed.timing == .word else { return seed }
+        let request = EstimateRequest(uri: song.uri, duration: song.duration, offset: offset + source.offset,
+                                      savedRevision: autoCapture.savedRevision, estimateWords: true)
+        if let refinement = refinedTiming[true], refinement.request == request {
+            for index in seed.lines.indices {
+                let id = seed.lines[index].id
+                refinement.lines[id]?.apply(to: &seed.lines[index])
+            }
+        }
+        seed.splitGeneratedVocals()
+        return seed
     }
 
     func creatorSourceLyrics(for song: Song) async throws -> LyricDocument {
@@ -1108,6 +1127,11 @@ private extension LyricDocument {
 }
 
 extension LyricDocument {
+    fileprivate mutating func splitGeneratedVocals() {
+        lines = BracketVocals.split(lines, preserveStandalone: false, joinsAcrossLines: true)
+        lines = BracketVocals.placeLinkedVocals(lines)
+    }
+
     var creatorSeed: Self? {
         guard [.local, .spotify, .lyssna, .apple, .lrcred, .lrclib].contains(source), usable else { return nil }
         var seed = self

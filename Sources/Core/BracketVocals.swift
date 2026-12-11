@@ -10,6 +10,79 @@ enum BracketVocals {
         let id: UUID
     }
 
+    static func placeLinkedVocals(_ lines: [LyricLine]) -> [LyricLine] {
+        let leadIDs = Set(lines.lazy.filter { !$0.backing }.map(\.id))
+        let attached = Dictionary(grouping: lines.filter { $0.backing && $0.backingFor.map(leadIDs.contains) == true },
+                                  by: \.backingFor)
+        guard !attached.isEmpty else { return lines }
+        return lines.flatMap { line in
+            if line.backing { return line.backingFor.map(leadIDs.contains) == true ? [] : [line] }
+            return [line] + (attached[line.id] ?? [])
+        }
+    }
+
+    static func restoreDraftOrder(_ lines: [LyricLine], from source: [LyricLine]) -> [LyricLine] {
+        guard let lastLead = lines.lastIndex(where: { !$0.backing }), lastLead < lines.count - 1 else { return lines }
+        let body = lines[...lastLead]
+        let tail = lines[(lastLead + 1)...]
+        let sourceLeads = Dictionary(grouping: source.filter { !$0.backing }, by: \.id)
+        var placements = [Int: [LyricLine]]()
+        var moved = Set<Int>()
+
+        for index in tail.indices {
+            var vocal = lines[index]
+            guard vocal.section == nil, vocal.start < vocal.end else { continue }
+            let anchor: Int
+            if let owner = vocal.backingFor {
+                let matches = body.indices.filter { !lines[$0].backing && lines[$0].id == owner }
+                guard matches.count == 1, let match = matches.first else { continue }
+                anchor = match
+            } else {
+                let text = lyricText(vocal)
+                let start = milliseconds(vocal.start)
+                let end = milliseconds(vocal.end)
+                func matchesVocal(_ line: LyricLine) -> Bool {
+                    line.backing && milliseconds(line.start) == start && milliseconds(line.end) == end && lyricText(line) == text
+                }
+                guard tail.filter(matchesVocal).count == 1 else { continue }
+                let matches = source.filter(matchesVocal)
+                guard matches.count == 1, let owner = matches.first?.backingFor,
+                      let leads = sourceLeads[owner], leads.count == 1, let original = leads.first else { continue }
+                let originalText = lyricText(original)
+                let anchors = body.indices.filter {
+                    let line = lines[$0]
+                    return !line.backing && line.start < original.end && line.end > original.start &&
+                        lyricText(line) == originalText
+                }
+                guard anchors.count == 1, let match = anchors.first else { continue }
+                anchor = match
+                vocal.backingFor = lines[anchor].id
+            }
+            guard anchor < lastLead else { continue }
+            var after = anchor
+            while after < lastLead {
+                let next = lines[after + 1]
+                guard next.backing, next.section == nil, next.start <= vocal.start,
+                      next.backingFor == nil || next.backingFor == vocal.backingFor else { break }
+                after += 1
+            }
+            placements[after, default: []].append(vocal)
+            moved.insert(index)
+        }
+        guard !moved.isEmpty else { return lines }
+        return lines.indices.flatMap { index in
+            moved.contains(index) ? [] : [lines[index]] + (placements[index] ?? [])
+        }
+    }
+
+    private static func lyricText(_ line: LyricLine) -> String {
+        line.text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    private static func milliseconds(_ time: TimeInterval) -> Double {
+        (time * 1_000).rounded()
+    }
+
     static func split(_ lines: [LyricLine], preserveStandalone: Bool, joinsAcrossLines: Bool = false) -> [LyricLine] {
         let phrases = joinsAcrossLines ? multilinePhrases(in: lines) : [:]
         let phraseIDs = Set(phrases.values.flatMap { $0.map(\.id) })

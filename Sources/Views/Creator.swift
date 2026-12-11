@@ -332,7 +332,7 @@ struct CreatorScreen: View {
     private var timingLimit: TimeInterval { duration > 0 ? min(604_800, max(0, duration - document.offset)) : 604_800 }
     private var selectedIndex: Int? { document.lines.firstIndex { $0.id == selected } }
 
-    var body: some View {
+    private var editorContent: some View {
         NavigationStack {
             GeometryReader { bounds in
                 if let song {
@@ -413,6 +413,7 @@ struct CreatorScreen: View {
             if let song { takes = CreatorTake.takes(for: song) }
         }
         .task(id: session.playback.song?.uri) { start() }
+        .onChange(of: session.document) { refreshCreatorSource() }
         .task(id: song?.uri) {
             if let song { await loadSongwriters(for: song) }
         }
@@ -442,6 +443,10 @@ struct CreatorScreen: View {
             }
             if !Task.isCancelled { timingLanes = lanes }
         }
+    }
+
+    var body: some View {
+        editorContent
         .onChange(of: useLocalAudio) { _, enabled in
             if !enabled { audio.pause() }
         }
@@ -739,7 +744,9 @@ struct CreatorScreen: View {
             Button("Take the Creator tour", systemImage: "questionmark.circle") { openTour() }
         }
         Button("Current lyrics", systemImage: "text.quote") {
-            if let current = session.document?.creatorSeed, matchesHost { replace(with: current) }
+            if let song, let current = session.currentCreatorLyrics(for: song, estimateWords: session.preferences.values.estimateWords) {
+                replace(with: current)
+            }
         }
         .disabled(review != nil || !matchesHost || session.document?.creatorSeed == nil)
         Button(review == nil ? "Reset to source lyrics" : "Reset to submitted lyrics", systemImage: "arrow.counterclockwise") {
@@ -2199,8 +2206,9 @@ struct CreatorScreen: View {
             return false
         }
         guard saveDraft(checkpoint: true) else { return false }
+        let restored = restoreBackingVocals(in: draft.document, for: target)
         if target.uri == song?.uri {
-            replace(with: draft.document)
+            replace(with: restored)
         } else {
             audio.close()
             useLocalAudio = false
@@ -2208,8 +2216,8 @@ struct CreatorScreen: View {
             scrub = nil
             undoEdits.removeAll()
             redoEdits.removeAll()
-            openEditor(for: target, document: draft.document)
-            dirty = session.library.drafts(for: target).first?.id != draft.id
+            openEditor(for: target, document: restored)
+            dirty = restored != draft.document || session.library.drafts(for: target).first?.id != draft.id
         }
         return true
     }
@@ -2221,7 +2229,37 @@ struct CreatorScreen: View {
             return
         }
         guard let current = session.identifiedSong else { return }
-        openEditor(for: current, document: session.library.drafts(for: current).first?.document ?? session.document?.creatorSeed ?? LyricDocument())
+        if let saved = session.library.drafts(for: current).first?.document {
+            let restored = restoreBackingVocals(in: saved, for: current)
+            openEditor(for: current, document: restored)
+            dirty = restored != saved
+        } else {
+            let seed = session.currentCreatorLyrics(for: current, estimateWords: session.preferences.values.estimateWords)
+            openEditor(for: current, document: seed ?? LyricDocument())
+        }
+    }
+
+    private func restoreBackingVocals(in draft: LyricDocument, for song: Song) -> LyricDocument {
+        guard draft.estimated, draft.timing == .word, draft.lines.last?.backing == true else { return draft }
+        let source = session.currentCreatorLyrics(for: song, estimateWords: true)
+        var restored = draft
+        restored.lines = BracketVocals.restoreDraftOrder(draft.lines, from: source?.estimated == true ? source?.lines ?? [] : [])
+        return restored
+    }
+
+    private func refreshCreatorSource() {
+        guard review == nil, let song, undoEdits.isEmpty, !dirty else { return }
+        if let saved = session.library.drafts(for: song).first?.document {
+            guard saved == document else { return }
+            let restored = restoreBackingVocals(in: document, for: song)
+            guard restored != document else { return }
+            document = restored
+            dirty = true
+        } else if document == LyricDocument(),
+                  let seed = session.currentCreatorLyrics(for: song, estimateWords: session.preferences.values.estimateWords) {
+            document = seed
+            select(seed.lines.first)
+        }
     }
 
     private func resetToSource() {
