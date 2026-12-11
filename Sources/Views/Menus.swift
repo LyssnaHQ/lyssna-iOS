@@ -351,7 +351,7 @@ struct SettingsScreen: View {
                 ForEach(LyricEffect.allCases.filter { $0 != .romanization && $0 != .translations }) { effect in
                     Toggle(isOn: membership($preferences.values.effects, effect)) {
                         HStack {
-                            Label(effect.rawValue, systemImage: effect.icon)
+                            Label(effect == .pulse ? "Audio visualizer" : effect.rawValue, systemImage: effect.icon)
                             if effect == .rainbow { SettingsBadge(ids: [.rainbow]) }
                         }
                     }
@@ -401,7 +401,7 @@ struct SettingsScreen: View {
                     }
                 }
                 if preferences.values.effects.contains(.pulse) {
-                    LyssnaRange(title: "Lyric pulse opacity", value: $preferences.values.pulseOpacity,
+                    LyssnaRange(title: "Visualizer opacity", value: $preferences.values.pulseOpacity,
                                 range: 0...1, step: 0.05, format: percent)
                 }
                 NavigationLink("Pinned effects") {

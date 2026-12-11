@@ -80,6 +80,8 @@ final class CreatorLiveSpectrum: @unchecked Sendable {
 
     func snapshot() -> [Frame] { lock.withLock { frames } }
 
+    func latest() -> Frame? { lock.withLock { frames.last } }
+
     private struct Sample: @unchecked Sendable {
         let value: CMSampleBuffer
     }

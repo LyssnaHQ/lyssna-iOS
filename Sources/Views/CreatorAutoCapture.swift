@@ -19,6 +19,7 @@ import UIKit
     @ObservationIgnored private var editorCount = 0
     @ObservationIgnored private var pass: Pass?
     @ObservationIgnored private let router = AutoTakeRouter()
+    @ObservationIgnored private var spectrumViewers = 0
 
     private struct Pass {
         let song: Song
@@ -30,6 +31,17 @@ import UIKit
     }
 
     var isActive: Bool { phase != .idle }
+
+    func setSpectrumVisible(_ visible: Bool) {
+        spectrumViewers = max(0, spectrumViewers + (visible ? 1 : -1))
+        router.setSpectrumEnabled(spectrumViewers > 0)
+    }
+
+    func latestSpectrum(for uri: String, now: TimeInterval) -> [Float]? {
+        guard phase == .listening, recordingSong?.uri == uri, let frame = router.latestSpectrum(),
+              now - frame.time < 0.8 else { return nil }
+        return frame.bands
+    }
 
     func start(unless manualCapture: CreatorCapture) async {
         guard phase == .idle, refreshPlayback != nil, !manualCapture.isActive else { return }
@@ -156,6 +168,18 @@ private final class AutoTakeRouter: @unchecked Sendable {
     private var writer: TakeWriter?
     private var confirmedAt = 0.0
     private var pending = [(CMSampleBuffer, TimeInterval)]()
+    private var spectrum: CreatorLiveSpectrum?
+
+    func setSpectrumEnabled(_ enabled: Bool) {
+        queue.sync {
+            if enabled, spectrum == nil { spectrum = CreatorLiveSpectrum() }
+            else if !enabled { spectrum = nil }
+        }
+    }
+
+    func latestSpectrum() -> CreatorLiveSpectrum.Frame? {
+        queue.sync { spectrum?.latest() }
+    }
 
     func receive(_ sample: CMSampleBuffer) {
         let now = ProcessInfo.processInfo.systemUptime
@@ -169,7 +193,10 @@ private final class AutoTakeRouter: @unchecked Sendable {
     func confirm(at clock: TimeInterval) {
         queue.sync {
             if clock - confirmedAt <= 0.85 {
-                for (sample, receivedAt) in pending { writer?.append(sample, receivedAt: receivedAt) }
+                for (sample, receivedAt) in pending {
+                    writer?.append(sample, receivedAt: receivedAt)
+                    spectrum?.receive(sample, at: receivedAt)
+                }
             }
             pending.removeAll(keepingCapacity: true)
             confirmedAt = clock
@@ -180,6 +207,7 @@ private final class AutoTakeRouter: @unchecked Sendable {
         queue.sync {
             pending.removeAll(keepingCapacity: true)
             self.writer = writer
+            if spectrum != nil { spectrum = CreatorLiveSpectrum() }
             confirmedAt = clock ?? 0
         }
     }

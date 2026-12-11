@@ -293,11 +293,9 @@ private struct StageView: View {
                               brightness: settings.backgroundBrightness, extraBlur: settings.backgroundBlur,
                               videoInArtworkLane: splitVideo)
                     .overlay(alignment: .bottom) {
-                        if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let document = session.document {
-                            LyricPulse(playback: session.playback, lines: document.lines,
-                                       offset: session.offset + document.offset, opacity: settings.pulseOpacity)
-                                .allowsHitTesting(false)
-                                .accessibilityHidden(true)
+                        if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let song {
+                            LyricAudioVisualizer(session: session, song: song, opacity: settings.pulseOpacity,
+                                                 frameRate: settings.animationFrameRate, fallback: session.document)
                         }
                     }
             }
