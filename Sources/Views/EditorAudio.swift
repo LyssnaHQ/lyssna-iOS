@@ -15,6 +15,7 @@ import SwiftUI
     var duration: TimeInterval { player?.duration ?? 0 }
     var elapsed: TimeInterval { player?.currentTime ?? 0 }
     var loaded: Bool { player != nil }
+    var sourceURL: URL? { copy }
     var rate: Float = 1 {
         didSet { player?.rate = rate }
     }

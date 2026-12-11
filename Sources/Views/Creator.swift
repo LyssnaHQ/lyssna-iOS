@@ -41,6 +41,7 @@ struct CreatorScreen: View {
     @State private var importAudio = false
     @State private var showExport = false
     @State private var export: LyssnaFile?
+    @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var notice: String?
     @State private var showSubmit = false
     @State private var submissionDelegation: LyssnaDelegation?
@@ -219,6 +220,7 @@ struct CreatorScreen: View {
         .fileExporter(isPresented: $showExport, document: export, contentType: .xml, defaultFilename: song?.title ?? "Timed Lyrics") { result in
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
+        .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
@@ -686,6 +688,15 @@ struct CreatorScreen: View {
                     }
                 }
                 Toggle("Spectrogram", isOn: $spectrogram)
+                if spectrogram, let source = audio.sourceURL {
+                    if spectrogramExport != nil {
+                        ProgressView("Rendering spectrogram")
+                    } else {
+                        Button("Export spectrogram", systemImage: "photo") {
+                            spectrogramExport = .init(audio: source, name: audio.name ?? "Creator Audio")
+                        }
+                    }
+                }
             }
         }
     }

@@ -4,6 +4,7 @@ struct StoredDataScreen: View {
     let session: LyssnaSession
     @State private var recordings = [Recording]()
     @State private var prompt: LyssnaPrompt?
+    @State private var spectrogramExport: CreatorSpectrogramExport.Request?
 
     private struct Recording: Identifiable {
         var song: Song?
@@ -22,12 +23,22 @@ struct StoredDataScreen: View {
                         Text(recordingDetail(recording.take)).font(.caption).foregroundStyle(.secondary)
                         HStack {
                             ShareLink(item: recording.take.url) {
-                                Label("Export", systemImage: "square.and.arrow.up")
+                                Label("Export audio", systemImage: "square.and.arrow.up")
                             }
                             Spacer()
                             Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete([recording]) }
                         }
                         .buttonStyle(.borderless)
+                        if spectrogramExport?.audio == recording.take.url {
+                            ProgressView("Rendering spectrogram")
+                        } else {
+                            Button("Export spectrogram", systemImage: "photo") {
+                                spectrogramExport = .init(audio: recording.take.url,
+                                                          name: recording.song?.displayName ?? "Spotify Recording")
+                            }
+                            .buttonStyle(.borderless)
+                            .disabled(spectrogramExport != nil)
+                        }
                     }
                     .padding(.vertical, 3)
                 }
@@ -44,6 +55,7 @@ struct StoredDataScreen: View {
         .task { refresh() }
         .refreshable { refresh() }
         .lyssnaPrompt(prompt) { prompt = nil }
+        .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
     }
 
     private func refresh() {
