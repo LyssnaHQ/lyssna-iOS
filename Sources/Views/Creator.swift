@@ -84,6 +84,7 @@ struct CreatorScreen: View {
     @State private var showingExportFormats = false
     @State private var showingMetadata = false
     @State private var songwriterDefaults = [String]()
+    @State private var spotifyMetadata = [TTMLMetadataField]()
     @State private var allowsCatalogWriters = true
     @State private var showingDraftSplits = false
     @AppStorage("Lyssna.creator.showIngSplitFixes") private var showIngSplitFixes = false
@@ -172,6 +173,13 @@ struct CreatorScreen: View {
         var seen = Set<String>()
         let unique = names.map(\.stripped).filter { !$0.isEmpty && seen.insert($0).inserted }
         songwriterDefaults = Array(unique.prefix(128))
+    }
+
+    private func loadSpotifyMetadata(for song: Song) async {
+        guard review == nil, song.spotifyID != nil else { return }
+        guard let fields = try? await session.creatorSpotifyFields(for: song),
+              !Task.isCancelled, self.song?.uri == song.uri else { return }
+        spotifyMetadata = fields
     }
 
     private struct TempoSource: Equatable, Sendable {
@@ -377,6 +385,9 @@ struct CreatorScreen: View {
         .task(id: song?.uri) {
             if let song { await loadSongwriters(for: song) }
         }
+        .task(id: song?.uri) {
+            if let song { await loadSpotifyMetadata(for: song) }
+        }
         .task(id: coverageRequest) { [request = coverageRequest] in
             recordingCoverage = nil
             guard !request.takes.isEmpty else { return }
@@ -499,7 +510,8 @@ struct CreatorScreen: View {
         .sheet(item: $geniusProposal) { proposal in geniusReview(proposal) }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showingMetadata) {
-            CreatorMetadataEditor(baseline: documentWithSongwriters, song: song) { metadata, writersEdited in
+            CreatorMetadataEditor(baseline: documentWithSongwriters, song: song, spotifyFields: spotifyMetadata,
+                                  canIncludeSpotifyFields: review == nil && song?.spotifyID != nil) { metadata, writersEdited in
                 if writersEdited { allowsCatalogWriters = !metadata.writers.isEmpty }
                 var updated = document
                 updated.title = metadata.title
@@ -508,6 +520,7 @@ struct CreatorScreen: View {
                 updated.writers = metadata.writers
                 updated.contributors = metadata.contributors
                 updated.ttmlMetadata = metadata.ttmlMetadata
+                updated.includeSpotifyMetadata = metadata.includeSpotifyMetadata
                 replace(with: updated)
             }
         }
@@ -1989,6 +2002,7 @@ struct CreatorScreen: View {
     private func openEditor(for current: Song, document: LyricDocument) {
         song = current
         songwriterDefaults = []
+        spotifyMetadata = review == nil && current.spotifyID != nil ? TTMLMetadataField.spotifyFields(for: current) : []
         allowsCatalogWriters = true
         savedEditorBeat = session.library.creatorBeat(for: current)
         detectedEditorBeat = nil
@@ -2570,6 +2584,9 @@ struct CreatorScreen: View {
 
     private func prepared() -> LyricDocument {
         var result = documentWithSongwriters
+        if result.includeSpotifyMetadata != false, !spotifyMetadata.isEmpty {
+            result.ttmlMetadata = TTMLMetadataField.mergingSpotifyFields(spotifyMetadata, into: result.ttmlMetadata ?? [])
+        }
         result.lines = result.lines.map { line in
             var line = line
             if line.words.contains(where: \.hasTiming) {

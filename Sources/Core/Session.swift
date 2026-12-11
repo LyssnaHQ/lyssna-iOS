@@ -221,6 +221,15 @@ import OSLog
         return try await remote.fetch(.apple, for: song)?.writers ?? []
     }
 
+    func creatorSpotifyFields(for song: Song) async throws -> [TTMLMetadataField] {
+        guard !preview, let id = song.spotifyID,
+              let reply = try await service.lookup("/v1/tracks/spotify/\(id)"),
+              let fields = try JSONSerialization.jsonObject(with: reply.data) as? [String: Any] else {
+            return TTMLMetadataField.spotifyFields(for: song)
+        }
+        return TTMLMetadataField.spotifyFields(for: song, track: fields)
+    }
+
     func beatSaberLyrics(for recording: BeatSaberRecording) async throws -> Data {
         struct Catalogue: Decodable { let tracks: [LocalRecordingMatch.Candidate]? }
         guard var song = recording.song else {

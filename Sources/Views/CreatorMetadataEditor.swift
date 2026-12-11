@@ -3,6 +3,8 @@ import SwiftUI
 struct CreatorMetadataEditor: View {
     let baseline: LyricDocument
     let song: Song?
+    let spotifyFields: [TTMLMetadataField]
+    let canIncludeSpotifyFields: Bool
     let save: (LyricDocument, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var title = ""
@@ -12,6 +14,7 @@ struct CreatorMetadataEditor: View {
     @State private var writersEdited = false
     @State private var contributors = ""
     @State private var custom = [TTMLMetadataField]()
+    @State private var includeSpotify = true
 
     var body: some View {
         NavigationStack {
@@ -27,6 +30,17 @@ struct CreatorMetadataEditor: View {
                     TextField("Contributors, one per line", text: $contributors, axis: .vertical)
                 }
                 LyssnaSection("Additional TTML metadata") {
+                    if canIncludeSpotifyFields {
+                        Toggle("Include Spotify catalogue fields", isOn: $includeSpotify)
+                        let fields = TTMLMetadataField.mergingSpotifyFields(spotifyFields, into: custom)
+                        if includeSpotify, fields.count > custom.count {
+                            DisclosureGroup("Fields from Spotify") {
+                                ForEach(Array(fields.dropFirst(custom.count).enumerated()), id: \.offset) { _, field in
+                                    LabeledContent(field.key, value: field.value)
+                                }
+                            }
+                        }
+                    }
                     ForEach(custom.indices, id: \.self) { index in
                         VStack(alignment: .leading, spacing: 6) {
                             TextField("Key", text: $custom[index].key)
@@ -63,6 +77,7 @@ struct CreatorMetadataEditor: View {
             writers = baseline.writers.joined(separator: "\n")
             contributors = baseline.contributors.joined(separator: "\n")
             custom = baseline.ttmlMetadata ?? []
+            includeSpotify = baseline.includeSpotifyMetadata != false
         }
         .onChange(of: baseline.writers) { _, names in
             if !writersEdited { writers = names.joined(separator: "\n") }
@@ -77,6 +92,7 @@ struct CreatorMetadataEditor: View {
         updated.writers = lines(writers)
         updated.contributors = lines(contributors)
         updated.ttmlMetadata = custom.isEmpty ? nil : custom.compactMap(\.normalized)
+        if canIncludeSpotifyFields { updated.includeSpotifyMetadata = includeSpotify ? nil : false }
         save(updated, writersEdited)
         dismiss()
     }
