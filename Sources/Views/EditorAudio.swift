@@ -9,6 +9,7 @@ import SwiftUI
     private(set) var sourceVersion = 0
     private var player: AVAudioPlayer?
     private var copy: URL?
+    private var timingFile: AVAudioFile?
     private var analysis: Task<AudioAnalysis?, Never>?
 
     var duration: TimeInterval { player?.duration ?? 0 }
@@ -70,7 +71,17 @@ import SwiftUI
         waveform = nil
         if let copy { try? FileManager.default.removeItem(at: copy) }
         copy = nil
+        timingFile = nil
         sourceVersion &+= 1
+    }
+
+    func assistedTime(_ target: TimeInterval, ending: Bool, settings: CreatorTimingAssistance) -> TimeInterval? {
+        guard let copy else { return nil }
+        if timingFile == nil {
+            timingFile = try? AVAudioFile(forReading: copy, commonFormat: .pcmFormatFloat32, interleaved: false)
+        }
+        guard let timingFile else { return nil }
+        return settings.adjusted(target, ending: ending, file: timingFile)
     }
 
     func findTempos() async throws -> [CreatorTempoAnalysis.Candidate] {

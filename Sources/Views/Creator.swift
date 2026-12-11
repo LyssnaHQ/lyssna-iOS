@@ -24,7 +24,8 @@ struct CreatorScreen: View {
     @State private var spectrogram = false
     @State private var editorBeat: CreatorBeat?
     @State private var beatDivision = 1
-    @State private var snapToBeat = false
+    @State private var timingMode = CreatorTimingMode.off
+    @State private var timingAssistance = CreatorTimingAssistance()
     @State private var metronomeEnabled = false
     @State private var metronome = CreatorMetronome()
     @State private var scrub: Double?
@@ -88,11 +89,19 @@ struct CreatorScreen: View {
     }
     private var canControl: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost) }
     private var canSeek: Bool { !capture.isActive && (useLocalAudio ? audio.loaded : matchesHost && session.playback.seekAction != nil) }
-    private var lyricTime: TimeInterval { max(0, elapsed - document.offset) }
-    private var markedLyricTime: TimeInterval {
-        guard snapToBeat, let editorBeat else { return lyricTime }
-        let upperLimit = duration > 0 ? duration : 604_800
-        return max(0, editorBeat.snapped(elapsed, dividing: beatDivision, duration: upperLimit) - document.offset)
+    private func markedLyricTime(_ boundary: Boundary) -> TimeInterval {
+        let position = elapsed
+        switch timingMode {
+        case .beat:
+            let limit = duration > 0 ? duration : 604_800
+            let snapped = editorBeat?.snapped(position, dividing: beatDivision, duration: limit) ?? position
+            return max(0, snapped - document.offset)
+        case .spectrum where useLocalAudio:
+            let corrected = audio.assistedTime(position - audioOffset, ending: boundary == .end, settings: timingAssistance)
+            return max(0, (corrected.map { $0 + audioOffset } ?? position) - document.offset)
+        default:
+            return max(0, position - document.offset)
+        }
     }
     private var timingLimit: TimeInterval { duration > 0 ? min(604_800, max(0, duration - document.offset)) : 604_800 }
     private var selectedIndex: Int? { document.lines.firstIndex { $0.id == selected } }
@@ -504,11 +513,11 @@ struct CreatorScreen: View {
                 .disabled(!canSeek || !word.hasOnset)
             DisclosureGroup {
                 Button("Start at playhead", systemImage: "flag") {
-                    editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime, exact: true)
+                    editWordTime(line.id, index: index, boundary: .start, value: markedLyricTime(.start), exact: true)
                 }
                 .disabled(!canControl)
                 Button("End at playhead", systemImage: "flag.checkered") {
-                    editWordTime(line.id, index: index, boundary: .end, value: markedLyricTime, exact: true)
+                    editWordTime(line.id, index: index, boundary: .end, value: markedLyricTime(.end), exact: true)
                 }
                 .disabled(!canControl)
                 Button("Clear piece timing", systemImage: "eraser", role: .destructive) {
@@ -560,6 +569,58 @@ struct CreatorScreen: View {
         LyssnaSection("Reading") {
             TextField("Translation", text: lineField(line, \.translation), axis: .vertical)
             TextField("Romanization", text: lineField(line, \.romanization), axis: .vertical)
+            if line.romanization.stripped.isEmpty {
+                Button("Generate romanization", systemImage: "character") { syncRomanization(line.id, generate: true) }
+                    .disabled(line.text.stripped.isEmpty)
+            } else if line.words.contains(where: \.hasTiming) {
+                Button("Time romanization to lyrics", systemImage: "clock") { syncRomanization(line.id, generate: false) }
+            }
+            if let readings = line.romanizedWords, !readings.isEmpty {
+                DisclosureGroup("Timed reading") {
+                    ForEach(Array(readings.enumerated()), id: \.offset) { index, reading in
+                        LabeledContent {
+                            TextField("Reading", text: readingPiece(line.id, index: index))
+                                .multilineTextAlignment(.trailing)
+                        } label: {
+                            Text(reading.timingDescription).font(.caption.monospacedDigit())
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    private func syncRomanization(_ id: UUID, generate: Bool) {
+        guard let index = document.lines.firstIndex(where: { $0.id == id }) else { return }
+        var line = document.lines[index]
+        if generate {
+            guard let reading = LyricWording.generatedReading(line.text) else {
+                notice = "No romanization was found for this line."
+                return
+            }
+            line.romanization = reading
+        }
+        let words = LyricWording.timedWords(for: line.romanization, from: line.words)
+        line.romanizedWords = words.isEmpty ? nil : words
+        guard line != document.lines[index] else { return }
+        recordEdit()
+        document.lines[index] = line
+        changed()
+    }
+
+    private func readingPiece(_ id: UUID, index: Int) -> Binding<String> {
+        Binding {
+            let words = document.lines.first { $0.id == id }?.romanizedWords ?? []
+            return words.indices.contains(index) ? words[index].text : ""
+        } set: { value in
+            guard let row = document.lines.firstIndex(where: { $0.id == id }),
+                  var words = document.lines[row].romanizedWords,
+                  words.indices.contains(index), value != words[index].text else { return }
+            recordEdit(typingIn: id, field: \LyricLine.romanizedWords)
+            words[index].text = value
+            document.lines[row].romanizedWords = words
+            document.lines[row].romanization = words.map(\.text).joined().stripped
+            changed()
         }
     }
 
@@ -657,10 +718,12 @@ struct CreatorScreen: View {
         }
     }
 
-    private var tempoControls: some View {
+    @ViewBuilder private var tempoControls: some View {
         CreatorTempoControls(audio: audio, elapsed: { elapsed }, playing: live, audioOffset: activeTake?.offset ?? 0,
                              sourceVersion: audio.sourceVersion &+ audioSeekRevision, beat: $editorBeat,
-                             subdivision: $beatDivision, snap: $snapToBeat, click: $metronomeEnabled)
+                             subdivision: $beatDivision, click: $metronomeEnabled)
+        CreatorTimingControls(localAudio: useLocalAudio, hasBeat: editorBeat != nil,
+                              mode: $timingMode, settings: $timingAssistance)
     }
 
     private struct MetronomePlan: Equatable {
@@ -821,6 +884,7 @@ struct CreatorScreen: View {
             document.lines[index][keyPath: key] = value
             if key == \LyricLine.text {
                 document.lines[index].words.removeAll()
+                document.lines[index].romanizedWords = nil
                 if captured.id == selected {
                     wordText = document.lines[index].text
                     selectedWord = nil
@@ -846,11 +910,11 @@ struct CreatorScreen: View {
     }
 
     private func markStart() {
-        if let selected { editLineTime(selected, .start, value: markedLyricTime) }
+        if let selected { editLineTime(selected, .start, value: markedLyricTime(.start)) }
     }
 
     private func markEnd() {
-        if let selected { editLineTime(selected, .end, value: markedLyricTime) }
+        if let selected { editLineTime(selected, .end, value: markedLyricTime(.end)) }
     }
 
     private func lineTime(_ line: LyricLine, _ boundary: Boundary) -> Binding<Double> {
@@ -908,8 +972,8 @@ struct CreatorScreen: View {
         guard let line = document.lines.firstIndex(where: { $0.id == id }) else { return }
         var words = document.lines[line].words
         guard let index = nextCapture(in: words) else { return }
-        let mark = markedLyricTime
         let ending = words[index].awaitsEnd
+        let mark = markedLyricTime(ending ? .end : .start)
         guard setBoundary(ending ? .end : .start, at: mark, index: index, words: &words, exact: true) else {
             notice = "Move the playhead between the neighboring piece times."
             return
@@ -1006,6 +1070,10 @@ struct CreatorScreen: View {
             }
         }
         line.words = words
+        if line.romanizedWords != nil {
+            let reading = LyricWording.timedWords(for: line.romanization, from: words)
+            line.romanizedWords = reading.isEmpty ? nil : reading
+        }
         document.lines[index] = line
         changed()
     }

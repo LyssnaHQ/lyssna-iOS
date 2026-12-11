@@ -8,7 +8,6 @@ struct CreatorTempoControls: View {
     let sourceVersion: Int
     @Binding var beat: CreatorBeat?
     @Binding var subdivision: Int
-    @Binding var snap: Bool
     @Binding var click: Bool
 
     @State private var taps = CreatorBeatTapSequence()
@@ -55,7 +54,6 @@ struct CreatorTempoControls: View {
                 Picker("Beat division", selection: $subdivision) {
                     ForEach([1, 2, 3, 4, 8], id: \.self) { Text($0 == 1 ? "Whole beats" : "\($0) per beat").tag($0) }
                 }
-                Toggle("Snap timing marks to beat", isOn: $snap)
                 Toggle("Metronome", isOn: $click)
                 Button("Clear tempo", systemImage: "xmark.circle") { self.beat = nil }
             } else {

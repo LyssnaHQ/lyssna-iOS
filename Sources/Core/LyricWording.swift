@@ -62,13 +62,13 @@ struct LyricWording: Equatable {
         return line
     }
 
-    private static func generatedReading(_ text: String) -> String? {
+    static func generatedReading(_ text: String) -> String? {
         guard let transformed = text.applyingTransform(.toLatin, reverse: false)?.stripped,
               transformed != text.stripped else { return nil }
         return transformed
     }
 
-    private static func timedWords(for text: String, from cues: [LyricWord]) -> [LyricWord] {
+    static func timedWords(for text: String, from cues: [LyricWord]) -> [LyricWord] {
         let spans = cues.filter(\.hasTiming).sorted { $0.start < $1.start }
         guard let end = spans.map(\.end).max() else { return [] }
         let tokenizer = NLTokenizer(unit: .word)
