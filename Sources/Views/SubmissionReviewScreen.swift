@@ -17,6 +17,7 @@ struct SubmissionReviewScreen: View {
     @State private var closedInQueue = Set<UUID>()
     @State private var offset = 0
     @State private var more = false
+    @State private var historyTailVisible = false
     @State private var busy = false
     @State private var notice: String?
     @State private var decisionNotice: SubmissionNotice?
@@ -38,6 +39,10 @@ struct SubmissionReviewScreen: View {
     private var locationKey: String? { owner.map { "Lyssna.review.location.\($0.uuidString)" } }
 
     private var isQueue: Bool { lane == .priority || lane == .backlog }
+    private var nextHistoryOffset: Int? {
+        guard lane == .history, more, historyTailVisible, scenePhase == .active, selectedID == nil else { return nil }
+        return offset
+    }
     private var ignored: [UUID: ReviewIgnoreReason] {
         (try? JSONDecoder().decode([UUID: ReviewIgnoreReason].self, from: ignoredData)) ?? [:]
     }
@@ -77,14 +82,19 @@ struct SubmissionReviewScreen: View {
             LyssnaSection(lane.title) {
                 if reopening { ProgressView("Reopening submission") }
                 else if busy && items.isEmpty { ProgressView("Loading submissions") }
-                else if visible.isEmpty {
+                else if visible.isEmpty && !more {
                     Text(items.isEmpty ? "No submissions" : "No submissions match these filters").foregroundStyle(.secondary)
                 }
                 ForEach(ordered) { item in
                     queueRow(item, reason: isQueue ? ignored[item.id] : nil)
                 }
                 if more {
-                    Button("Load more") { Task { await load(lane, append: true) } }.disabled(busy)
+                    Button("Load more", systemImage: "arrow.down") {
+                        Task { await load(lane, append: true) }
+                    }
+                        .disabled(busy)
+                        .onAppear { historyTailVisible = true }
+                        .onDisappear { historyTailVisible = false }
                 }
             }
         }
@@ -126,6 +136,13 @@ struct SubmissionReviewScreen: View {
                 case .state: break
                 }
             }
+        }
+        .task(id: nextHistoryOffset) { [nextHistoryOffset] in
+            guard let nextHistoryOffset else { return }
+            do { try await Task.sleep(for: .milliseconds(600)) }
+            catch { return }
+            guard self.nextHistoryOffset == nextHistoryOffset, !busy else { return }
+            await load(.history, append: true)
         }
         .refreshable { await load(lane) }
         .modifier(SubmissionNoticeModifier(notice: $decisionNotice))
@@ -283,7 +300,9 @@ struct SubmissionReviewScreen: View {
                 profile = nil
                 account = nil
             }
-            let page = try await service.submissions(in: requested, offset: appendPage ? offset : 0, account: account)
+            let historyLimit = hideSelfApproved ? 150 : hideInstrumentals ? 100 : 50
+            let page = try await service.submissions(in: requested, offset: appendPage ? offset : 0,
+                                                     historyLimit: historyLimit, account: account)
             guard !Task.isCancelled, requested == lane, requestID == id else { return }
             if isQueue { closedInQueue.subtract(previouslyClosed) }
             if !appendPage {
@@ -294,7 +313,7 @@ struct SubmissionReviewScreen: View {
             let visible = requested == .history ? page.filter(\.hasDecision) : page
             items.append(contentsOf: visible.filter { known.insert($0.id).inserted })
             offset += page.count
-            more = requested == .history && page.count == 50 && offset <= 100_000
+            more = requested == .history && page.count >= historyLimit && offset <= 100_000
             if let owner = profile?.id {
                 if !appendPage, await service.activeDelegation() == nil,
                    let notifications = try? await service.notifications(before: nil, for: account) {

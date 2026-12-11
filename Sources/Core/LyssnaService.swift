@@ -528,9 +528,10 @@ actor LyssnaService {
         try requireSuccess(reply, fallback: "Couldn’t save the Winter status.")
     }
 
-    func submissions(in lane: SubmissionLane, offset: Int = 0, account expectedAccount: Int? = nil) async throws -> [ReviewSubmission] {
+    func submissions(in lane: SubmissionLane, offset: Int = 0, historyLimit: Int = 50,
+                     account expectedAccount: Int? = nil) async throws -> [ReviewSubmission] {
         if let expectedAccount, expectedAccount != accountRevision { throw LyricsServiceError.staleConfiguration }
-        let limit = lane == .mine ? 200 : 50
+        let limit = lane == .history ? min(200, max(1, historyLimit)) : (lane == .mine ? 200 : 50)
         var query = [URLQueryItem(name: "limit", value: String(limit))]
         let path: String
         switch lane {
