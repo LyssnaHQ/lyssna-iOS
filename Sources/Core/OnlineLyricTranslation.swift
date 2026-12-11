@@ -1,6 +1,8 @@
 import Foundation
 
 actor OnlineLyricTranslation {
+    static let shared = OnlineLyricTranslation()
+
     private struct Key: Hashable {
         let language: String
         let lines: [String]
@@ -21,6 +23,12 @@ actor OnlineLyricTranslation {
 
     static func normalized(_ text: String) -> String {
         text.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+    }
+
+    func translateReview(_ document: LyricDocument, submitted: LyricDocument, to language: String) async -> [String: String] {
+        guard !document.instrumental, !submitted.instrumental else { return [:] }
+        let submittedTexts = Set(submitted.lines.map { Self.normalized($0.text) })
+        return await translate(document.lines.filter { submittedTexts.contains(Self.normalized($0.text)) }, to: language)
     }
 
     func translate(_ lines: [LyricLine], to language: String) async -> [String: String] {

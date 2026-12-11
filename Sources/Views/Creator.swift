@@ -1956,10 +1956,13 @@ struct CreatorScreen: View {
     private var previewSheet: some View {
         let preview = prepared()
         return NavigationStack {
-            LyricPlaybackTimeline(playing: live) { frame in
-                LyricReader(document: preview, time: elapsed - document.offset, settings: session.preferences.values,
-                            frame: frame, reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
-                    .padding(.horizontal, 17)
+            ReviewLyricPreview(document: preview, submitted: review?.submitted) { translated, settings in
+                let reading = reviewPreviewReading(translated, settings: settings)
+                LyricPlaybackTimeline(playing: live) { frame in
+                    LyricReader(document: reading, time: elapsed - document.offset, settings: settings,
+                                frame: frame, reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
+                        .padding(.horizontal, 17)
+                }
             }
             .background {
                 StageBackdrop(song: song, background: session.preferences.values.background, motionCover: session.motionCover)
@@ -1976,6 +1979,13 @@ struct CreatorScreen: View {
             }
             .lyssnaPage("Draft preview", close: { showPreview = false })
         }
+    }
+
+    private func reviewPreviewReading(_ document: LyricDocument, settings: LyssnaSettings) -> LyricDocument {
+        guard review != nil else { return document }
+        var preview = document
+        LyricWording(filter: .original, romanization: .off, translation: settings.translationMode).apply(to: &preview)
+        return preview
     }
 
     private var savesSheet: some View {

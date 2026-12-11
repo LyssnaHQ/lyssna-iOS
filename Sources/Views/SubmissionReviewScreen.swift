@@ -393,30 +393,7 @@ struct SubmissionDetailScreen: View {
         }
         .sheet(isPresented: $showingPreview) {
             if let preview { NavigationStack {
-                LyssnaList {
-                    LyssnaSection(submission.songTitle) {
-                        ForEach(preview.lines) { line in
-                            VStack(alignment: .leading, spacing: 4) {
-                                if preview.timing != .text {
-                                    Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                                }
-                                Text(line.text).textSelection(.enabled)
-                                if account != nil, !reviewing || lock?.ours == true {
-                                    Menu("Quote in comment", systemImage: "quote.bubble") {
-                                        Button("Quote line") { insertQuote(line, in: preview) }
-                                        ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
-                                            if !word.text.stripped.isEmpty {
-                                                Button(word.text.stripped) { insertQuote(line, word: index, in: preview) }
-                                            }
-                                        }
-                                    }
-                                    .buttonStyle(.borderless)
-                                }
-                            }
-                        }
-                    }
-                }
-                .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
+                submittedLyrics(preview)
             } }
         }
         .sheet(isPresented: $showingComparison) {
@@ -753,6 +730,38 @@ struct SubmissionDetailScreen: View {
             }
             throw LyricsServiceError.unavailable("Spotify couldn’t play this track.")
         }
+    }
+
+    private func submittedLyrics(_ document: LyricDocument) -> some View {
+        ReviewLyricPreview(document: document, submitted: document) { preview, settings in
+            LyssnaList {
+                LyssnaSection(submission.songTitle) {
+                    ForEach(preview.lines) { line in
+                        VStack(alignment: .leading, spacing: 4) {
+                            if document.timing != .text {
+                                Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                            }
+                            Text(line.text).textSelection(.enabled)
+                            if settings.translationMode != .off, !line.translation.stripped.isEmpty {
+                                Text(line.translation).foregroundStyle(.secondary).textSelection(.enabled)
+                            }
+                            if account != nil, !reviewing || lock?.ours == true {
+                                Menu("Quote in comment", systemImage: "quote.bubble") {
+                                    Button("Quote line") { insertQuote(line, in: document) }
+                                    ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
+                                        if !word.text.stripped.isEmpty {
+                                            Button(word.text.stripped) { insertQuote(line, word: index, in: document) }
+                                        }
+                                    }
+                                }
+                                .buttonStyle(.borderless)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
     }
 
     private func readLyrics() {

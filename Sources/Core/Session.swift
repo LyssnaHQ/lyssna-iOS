@@ -19,7 +19,6 @@ import OSLog
     @ObservationIgnored var creatorClipboard: (text: String, lines: [LyricLine])?
     let preview: Bool
     private let remote = RemoteLyrics()
-    private let onlineTranslator = OnlineLyricTranslation()
     private static let sourceLog = Logger(subsystem: "org.lyssna.spotify", category: "lyrics")
     private(set) var document: LyricDocument? {
         didSet {
@@ -281,7 +280,7 @@ import OSLog
         if onlineTranslationTask == nil {
             let lines = document.lines
             onlineTranslationTask = Task {
-                let result = await onlineTranslator.translate(lines, to: language)
+                let result = await OnlineLyricTranslation.shared.translate(lines, to: language)
                 guard !Task.isCancelled else { return }
                 onlineTranslationTask = nil
                 preparedLyrics = nil
