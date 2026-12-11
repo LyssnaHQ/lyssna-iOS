@@ -7,6 +7,7 @@ struct PlaylistLibraryBrowser: View {
     @State private var entries = [PlaylistLibraryEntry]()
     @State private var pending: UUID?
     @State private var notice: String?
+    @State private var djPlaylist: PlaylistLibraryEntry?
     @AppStorage("Lyssna.playlists.showArtwork") private var showArtwork = true
     @AppStorage(PlaylistLibraryPins.key) private var storedPins = ""
 
@@ -33,6 +34,7 @@ struct PlaylistLibraryBrowser: View {
             }
         }
         .lyssnaPage("Browse playlists")
+        .sheet(item: $djPlaylist) { entry in DJPromptScreen(playback: playback, playlist: entry.uri) }
         .task { read() }
         .task(id: pending) {
             guard let request = pending else { return }
@@ -82,6 +84,8 @@ struct PlaylistLibraryBrowser: View {
                     storedPins = updated.sorted().joined(separator: "\n")
                     PlaylistLibraryPins.remember([entry])
                 }
+            } else if DJPlaylist.contains(entry.uri), playback.startDJPlaylist != nil {
+                Button("Ask DJ", systemImage: "waveform") { djPlaylist = entry }
             }
         }
     }

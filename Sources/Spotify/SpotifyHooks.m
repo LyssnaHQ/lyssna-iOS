@@ -12,7 +12,8 @@
                    play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
 + (void)installPlaylistPickerShortcuts:(UIViewController *)controller;
 + (void)bindTrackPlayback:(BOOL (^)(NSString *))play;
-+ (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send;
++ (void)bindDJPrompt:(BOOL (^)(NSString *, NSString *))send start:(BOOL (^)(NSString *))start;
++ (BOOL)isDJPlaylistURI:(NSString *)uri;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -350,15 +351,17 @@ static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
     return YES;
 }
 
-static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
-    if (rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
+static BOOL playHostContext(id context, id options) {
     id player = activePlayer;
     id state = controlledState(player);
-    if (!allowsAction(state, @"disallowInterruptingPlayback")) return NO;
+    if (!context || !options || !allowsAction(state, @"disallowInterruptingPlayback")) return NO;
     SEL start = NSSelectorFromString(@"playContext:options:");
     IMP play = checkedImplementation(player, start, "@@:@@");
-    if (!play) return NO;
+    return play && ((id (*)(id, SEL, id, id))play)(player, start, context, options);
+}
 
+static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
+    if (rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
     Class contextClass = NSClassFromString(@"SPTPlayerContext");
     SEL create = NSSelectorFromString(@"contextWithTracks:");
     IMP contextWithTracks = checkedImplementation(contextClass, create, "@@:@");
@@ -397,7 +400,17 @@ static BOOL playOrderedTracks(NSArray<NSDictionary *> *rows, NSInteger index) {
         skip = ((PlaylistSkipInitializer)initialize)(skip, initSkip, @(index));
         if (!skip || !writeObject(options, NSSelectorFromString(@"setSkipTo:"), skip)) return NO;
     }
-    return ((id (*)(id, SEL, id, id))play)(player, start, context, options) != nil;
+    return playHostContext(context, options);
+}
+
+static BOOL startDJPlaylist(NSString *uri) {
+    if (!usesStateRestrictions || ![LyssnaSpotifyBridge isDJPlaylistURI:uri]) return NO;
+    Class contextClass = NSClassFromString(@"SPTPlayerContext");
+    SEL create = NSSelectorFromString(@"contextForURI:");
+    IMP contextForURI = checkedImplementation(contextClass, create, "@@:@");
+    if (!contextForURI) return NO;
+    id context = ((id (*)(id, SEL, id))contextForURI)(contextClass, create, uri);
+    return playHostContext(context, [NSClassFromString(@"SPTPlayOptions") new]);
 }
 
 static BOOL seekPlayback(double seconds) {
@@ -545,11 +558,15 @@ static void bindPlayback(void) {
         [LyssnaSpotifyBridge bindTrackPlayback:^BOOL(NSString *uri) {
             return validPlaylistTrackURI(uri) && playOrderedTracks(@[@{@"uri": uri}], 0);
         }];
-        [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
-            id player = activePlayer;
-            return session.length && parameters.length && [promptSession(controlledState(player)) isEqualToString:session] &&
-                sendDJSignal(player, @"prompt", parameters);
-        }];
+        if (usesStateRestrictions) {
+            [LyssnaSpotifyBridge bindDJPrompt:^BOOL(NSString *session, NSString *parameters) {
+                id player = activePlayer;
+                return session.length && parameters.length && [promptSession(controlledState(player)) isEqualToString:session] &&
+                    sendDJSignal(player, @"prompt", parameters);
+            } start:^BOOL(NSString *uri) {
+                return startDJPlaylist(uri);
+            }];
+        }
     });
 }
 
@@ -572,14 +589,7 @@ static BOOL isDJContext(id state) {
         uri = stringValue(readObject(context, NSSelectorFromString(@"URI")));
     }
     if ([uri isEqualToString:@"spotify:lexicon:your-dj"] || [uri hasPrefix:@"spotify:lexicon:your-dj-"]) return YES;
-    static NSSet<NSString *> *djPlaylists;
-    static dispatch_once_t once;
-    dispatch_once(&once, ^{
-        djPlaylists = [NSSet setWithArray:@[@"spotify:playlist:37i9dQZF1EYkqdzj48dyYq", @"spotify:playlist:37i9dQZF1EYkqdzj8OSOas",
-                                          @"spotify:playlist:37i9dQZF1EYkqdzjdvy3mw", @"spotify:playlist:37i9dQZF1EYkqdzjicdiyA",
-                                          @"spotify:playlist:37i9dQZF1EYkqdzjmSSxKE", @"spotify:playlist:37i9dQZF1EYkqdzjrzxMWI"]];
-    });
-    if (uri && [djPlaylists containsObject:uri]) return YES;
+    if (uri && [LyssnaSpotifyBridge isDJPlaylistURI:uri]) return YES;
     id fields = readObject(state, NSSelectorFromString(@"contextMetadata"));
     return [fields isKindOfClass:NSDictionary.class] &&
         [firstMetadata(fields, @[@"lexicon_set_type"]) isEqualToString:@"your_dj"];

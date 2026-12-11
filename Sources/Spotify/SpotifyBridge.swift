@@ -42,10 +42,14 @@ final class LyssnaSpotifyBridge: NSObject {
         session.playback.playTrack = play
     }
 
-    @objc(bindDJPrompt:)
-    static func bindDJPrompt(_ send: @escaping (String, String) -> Bool) {
+    @objc(bindDJPrompt:start:)
+    static func bindDJPrompt(_ send: @escaping (String, String) -> Bool, start: @escaping (String) -> Bool) {
         session.playback.promptDJ = send
+        session.playback.startDJPlaylist = start
     }
+
+    @objc(isDJPlaylistURI:)
+    static func isDJPlaylistURI(_ uri: String) -> Bool { DJPlaylist.contains(uri) }
 
     @objc(receiveTrack:position:rate:queue:context:)
     static func receiveTrack(_ track: [String: Any]?, position: Double, rate: Double, queue: [[String: Any]],

@@ -2,6 +2,7 @@ import SwiftUI
 
 struct DJPromptScreen: View {
     let playback: Playback
+    let playlist: String?
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
@@ -9,15 +10,24 @@ struct DJPromptScreen: View {
     @State private var text = ""
     @State private var notice: String?
     @State private var voice = DJVoiceCapture()
+    @State private var pending: Request?
+    @State private var waitingForIntro = false
 
-    init(playback: Playback) {
+    private struct Request: Equatable {
+        let id = UUID()
+        let payload: String
+    }
+
+    init(playback: Playback, playlist: String? = nil) {
         self.playback = playback
+        self.playlist = playlist
         _target = State(initialValue: playback.djPromptSession)
     }
 
     private var prompt: String { text.stripped }
     private var count: Int { prompt.unicodeScalars.count }
     private var sessionMatches: Bool { target != nil && target == playback.djPromptSession }
+    private var canRequest: Bool { playlist == nil ? sessionMatches : playback.startDJPlaylist != nil }
     private var valid: Bool {
         (1...500).contains(count) && !prompt.unicodeScalars.contains { scalar in
             switch scalar.value {
@@ -34,10 +44,12 @@ struct DJPromptScreen: View {
                     TextField("Describe music, artists, or a mood", text: $text, axis: .vertical)
                         .lineLimit(4...8)
                         .accessibilityLabel("DJ request")
-                        .disabled(voice.phase != nil)
+                        .disabled(voice.phase != nil || pending != nil)
                     Text("\(count) / 500").font(.footnote.monospacedDigit())
                         .foregroundStyle(count > 500 ? Color.red : Color.secondary)
-                    if !sessionMatches {
+                    if pending != nil {
+                        ProgressView(waitingForIntro ? "Waiting for DJ’s intro" : "Starting Spotify DJ")
+                    } else if !canRequest {
                         Text("The DJ session changed. Reopen Ask DJ to send a request.")
                             .foregroundStyle(.secondary)
                     } else if count > 0, count <= 500, !valid {
@@ -45,7 +57,7 @@ struct DJPromptScreen: View {
                             .foregroundStyle(.secondary)
                     }
                     Button("Send to DJ", systemImage: "paperplane") { send() }
-                        .disabled(!valid || !sessionMatches || voice.phase != nil)
+                        .disabled(!valid || !canRequest || voice.phase != nil || pending != nil)
                 }
                 if voice.supported {
                     LyssnaSection("Voice request") {
@@ -58,7 +70,7 @@ struct DJPromptScreen: View {
                             Button("Cancel voice request", systemImage: "xmark", action: voice.cancel)
                         } else {
                             Button("Speak to DJ", systemImage: "mic", action: listen)
-                                .disabled(!sessionMatches)
+                                .disabled(!canRequest || pending != nil)
                             Text("English speech is transcribed on this device and sent to DJ as text.")
                                 .font(.footnote)
                                 .foregroundStyle(.secondary)
@@ -68,8 +80,16 @@ struct DJPromptScreen: View {
             }
             .lyssnaPage("Ask DJ", close: { dismiss() })
             .lyssnaNotice("Ask DJ", message: $notice)
-            .onChange(of: sessionMatches) { _, matches in if !matches { voice.cancel() } }
-            .onChange(of: scenePhase) { _, phase in if phase == .background { voice.cancel() } }
+            .task(id: pending) {
+                if let pending, let playlist { await startDJ(in: playlist, request: pending) }
+            }
+            .onChange(of: canRequest) { _, ready in if !ready { voice.cancel() } }
+            .onChange(of: scenePhase) { _, phase in
+                if phase == .background {
+                    voice.cancel()
+                    pending = nil
+                }
+            }
             .onDisappear { voice.cancel() }
         }
     }
@@ -87,7 +107,7 @@ struct DJPromptScreen: View {
     }
 
     private func send(voiceInput: Bool = false) {
-        guard let target, sessionMatches, valid, voice.phase == nil else { return }
+        guard canRequest, valid, voice.phase == nil, pending == nil else { return }
         var length = prompt.utf8.count
         var payload = Data([0x0A])
         while length >= 128 {
@@ -97,10 +117,63 @@ struct DJPromptScreen: View {
         payload.append(UInt8(length))
         payload.append(contentsOf: prompt.utf8)
         payload.append(contentsOf: [0x10, voiceInput ? 0x01 : 0x02])
-        if playback.promptDJ?(target, payload.base64EncodedString()) == true {
+        let encoded = payload.base64EncodedString()
+        if let playlist {
+            if playback.playlistURI == playlist, let session = playback.djPromptSession {
+                dispatch(encoded, session: session)
+            } else {
+                pending = Request(payload: encoded)
+            }
+        } else if let target {
+            dispatch(encoded, session: target)
+        }
+    }
+
+    private func dispatch(_ payload: String, session: String) {
+        if playback.promptDJ?(session, payload) == true {
             dismiss()
         } else {
             notice = "Spotify couldn’t send your DJ request."
         }
+    }
+
+    @MainActor private func startDJ(in playlist: String, request: Request) async {
+        waitingForIntro = false
+        defer {
+            if pending == request {
+                pending = nil
+                waitingForIntro = false
+            }
+        }
+        if playback.playlistURI != playlist || !playback.playing {
+            guard playback.startDJPlaylist?(playlist) == true else {
+                notice = "Spotify couldn’t start this DJ playlist."
+                return
+            }
+        }
+        let clock = ContinuousClock()
+        let ready = clock.now + .seconds(8)
+        while !Task.isCancelled, clock.now < ready {
+            if playback.playlistURI == playlist, let session = playback.djPromptSession {
+                waitingForIntro = playback.narrating
+                let intro = clock.now + .seconds(25)
+                while !Task.isCancelled, clock.now < intro {
+                    guard playback.playlistURI == playlist,
+                          playback.djPromptSession == nil || playback.djPromptSession == session else {
+                        notice = "The DJ session changed. Try again."
+                        return
+                    }
+                    if !playback.narrating, playback.djPromptSession == session {
+                        if pending == request { dispatch(request.payload, session: session) }
+                        return
+                    }
+                    try? await Task.sleep(for: .milliseconds(150))
+                }
+                if !Task.isCancelled { notice = "DJ’s intro hasn’t finished. Try again once a song starts." }
+                return
+            }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        if !Task.isCancelled { notice = "Spotify didn’t enable requests for this DJ playlist." }
     }
 }

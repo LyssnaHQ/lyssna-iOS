@@ -43,6 +43,7 @@ enum HostAction: String {
     @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int) -> Bool)?
     @ObservationIgnored var playTrack: ((String) -> Bool)?
     @ObservationIgnored var promptDJ: ((String, String) -> Bool)?
+    @ObservationIgnored var startDJPlaylist: ((String) -> Bool)?
     private(set) var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0

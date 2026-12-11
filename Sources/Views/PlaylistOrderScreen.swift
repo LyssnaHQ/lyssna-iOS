@@ -9,6 +9,11 @@ struct PlaylistOrderScreen: View {
     @State private var loadID: UUID?
     @State private var notice: String?
     @State private var browsingLibrary = false
+    @State private var askingDJ = false
+
+    private var djPlaylist: String? {
+        PlaylistTrack.playlistURI(address).flatMap { DJPlaylist.contains($0) ? $0 : nil }
+    }
 
     var body: some View {
         LyssnaList {
@@ -23,6 +28,9 @@ struct PlaylistOrderScreen: View {
                     .onSubmit { load(address) }
                 Button("Load playlist", systemImage: "music.note.list") { load(address) }
                     .disabled(PlaylistTrack.playlistURI(address) == nil || loadID != nil)
+                if djPlaylist != nil, playback.startDJPlaylist != nil {
+                    Button("Ask DJ", systemImage: "waveform") { askingDJ = true }
+                }
                 if let current = playback.playlistURI {
                     Button("Load current playlist") { load(current) }.disabled(loadID != nil)
                 }
@@ -49,6 +57,9 @@ struct PlaylistOrderScreen: View {
             }
         }
         .lyssnaPage("Playlist order")
+        .sheet(isPresented: $askingDJ) {
+            if let djPlaylist { DJPromptScreen(playback: playback, playlist: djPlaylist) }
+        }
         .sheet(isPresented: $browsingLibrary) {
             NavigationStack {
                 PlaylistLibraryBrowser(playback: playback) { uri in
