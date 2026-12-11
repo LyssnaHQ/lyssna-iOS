@@ -9,7 +9,7 @@
 @interface LyssnaSpotifyBridge : NSObject
 + (void)bindSeek:(BOOL (^)(double seconds))seek command:(BOOL (^)(NSString *command))command;
 + (void)bindPlaylistLoad:(BOOL (^)(NSString *, void (^)(NSArray *)))load
-                   play:(BOOL (^)(NSString *, NSArray *))play;
+                   play:(BOOL (^)(NSString *, NSArray *, NSInteger))play;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
@@ -294,11 +294,18 @@ static BOOL validPlaylistTrackURI(NSString *uri) {
          [uri rangeOfString:@"^spotify:track:[a-zA-Z0-9]{22}$" options:NSRegularExpressionSearch].location != NSNotFound);
 }
 
+static BOOL validPlaylistFolderURI(NSString *uri) {
+    return uri.length > 0 && uri.length <= 256 && [uri rangeOfString:@"^spotify:user:[^:\\s]+:folder:[a-zA-Z0-9_-]+$"
+                                           options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
 typedef id (*PlaylistOptionsInitializer)(__attribute__((ns_consumed)) id, SEL, NSUInteger, id) __attribute__((ns_returns_retained));
 typedef id (*PlaylistTrackInitializer)(__attribute__((ns_consumed)) id, SEL, id, id, id, id) __attribute__((ns_returns_retained));
+typedef id (*PlaylistSkipInitializer)(__attribute__((ns_consumed)) id, SEL, id) __attribute__((ns_returns_retained));
 
-static BOOL fetchPlaylist(NSString *uri, void (^completion)(NSArray *)) {
-    if (!validPlaylistURI(uri) || !completion) return NO;
+static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
+    BOOL library = [uri isEqualToString:@"spotify:collection:playlists"] || validPlaylistFolderURI(uri);
+    if ((!library && !validPlaylistURI(uri)) || !completion) return NO;
     id controller = readObject(playlistContentService, NSSelectorFromString(@"provideContentController"));
     SEL resolve = NSSelectorFromString(@"resolveChildContentOfParentWithURI:options:requestOrigin:withCompletionHandler:");
     IMP resolveMethod = checkedImplementation(controller, resolve, "v@:@@@@");
@@ -311,29 +318,37 @@ static BOOL fetchPlaylist(NSString *uri, void (^completion)(NSArray *)) {
     if (!options || !playlist) return NO;
     void (^receive)(id, id) = ^(id response, __unused id error) {
         id items = [response isKindOfClass:NSArray.class] ? response : readObject(response, NSSelectorFromString(@"items"));
-        NSMutableArray *tracks = [NSMutableArray array];
+        NSMutableArray *rows = [NSMutableArray array];
         if ([items isKindOfClass:NSArray.class]) {
             NSUInteger count = MIN([items count], 2000);
             for (NSUInteger i = 0; i < count; i++) {
                 id item = items[i];
-                NSString *track = stringValue(readObject(item, NSSelectorFromString(@"URI")));
-                if (!validPlaylistTrackURI(track) || readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
-                    readFlag(item, NSSelectorFromString(@"is19PlusContent"), NO)) continue;
-                NSMutableDictionary *row = [@{@"uri": track} mutableCopy];
+                NSString *itemURI = stringValue(readObject(item, NSSelectorFromString(@"URI")));
+                if (library) {
+                    if (!validPlaylistURI(itemURI) && !validPlaylistFolderURI(itemURI)) continue;
+                } else if (!validPlaylistTrackURI(itemURI) || readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
+                           readFlag(item, NSSelectorFromString(@"is19PlusContent"), NO)) {
+                    continue;
+                }
+                NSMutableDictionary *row = [@{@"uri": itemURI} mutableCopy];
                 setText(row, @"title", stringValue(readObject(item, NSSelectorFromString(@"title"))));
-                setText(row, @"artist", stringValue(readObject(item, NSSelectorFromString(@"subtitle"))));
-                setText(row, @"uid", stringValue(readObject(item, NSSelectorFromString(@"UID"))));
-                [tracks addObject:row];
+                if (library) {
+                    setText(row, @"image", stringValue(readObject(item, NSSelectorFromString(@"imageURI"))));
+                } else {
+                    setText(row, @"artist", stringValue(readObject(item, NSSelectorFromString(@"subtitle"))));
+                    setText(row, @"uid", stringValue(readObject(item, NSSelectorFromString(@"UID"))));
+                }
+                [rows addObject:row];
             }
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(tracks); });
+        dispatch_async(dispatch_get_main_queue(), ^{ completion(rows); });
     };
     ((void (*)(id, SEL, id, id, id, id))resolveMethod)(controller, resolve, playlist, options, nil, receive);
     return YES;
 }
 
-static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows) {
-    if (!validPlaylistURI(playlist) || !rows.count || rows.count > 2000) return NO;
+static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows, NSInteger index) {
+    if (!validPlaylistURI(playlist) || rows.count > 2000 || index < 0 || (NSUInteger)index >= rows.count) return NO;
     id player = activePlayer;
     id state = controlledState(player);
     if (!allowsAction(state, @"disallowInterruptingPlayback")) return NO;
@@ -368,6 +383,14 @@ static BOOL playPlaylistOrder(NSString *playlist, NSArray<NSDictionary *> *rows)
     id override = [NSClassFromString(@"SPTPlayerOptionOverrides") new];
     if (!writeObject(override, NSSelectorFromString(@"setShufflingContext:"), @NO) ||
         !writeObject(options, NSSelectorFromString(@"setPlayerOptionsOverride:"), override)) return NO;
+    if (index != 0) {
+        SEL initSkip = NSSelectorFromString(@"initWithTrackIndex:");
+        id skip = [NSClassFromString(@"SPTSkipToTrack") alloc];
+        IMP initialize = checkedImplementation(skip, initSkip, "@@:@");
+        if (!initialize) return NO;
+        skip = ((PlaylistSkipInitializer)initialize)(skip, initSkip, @(index));
+        if (!skip || !writeObject(options, NSSelectorFromString(@"setSkipTo:"), skip)) return NO;
+    }
     return ((id (*)(id, SEL, id, id))play)(player, start, context, options) != nil;
 }
 
@@ -501,9 +524,9 @@ static void bindPlayback(void) {
         [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
-            return fetchPlaylist(uri, completion);
-        } play:^BOOL(NSString *uri, NSArray *rows) {
-            return playPlaylistOrder(uri, rows);
+            return fetchPlaylistContent(uri, completion);
+        } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index) {
+            return playPlaylistOrder(uri, rows, index);
         }];
     });
 }

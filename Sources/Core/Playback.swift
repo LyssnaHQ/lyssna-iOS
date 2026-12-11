@@ -38,7 +38,8 @@ enum HostAction: String {
     private(set) var hostOptions: HostPlaybackOptions?
     private(set) var playlistURI: String?
     @ObservationIgnored var loadPlaylist: ((String, @escaping ([PlaylistTrack]) -> Void) -> Bool)?
-    @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack]) -> Bool)?
+    @ObservationIgnored var loadPlaylistLibrary: ((String, @escaping ([PlaylistLibraryEntry]) -> Void) -> Bool)?
+    @ObservationIgnored var playPlaylist: ((String, [PlaylistTrack], Int) -> Bool)?
     private var hostPlaybackID: String?
     private var position: TimeInterval = 0
     private var anchor: TimeInterval = 0

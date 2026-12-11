@@ -8,10 +8,13 @@ struct PlaylistOrderScreen: View {
     @State private var ordered = [PlaylistTrack]()
     @State private var loadID: UUID?
     @State private var notice: String?
+    @State private var browsingLibrary = false
 
     var body: some View {
         LyssnaList {
             LyssnaSection("Spotify playlist") {
+                Button("Browse your library", systemImage: "folder") { browsingLibrary = true }
+                    .disabled(loadID != nil)
                 TextField("Spotify playlist link or URI", text: $address)
                     .keyboardType(.URL)
                     .textInputAutocapitalization(.never)
@@ -46,6 +49,19 @@ struct PlaylistOrderScreen: View {
             }
         }
         .lyssnaPage("Playlist order")
+        .sheet(isPresented: $browsingLibrary) {
+            NavigationStack {
+                PlaylistLibraryBrowser(playback: playback) { uri in
+                    browsingLibrary = false
+                    load(uri)
+                }
+                .toolbar {
+                    ToolbarItem(placement: .cancellationAction) {
+                        Button("Close") { browsingLibrary = false }
+                    }
+                }
+            }
+        }
         .onAppear {
             if address.isEmpty, let current = playback.playlistURI { address = current }
         }
@@ -82,7 +98,7 @@ struct PlaylistOrderScreen: View {
 
     private func play(from index: Int) {
         guard let source, ordered.indices.contains(index) else { return }
-        if playback.playPlaylist?(source, Array(ordered[index...])) != true {
+        if playback.playPlaylist?(source, ordered, index) != true {
             notice = "Spotify couldn’t start playback in this order."
         }
     }
