@@ -1,3 +1,4 @@
+import SafariServices
 import SwiftUI
 
 extension LyssnaSettings {
@@ -218,6 +219,7 @@ private struct ContributorSheet: View {
     let interfaceFont: StageFont
     @Environment(\.dismiss) private var dismiss
     @State private var contentHeight: CGFloat = 0
+    @State private var page: CreditPage?
 
     private var fittedHeight: CGFloat {
         min(420, max(172, contentHeight + 55))
@@ -232,7 +234,8 @@ private struct ContributorSheet: View {
                             CreditAvatar(url: person.avatarURL, size: 40)
                             VStack(alignment: .leading, spacing: 3) {
                                 if attribution != nil, let url = person.profile {
-                                    Link(destination: url) { Text(person.displayName).underline() }
+                                    Button { page = CreditPage(url: url) } label: { Text(person.displayName).underline() }
+                                        .buttonStyle(.plain)
                                 } else {
                                     Text(person.displayName)
                                 }
@@ -253,9 +256,10 @@ private struct ContributorSheet: View {
                         }
                     }
                     if let url = attribution?.songPage {
-                        Link(destination: url) {
+                        Button { page = CreditPage(url: url) } label: {
                             Text("View song on Lyssna").underline()
                         }
+                        .buttonStyle(.plain)
                         .padding(.top, 6)
                     }
                 }
@@ -269,10 +273,31 @@ private struct ContributorSheet: View {
         }
         .tint(.white)
         .presentationDetents([.height(fittedHeight), .large])
+        .sheet(item: $page) { page in
+            CreditPageBrowser(url: page.url)
+                .ignoresSafeArea()
+        }
     }
 
     private func percentage(_ value: Double?, for label: String) -> String? {
         guard let value, (0...100).contains(value) else { return nil }
         return "\(label) \((value / 100).formatted(.percent.precision(.fractionLength(0...1))))"
     }
+}
+
+private struct CreditPage: Identifiable {
+    let url: URL
+    var id: URL { url }
+}
+
+private struct CreditPageBrowser: UIViewControllerRepresentable {
+    let url: URL
+
+    func makeUIViewController(context: Context) -> SFSafariViewController {
+        let browser = SFSafariViewController(url: url)
+        browser.dismissButtonStyle = .close
+        return browser
+    }
+
+    func updateUIViewController(_ browser: SFSafariViewController, context: Context) {}
 }
