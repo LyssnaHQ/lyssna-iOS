@@ -1,0 +1,275 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct SubmissionReviewScreen: View {
+    let service: LyssnaService
+    let staff: Bool
+    @State private var lane = SubmissionLane.mine
+    @State private var items = [ReviewSubmission]()
+    @State private var offset = 0
+    @State private var more = false
+    @State private var busy = false
+    @State private var notice: String?
+
+    var body: some View {
+        LyssnaList {
+            if staff {
+                Picker("Submissions", selection: $lane) {
+                    ForEach(SubmissionLane.allCases) { Text($0.title).tag($0) }
+                }
+            }
+            LyssnaSection(lane.title) {
+                if busy && items.isEmpty { ProgressView("Loading submissions") }
+                else if items.isEmpty { Text("No submissions").foregroundStyle(.secondary) }
+                ForEach(items) { item in
+                    NavigationLink {
+                        SubmissionDetailScreen(service: service, item: item, reviewing: lane != .mine)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(item.songTitle).font(.subheadline.weight(.semibold))
+                            Text(item.statusText).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+                if more {
+                    Button("Load more") { Task { await load(lane, append: true) } }.disabled(busy)
+                }
+            }
+        }
+        .lyssnaPage("Sync feedback")
+        .task(id: lane) { await load(lane) }
+        .refreshable { await load(lane) }
+        .lyssnaNotice("Sync feedback", message: $notice)
+    }
+
+    private func load(_ requested: SubmissionLane, append: Bool = false) async {
+        if !append {
+            items = []
+            offset = 0
+            more = false
+        }
+        busy = true
+        defer { if requested == lane, !Task.isCancelled { busy = false } }
+        do {
+            let page = try await service.submissions(in: requested, offset: offset)
+            guard !Task.isCancelled, requested == lane else { return }
+            var known = Set(items.map(\.id))
+            let visible = requested == .history ? page.filter { !$0.awaitingReview } : page
+            items.append(contentsOf: visible.filter { known.insert($0.id).inserted })
+            offset += page.count
+            more = requested == .history && page.count == 50 && offset <= 100_000
+        } catch {
+            if !Task.isCancelled, requested == lane { notice = error.localizedDescription }
+        }
+    }
+}
+
+struct SubmissionDetailScreen: View {
+    let service: LyssnaService
+    let item: ReviewSubmission
+    let reviewing: Bool
+    @State private var loaded: ReviewSubmission?
+    @State private var comments = [ReviewComment]()
+    @State private var account: Int?
+    @State private var lock: SubmissionLock?
+    @State private var busy = false
+    @State private var note = ""
+    @State private var reply = ""
+    @State private var grade = 3
+    @State private var reason = SubmissionRejection.lowEffort
+    @State private var decision = SubmissionDecision.approve
+    @State private var preview: LyricDocument?
+    @State private var showingPreview = false
+    @State private var importing = false
+    @State private var prompt: LyssnaPrompt?
+    @State private var visible = false
+
+    private var submission: ReviewSubmission { loaded ?? item }
+
+    var body: some View {
+        LyssnaList {
+            LyssnaSection(submission.songTitle) {
+                LabeledContent("Status", value: submission.statusText)
+                if let author = submission.submitterName { LabeledContent("Submitted by", value: author) }
+                if let note = submission.decisionNote, !note.stripped.isEmpty { Text(note) }
+                if submission.headRevision != nil {
+                    Button("Read submitted lyrics", systemImage: "doc.text", action: readLyrics)
+                        .disabled(account == nil)
+                }
+                if !reviewing, submission.canResubmit, account != nil {
+                    Button("Resubmit TTML", systemImage: "arrow.up.doc") { importing = true }
+                }
+                if busy { ProgressView() }
+            }
+            if reviewing, submission.awaitingReview, account != nil { reviewControls }
+            LyssnaSection("Comments") {
+                ForEach(comments) { comment in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(comment.author ?? "Lyssna member").font(.caption.weight(.semibold))
+                        Text(comment.body).textSelection(.enabled)
+                    }
+                }
+                if account != nil {
+                    TextField("Write a comment", text: $reply, axis: .vertical)
+                    Button("Send comment", systemImage: "paperplane", action: sendComment)
+                        .disabled(reply.stripped.isEmpty || (reviewing && lock?.ours != true))
+                }
+            }
+        }
+        .lyssnaPage(reviewing ? "Review submission" : "Submission feedback")
+        .disabled(busy)
+        .task {
+            visible = true
+            await load()
+        }
+        .onDisappear {
+            visible = false
+            guard lock?.ours == true, let account else { return }
+            let item = submission
+            lock = nil
+            Task { await service.releaseReviewLock(for: item, account: account) }
+        }
+        .sheet(isPresented: $showingPreview) {
+            NavigationStack {
+                LyssnaList {
+                    LyssnaSection(submission.songTitle) {
+                        ForEach(preview?.lines ?? []) { line in
+                            VStack(alignment: .leading, spacing: 4) {
+                                if preview?.timing != .text {
+                                    Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                                }
+                                Text(line.text).textSelection(.enabled)
+                            }
+                        }
+                    }
+                }
+                .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
+            }
+        }
+        .fileImporter(isPresented: $importing, allowedContentTypes: [.xml, UTType(filenameExtension: "ttml") ?? .xml]) { result in
+            prepareResubmission(result)
+        }
+        .lyssnaPrompt(prompt) { prompt = nil }
+    }
+
+    private var reviewControls: some View {
+        LyssnaSection("Review") {
+            if lock?.ours == true {
+                Picker("Decision", selection: $decision) {
+                    ForEach(SubmissionDecision.allCases) { Text($0.title).tag($0) }
+                }
+                if decision == .approve {
+                    Picker("Grade", selection: $grade) {
+                        Text("Clean").tag(3)
+                        Text("Minor fixes").tag(2)
+                        Text("Heavy fixes").tag(1)
+                    }
+                }
+                if decision == .reject {
+                    Picker("Reason", selection: $reason) {
+                        ForEach(SubmissionRejection.allCases) { Text($0.title).tag($0) }
+                    }
+                }
+                TextField("Review note", text: $note, axis: .vertical)
+                Button(decision.title, systemImage: "checkmark.circle") {
+                    let selected = decision
+                    prompt = LyssnaPrompt(title: "\(selected.title) this submission?", message: submission.songTitle,
+                                          button: selected.title, cancel: "Cancel", destructive: selected == .reject) {
+                        saveDecision(selected)
+                    }
+                }
+                .disabled(decision == .requestChanges && note.stripped.isEmpty)
+            } else if let lock, let holder = lock.lock?.user.username {
+                LabeledContent("Reviewer", value: holder)
+                if lock.canTakeOver {
+                    Button("Take over review") {
+                        prompt = LyssnaPrompt(title: "Take over this review?", message: "The review will move from \(holder) to your account.",
+                                              button: "Take over", cancel: "Cancel") { acquireLock(takeover: true) }
+                    }
+                }
+            } else {
+                Button("Start review", systemImage: "lock.open") { acquireLock() }
+            }
+        }
+    }
+
+    private func load() async {
+        busy = true
+        defer { busy = false }
+        do {
+            let (item, thread, revision) = try await service.submissionDetails(submission)
+            try Task.checkCancellation()
+            loaded = item
+            comments = thread
+            account = revision
+        } catch {
+            if !Task.isCancelled { show(error) }
+        }
+    }
+
+    private func acquireLock(takeover: Bool = false) {
+        run { revision in
+            let item = submission
+            let acquired = try await service.reviewLock(for: item, takeover: takeover, account: revision)
+            if visible { lock = acquired }
+            else if acquired.ours { await service.releaseReviewLock(for: item, account: revision) }
+        }
+    }
+
+    private func sendComment() {
+        run { revision in
+            let entry = try await service.comment(on: submission, body: reply, reviewing: reviewing, account: revision)
+            comments.append(entry)
+            reply = ""
+        }
+    }
+
+    private func saveDecision(_ selected: SubmissionDecision) {
+        run { revision in
+            let item = submission
+            loaded = try await service.decide(selected, for: item, grade: grade, reason: reason, note: note, account: revision)
+            lock = nil
+            await service.releaseReviewLock(for: item, account: revision)
+        }
+    }
+
+    private func readLyrics() {
+        guard let head = submission.headRevision else { return }
+        run { revision in
+            preview = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+            showingPreview = true
+        }
+    }
+
+    private func prepareResubmission(_ result: Result<URL, Error>) {
+        do {
+            let file = try result.get()
+            let data = try externalData(file, maxBytes: LyricFiles.byteLimit)
+            let document = try LyricFiles.parse(data)
+            guard document.timing != .text else { throw LyricFileError.invalidTTML }
+            let ttml = LyricFiles.ttml(document, song: nil)
+            prompt = LyssnaPrompt(title: "Resubmit lyrics?", message: submission.songTitle,
+                                  button: "Resubmit", cancel: "Cancel") {
+                run { revision in
+                    loaded = try await service.resubmit(submission, ttml: ttml, account: revision)
+                }
+            }
+        } catch {
+            show(error)
+        }
+    }
+
+    private func run(_ operation: @escaping @MainActor (Int) async throws -> Void) {
+        guard !busy, let account else { return }
+        busy = true
+        Task {
+            defer { busy = false }
+            do { try await operation(account) }
+            catch { show(error) }
+        }
+    }
+
+    private func show(_ error: any Error) {
+        prompt = LyssnaPrompt(title: "Lyssna submission", message: error.localizedDescription)
+    }
+}

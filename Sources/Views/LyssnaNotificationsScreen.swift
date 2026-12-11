@@ -2,6 +2,7 @@ import SwiftUI
 
 struct LyssnaNotificationsScreen: View {
     let service: LyssnaService
+    let staff: Bool
     @State private var entries = [LyssnaNotification]()
     @State private var unread = 0
     @State private var cursor: UUID?
@@ -19,7 +20,11 @@ struct LyssnaNotificationsScreen: View {
                 } else {
                     ForEach(entries) { entry in
                         HStack(alignment: .center) {
-                            if let url = entry.siteURL {
+                            if let id = entry.payload?.submissionID {
+                                NavigationLink {
+                                    NotificationSubmission(service: service, id: id, reviewing: staff && entry.isReviewerNotification)
+                                } label: { label(entry) }
+                            } else if let url = entry.siteURL {
                                 Link(destination: url) { label(entry) }
                             } else {
                                 label(entry)
@@ -115,6 +120,32 @@ struct LyssnaNotificationsScreen: View {
             } catch {
                 notice = error.localizedDescription
             }
+        }
+    }
+}
+
+private struct NotificationSubmission: View {
+    let service: LyssnaService
+    let id: UUID
+    let reviewing: Bool
+    @State private var item: ReviewSubmission?
+    @State private var failure: String?
+
+    var body: some View {
+        Group {
+            if let item {
+                SubmissionDetailScreen(service: service, item: item, reviewing: reviewing)
+            } else if let failure {
+                Text(failure).frame(maxWidth: .infinity, maxHeight: .infinity).lyssnaPage("Submission")
+            } else {
+                ProgressView("Loading submission")
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .lyssnaPage("Submission")
+            }
+        }
+        .task {
+            do { item = try await service.submission(id: id) }
+            catch { if !Task.isCancelled { failure = error.localizedDescription } }
         }
     }
 }

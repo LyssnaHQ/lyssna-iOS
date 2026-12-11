@@ -55,6 +55,10 @@ struct LyssnaNotification: Decodable, Identifiable, Sendable {
         return title == summary ? nil : summary
     }
 
+    var isReviewerNotification: Bool {
+        kind == "submission.reply" || (kind == "submission.edited" && payload?.resubmitted == true)
+    }
+
     var date: Date? {
         (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(createdAt))
             ?? (try? Date.ISO8601FormatStyle().parse(createdAt))

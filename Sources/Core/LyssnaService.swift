@@ -65,6 +65,8 @@ struct LyssnaProfile: Sendable {
     var emailVerified: Bool
     var reputation: Int?
     var tier: String?
+
+    var canReview: Bool { ["reviewer", "moderator", "admin"].contains(role?.lowercased() ?? "") }
 }
 
 struct LyssnaSubmission: Sendable {
@@ -139,7 +141,7 @@ actor LyssnaService {
         UserDefaults.standard.set(encoded, forKey: Self.configurationKey)
     }
 
-    func beginSignIn() throws -> LyssnaSignIn {
+    func beginSignIn(staff: Bool = false) throws -> LyssnaSignIn {
         guard config.accountAvailable else {
             throw LyricsServiceError.unavailable("Set the Lyssna project key and registered client ID first.")
         }
@@ -152,7 +154,7 @@ actor LyssnaService {
             URLQueryItem(name: "state", value: state),
             URLQueryItem(name: "code_challenge", value: challenge),
             URLQueryItem(name: "code_challenge_method", value: "S256"),
-            URLQueryItem(name: "scope", value: "profile submit")
+            URLQueryItem(name: "scope", value: staff ? "profile submit vote notifications review moderate" : "profile submit notifications")
         ])
         pendingSignIn = state
         return LyssnaSignIn(url: url, verifier: verifier, state: state)
@@ -227,6 +229,104 @@ actor LyssnaService {
         let body = try json(["ids": ids.map { $0.uuidString.lowercased() }])
         let reply = try await accountRequest("/v1/me/notifications/read", method: "POST", body: body)
         try requireSuccess(reply, fallback: "Couldn’t mark Lyssna notifications as read.")
+    }
+
+    func submissions(in lane: SubmissionLane, offset: Int = 0) async throws -> [ReviewSubmission] {
+        let limit = lane == .mine ? 200 : 50
+        var query = [URLQueryItem(name: "limit", value: String(limit))]
+        let path: String
+        switch lane {
+        case .mine:
+            path = "/v1/me/submissions"
+        case .priority, .backlog:
+            path = "/v1/queue"
+            query.append(.init(name: "lane", value: lane.rawValue))
+        case .history:
+            path = "/v1/submissions"
+            query.append(.init(name: "status", value: "all"))
+            query.append(.init(name: "offset", value: String(min(100_000, max(0, offset)))))
+        }
+        let reply = try await accountRequest(path, query: query)
+        try requireSuccess(reply, fallback: "Couldn’t load submissions.")
+        return try reply.decode([ReviewSubmission].self)
+    }
+
+    func submissionDetails(_ item: ReviewSubmission) async throws -> (ReviewSubmission, [ReviewComment], Int) {
+        let revision = accountRevision
+        let reply = try await accountRequest(item.path)
+        try requireSuccess(reply, fallback: "Couldn’t load submission.")
+        let submission = try reply.decode(ReviewSubmission.self)
+        let comments = try await accountRequest(item.path + "/comments")
+        try requireSuccess(comments, fallback: "Couldn’t load comments.")
+        guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        return (submission, try comments.decode([ReviewComment].self), revision)
+    }
+
+    func submission(id: UUID) async throws -> ReviewSubmission {
+        let reply = try await accountRequest("/v1/submissions/\(id.uuidString.lowercased())")
+        try requireSuccess(reply, fallback: "Couldn’t load submission.")
+        return try reply.decode(ReviewSubmission.self)
+    }
+
+    func comment(on submission: ReviewSubmission, body: String, reviewing: Bool, account: Int) async throws -> ReviewComment {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let text = body.stripped
+        guard !text.isEmpty, text.utf8.count <= 8_000 else {
+            throw LyricsServiceError.unavailable("Enter a comment under 8 KB.")
+        }
+        let reply = try await accountRequest(submission.path + "/comments", method: "POST",
+                                             body: json([reviewing ? "body" : "reply": text]))
+        try requireSuccess(reply, fallback: "Couldn’t send comment.")
+        return try reply.decode(ReviewComment.self)
+    }
+
+    func reviewLock(for submission: ReviewSubmission, takeover: Bool, account: Int) async throws -> SubmissionLock {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let reply = try await accountRequest(submission.path + "/review-lock", method: "POST", body: json(["takeover": takeover]))
+        try requireSuccess(reply, fallback: "Couldn’t acquire review lock.")
+        return try reply.decode(SubmissionLock.self)
+    }
+
+    func releaseReviewLock(for submission: ReviewSubmission, account: Int) async {
+        guard account == accountRevision else { return }
+        _ = try? await accountRequest(submission.path + "/review-lock", method: "DELETE")
+    }
+
+    func decide(_ decision: SubmissionDecision, for submission: ReviewSubmission, grade: Int,
+                reason: SubmissionRejection, note: String, account: Int) async throws -> ReviewSubmission {
+        struct Decision: Encodable {
+            var grade: Int?
+            var reason: SubmissionRejection.RawValue?
+            var note: String?
+        }
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let text = note.stripped
+        let input = Decision(grade: decision == .approve ? grade : nil, reason: decision == .reject ? reason.rawValue : nil,
+                             note: text.isEmpty ? nil : text)
+        let reply = try await accountRequest(submission.path + "/" + decision.rawValue, method: "POST", body: json(input))
+        try requireSuccess(reply, fallback: "Couldn’t save review decision.")
+        return try reply.decode(ReviewSubmission.self)
+    }
+
+    func revisionTTML(_ revision: UUID, account: Int) async throws -> Data {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let reply = try await accountRequest("/v1/revisions/\(revision.uuidString.lowercased())/ttml")
+        try requireSuccess(reply, fallback: "Couldn’t open revision.")
+        return reply.data
+    }
+
+    func resubmit(_ submission: ReviewSubmission, ttml: String, account: Int) async throws -> ReviewSubmission {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+        let current = try await accountRequest(submission.path)
+        try requireSuccess(current, fallback: "Couldn’t check current revision.")
+        let head = try current.decode(ReviewSubmission.self)
+        guard account == accountRevision, head.headRevision == submission.headRevision, head.canResubmit else {
+            throw LyricsServiceError.unavailable("This submission changed. Reopen it before sending your revision.")
+        }
+        let reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]))
+        try requireSuccess(reply, fallback: "Couldn’t resubmit lyrics.")
+        return try reply.decode(ReviewSubmission.self)
     }
 
     func signOut() async throws {

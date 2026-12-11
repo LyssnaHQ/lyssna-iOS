@@ -15,15 +15,22 @@ struct LyssnaAccountScreen: View {
     var body: some View {
         LyssnaList {
             LyssnaSection("Lyssna account") {
-                if let account = profile {
+                if let account = profile, pending == nil {
                     LabeledContent("Signed in as", value: account.username)
                     if let role = account.role { LabeledContent("Role", value: role.capitalized) }
                     if !account.emailVerified {
                         Link("Verify your email on Lyssna", destination: URL(string: "https://lyssna.org/account")!)
                     }
                     NavigationLink("What’s new") {
-                        LyssnaNotificationsScreen(service: session.service)
+                        LyssnaNotificationsScreen(service: session.service, staff: account.canReview)
                             .environment(\.lyssnaPageBack, true)
+                    }
+                    NavigationLink("Sync feedback") {
+                        SubmissionReviewScreen(service: session.service, staff: account.canReview)
+                            .environment(\.lyssnaPageBack, true)
+                    }
+                    if account.canReview {
+                        Button("Connect staff access", systemImage: "checkmark.shield") { beginSignIn(staff: true) }
                     }
                     Button("Sign out", role: .destructive) {
                         perform {
@@ -41,11 +48,7 @@ struct LyssnaAccountScreen: View {
                     Button("Start over", role: .cancel) { pending = nil; pasted = "" }
                 } else {
                     Button("Sign in with Lyssna", systemImage: "person.crop.circle") {
-                        perform {
-                            let signIn = try await session.service.beginSignIn()
-                            pending = signIn
-                            openURL(signIn.url)
-                        }
+                        beginSignIn()
                     }
                     .buttonStyle(LyssnaButtonStyle(primary: true))
                     .disabled(!saved.accountAvailable || session.preview)
@@ -99,6 +102,14 @@ struct LyssnaAccountScreen: View {
             .textInputAutocapitalization(.never)
             .padding(10)
             .background(LyssnaSurface.field, in: .rect(cornerRadius: LyssnaSurface.corner))
+    }
+
+    private func beginSignIn(staff: Bool = false) {
+        perform {
+            let signIn = try await session.service.beginSignIn(staff: staff)
+            pending = signIn
+            openURL(signIn.url)
+        }
     }
 
     private func connect() {
