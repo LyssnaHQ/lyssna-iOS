@@ -15,12 +15,12 @@ struct LyricWording: Equatable {
     var translation: LyricLanguageMode
     var romajiAsWritten = true
 
-    func apply(to document: inout LyricDocument, engineReadings: [LyricRomanizer.Reading?]? = nil) {
+    func apply(to document: inout LyricDocument, engineReadings: [UUID: LyricRomanizer.Reading?] = [:]) {
         guard !document.instrumental,
               filter != .original || romanization != .off || translation != .off else { return }
-        document.lines = document.lines.enumerated().map { index, line in
-            let reading = engineReadings.flatMap { $0.indices.contains(index) ? $0[index] : nil }
-            return displayLine(line, reading: reading, allowFallback: engineReadings == nil)
+        document.lines = document.lines.map { line in
+            let reading = engineReadings[line.id]
+            return displayLine(line, reading: reading ?? nil, allowFallback: reading == nil)
         }
     }
 

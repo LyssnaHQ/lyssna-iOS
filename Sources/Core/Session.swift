@@ -224,7 +224,23 @@ import OSLog
         } else if presentation.estimateLines {
             document = document.estimatingLines(duration: presentation.duration)
         }
-        presentation.wording.apply(to: &document, engineReadings: engineReadings)
+        let originalLines = self.document?.lines ?? []
+        var readingsByID = [UUID: LyricRomanizer.Reading?]()
+        if let engineReadings {
+            for (line, reading) in zip(originalLines, engineReadings) {
+                readingsByID.updateValue(reading, forKey: line.id)
+            }
+        }
+        let generatedWords = document.estimated && presentation.estimateWords
+        let providerBrackets = document.source == .apple || document.source == .lrcred
+        if !reviewing, document.timing == .word, generatedWords || providerBrackets {
+            let originalTexts = Dictionary(originalLines.map { ($0.id, $0.text) }, uniquingKeysWith: { first, _ in first })
+            document.lines = BracketVocals.split(document.lines, preserveStandalone: document.source == .lrcred && !generatedWords)
+            for line in document.lines where originalTexts[line.id] != line.text {
+                readingsByID.removeValue(forKey: line.id)
+            }
+        }
+        presentation.wording.apply(to: &document, engineReadings: readingsByID)
         preparedLyrics = (presentation, document)
         return document
     }
