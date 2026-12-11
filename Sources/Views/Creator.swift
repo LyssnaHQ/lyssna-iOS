@@ -75,6 +75,8 @@ struct CreatorScreen: View {
     @State private var showTour = false
     @State private var tourAction: CreatorTour.Action?
     @State private var showPreview = false
+    @State private var previewOriginal: LyricDocument?
+    @State private var showingPreviewOriginal = false
     @State private var showSaves = false
     @State private var reviewer = false
     @State private var showImport = false
@@ -1711,7 +1713,7 @@ struct CreatorScreen: View {
                 .padding(12)
             }
             Divider().padding(.vertical, 4)
-            creatorAction("Preview lyrics", "eye") { showPreview = true }.disabled(!document.usable)
+            creatorAction("Preview lyrics", "eye", action: openPreview).disabled(!document.usable)
             if review == nil {
                 creatorAction("Preview in lyrics stage", "rectangle.inset.filled") { previewOnStage() }
                     .disabled(!document.usable || !matchesHost)
@@ -1953,14 +1955,27 @@ struct CreatorScreen: View {
         applyLineEdits(lines)
     }
 
+    private func openPreview() {
+        showingPreviewOriginal = false
+        if let review {
+            previewOriginal = review.submitted.prepared(for: duration)
+        } else if matchesHost, let song, !session.library.isTemporary(song) {
+            previewOriginal = session.document
+        } else {
+            previewOriginal = nil
+        }
+        showPreview = true
+    }
+
     private var previewSheet: some View {
-        let preview = prepared()
+        let draft = prepared()
+        let preview = showingPreviewOriginal ? previewOriginal ?? draft : draft
         return NavigationStack {
             ReviewLyricPreview(document: preview, submitted: review?.submitted) { translated, settings in
                 let reading = reviewPreviewReading(translated, settings: settings)
                 LyricPlaybackTimeline(playing: live) { frame in
-                    LyricReader(document: reading, time: elapsed - document.offset, settings: settings,
-                                frame: frame, reviewing: reviewer, seek: canSeek ? { seek($0 + document.offset) } : nil)
+                    LyricReader(document: reading, time: elapsed - reading.offset, settings: settings,
+                                frame: frame, reviewing: reviewer, seek: canSeek ? { seek($0 + reading.offset) } : nil)
                         .padding(.horizontal, 17)
                 }
             }
@@ -1968,16 +1983,31 @@ struct CreatorScreen: View {
                 StageBackdrop(song: song, background: session.preferences.values.background, motionCover: session.motionCover)
             }
             .safeAreaInset(edge: .bottom) {
-                HStack {
-                    Toggle("Reviewer", isOn: $reviewer).toggleStyle(LyssnaToggleStyle())
-                    Button(live ? "Pause" : "Play", systemImage: live ? "pause.fill" : "play.fill") { togglePlayback() }
-                        .buttonStyle(LyssnaButtonStyle())
-                        .disabled(!canControl)
+                VStack(spacing: 10) {
+                    if previewOriginal != nil {
+                        Picker("Lyrics revision", selection: $showingPreviewOriginal) {
+                            Text("Draft").tag(false)
+                            Text(review == nil ? "Original" : "Submitted").tag(true)
+                        }
+                        .pickerStyle(.segmented)
+                    }
+                    HStack {
+                        Toggle("Reviewer", isOn: $reviewer).toggleStyle(LyssnaToggleStyle())
+                        Button(live ? "Pause" : "Play", systemImage: live ? "pause.fill" : "play.fill") { togglePlayback() }
+                            .buttonStyle(LyssnaButtonStyle())
+                            .disabled(!canControl)
+                    }
                 }
                 .padding(13)
                 .background(LyssnaColor.panel)
             }
-            .lyssnaPage("Draft preview", close: { showPreview = false })
+            .lyssnaPage("Lyrics preview", close: { showPreview = false })
+            .task {
+                guard review == nil, previewOriginal == nil, let song, !session.preview else { return }
+                let reference = try? await session.creatorSourceLyrics(for: song)
+                guard !Task.isCancelled, showPreview, self.song?.uri == song.uri else { return }
+                previewOriginal = reference
+            }
         }
     }
 
