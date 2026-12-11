@@ -3,7 +3,7 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 struct LyssnaFile: FileDocument {
-    static let readableContentTypes = lyricTypes + [.png]
+    static let readableContentTypes = lyricTypes + [.png, .mpeg4Movie]
     var data: Data
 
     init(_ data: Data) { self.data = data }

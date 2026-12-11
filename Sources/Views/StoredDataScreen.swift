@@ -1,4 +1,5 @@
 import SwiftUI
+import UniformTypeIdentifiers
 
 struct StoredDataScreen: View {
     let session: LyssnaSession
@@ -7,11 +8,22 @@ struct StoredDataScreen: View {
     @State private var prompt: LyssnaPrompt?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
     @State private var audioExport: CreatorRecordingExport.Request?
+    @State private var coverPreview: CoverPreview?
+    @State private var exportingCover = false
+    @State private var coverFile: LyssnaFile?
+    @State private var coverName = "Animated Cover"
+    @Environment(\.lyssnaReduceMotion) private var reduceMotion
 
     private struct Recording: Identifiable {
         var song: Song?
         var take: CreatorTake
         var id: URL { take.url }
+    }
+
+    private struct CoverPreview: Identifiable {
+        let entry: MotionArtworkCache.Entry
+        let url: URL
+        var id: String { entry.id }
     }
 
     var body: some View {
@@ -53,11 +65,17 @@ struct StoredDataScreen: View {
             LyssnaSection("Animated covers") {
                 LabeledContent("Disk usage", value: byteCount(artwork.reduce(0) { $0 + $1.bytes }))
                 ForEach(artwork) { entry in
-                    LabeledContent(entry.title, value: byteCount(entry.bytes))
+                    Button { openCover(entry) } label: {
+                        LabeledContent(entry.title, value: byteCount(entry.bytes))
+                    }
                         .swipeActions {
                             Button("Delete", systemImage: "trash", role: .destructive) { confirmArtworkDelete(entry) }
                         }
                         .contextMenu {
+                            if let uri = entry.trackURI, uri.spotifyCatalogLink(kind: "track") != nil, session.playback.playTrack != nil {
+                                Button("Play in Spotify", systemImage: "play") { playTrack(uri) }
+                            }
+                            Button("Export animated cover", systemImage: "square.and.arrow.up") { exportCover(entry) }
                             Button("Delete animated cover", systemImage: "trash", role: .destructive) { confirmArtworkDelete(entry) }
                         }
                 }
@@ -74,6 +92,22 @@ struct StoredDataScreen: View {
         .task { await refresh() }
         .refreshable { await refresh() }
         .lyssnaPrompt(prompt) { prompt = nil }
+        .sheet(item: $coverPreview) { preview in
+            NavigationStack {
+                VStack {
+                    ArtworkLoop(url: preview.url, playing: !reduceMotion, followsArtworkPreference: false)
+                        .aspectRatio(1, contentMode: .fit)
+                        .clipShape(.rect(cornerRadius: LyssnaSurface.corner))
+                        .padding(16)
+                }
+                .lyssnaPage(preview.entry.title, close: { coverPreview = nil })
+            }
+        }
+        .fileExporter(isPresented: $exportingCover, document: coverFile, contentType: .mpeg4Movie,
+                      defaultFilename: coverName) { result in
+            if case .failure(let error) = result { showArtworkError(error) }
+            coverFile = nil
+        }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
         .modifier(CreatorRecordingExport(request: $audioExport))
     }
@@ -117,5 +151,39 @@ struct StoredDataScreen: View {
                 artwork = await MotionArtworkCache.shared.entries()
             }
         }
+    }
+
+    private func openCover(_ entry: MotionArtworkCache.Entry) {
+        Task {
+            if let url = await MotionArtworkCache.shared.cachedFile(for: entry) {
+                coverPreview = CoverPreview(entry: entry, url: url)
+            } else {
+                showArtworkError(CocoaError(.fileNoSuchFile))
+                await refresh()
+            }
+        }
+    }
+
+    private func exportCover(_ entry: MotionArtworkCache.Entry) {
+        Task {
+            do {
+                let data = try await MotionArtworkCache.shared.data(for: entry)
+                coverName = entry.title.replacingOccurrences(of: #"[<>:"/\\|?*\x00-\x1f]"#, with: "_", options: .regularExpression)
+                coverFile = LyssnaFile(data)
+                exportingCover = true
+            } catch {
+                showArtworkError(error)
+            }
+        }
+    }
+
+    private func playTrack(_ uri: String) {
+        if session.playback.playTrack?(uri) != true {
+            prompt = LyssnaPrompt(title: "Couldn’t play track", message: "Spotify couldn’t start playback for this animated cover.")
+        }
+    }
+
+    private func showArtworkError(_ error: any Error) {
+        prompt = LyssnaPrompt(title: "Animated cover", message: error.localizedDescription)
     }
 }

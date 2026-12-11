@@ -13,6 +13,7 @@ actor MotionArtworkCache {
         let id: String
         let title: String
         let bytes: Int
+        var trackURI: String?
         var usedAt: Date
     }
 
@@ -36,11 +37,14 @@ actor MotionArtworkCache {
     }
 
     func cached(for song: Song) -> URL? {
-        let id = Self.key(song)
         var entries = index()
-        guard var entry = entries[id], FileManager.default.fileExists(atPath: file(id).path) else { return nil }
-        if Date().timeIntervalSince(entry.usedAt) > 60 {
+        let keys = [Self.key(song), Self.legacyKey(song)]
+        guard let id = keys.first(where: { entries[$0] != nil && FileManager.default.fileExists(atPath: file($0).path) }),
+              var entry = entries[id] else { return nil }
+        let track = song.spotifyID == nil ? nil : song.uri
+        if Date().timeIntervalSince(entry.usedAt) > 60 || (entry.trackURI == nil && track != nil) {
             entry.usedAt = Date()
+            entry.trackURI = entry.trackURI ?? track
             entries[id] = entry
             try? write(entries)
         }
@@ -54,7 +58,8 @@ actor MotionArtworkCache {
         if let request = pending[id] { return await request.value }
         guard pending.count < 2 else { return nil }
         let title = song.album.stripped.isEmpty ? song.displayName : song.album
-        let request = Task { try? await self.download(url, id: id, title: title) }
+        let trackURI = song.spotifyID == nil ? nil : song.uri
+        let request = Task { try? await self.download(url, id: id, title: title, trackURI: trackURI) }
         pending[id] = request
         let saved = await request.value
         pending[id] = nil
@@ -64,6 +69,17 @@ actor MotionArtworkCache {
     func entries() -> [Entry] {
         index().values.filter { FileManager.default.fileExists(atPath: file($0.id).path) }
             .sorted { $0.usedAt > $1.usedAt }
+    }
+
+    func cachedFile(for entry: Entry) -> URL? {
+        guard entry.id.wholeMatch(of: #/[a-f0-9]{64}/#) != nil,
+              FileManager.default.fileExists(atPath: file(entry.id).path) else { return nil }
+        return file(entry.id)
+    }
+
+    func data(for entry: Entry) throws -> Data {
+        guard let url = cachedFile(for: entry) else { throw CocoaError(.fileNoSuchFile) }
+        return try Data(contentsOf: url, options: .mappedIfSafe)
     }
 
     func remove(_ id: String) throws {
@@ -81,7 +97,7 @@ actor MotionArtworkCache {
         if FileManager.default.fileExists(atPath: folder.path) { try FileManager.default.removeItem(at: folder) }
     }
 
-    private func download(_ source: URL, id: String, title: String) async throws -> URL? {
+    private func download(_ source: URL, id: String, title: String, trackURI: String?) async throws -> URL? {
         let (stream, response) = try await session.bytes(from: source)
         defer { stream.task.cancel() }
         guard let response = response as? HTTPURLResponse, response.statusCode == 200,
@@ -140,7 +156,7 @@ actor MotionArtworkCache {
             try fm.removeItem(at: destination)
             return nil
         }
-        entries[id] = Entry(id: id, title: title.isEmpty ? "Animated cover" : title, bytes: bytes, usedAt: Date())
+        entries[id] = Entry(id: id, title: title.isEmpty ? "Animated cover" : title, bytes: bytes, trackURI: trackURI, usedAt: Date())
         do { try write(entries) }
         catch {
             try? fm.removeItem(at: destination)
@@ -150,9 +166,17 @@ actor MotionArtworkCache {
     }
 
     private static func key(_ song: Song) -> String {
+        if let album = song.albumURI, album.spotifyCatalogLink(kind: "album") != nil { return hash(album) }
+        return legacyKey(song)
+    }
+
+    private static func legacyKey(_ song: Song) -> String {
         let upc = song.upc?.stripped ?? ""
-        let identity = upc.isEmpty ? song.uri : "upc:\(upc)"
-        return SHA256.hash(data: Data(identity.utf8)).map { String(format: "%02x", $0) }.joined()
+        return hash(upc.isEmpty ? song.uri : "upc:\(upc)")
+    }
+
+    private static func hash(_ value: String) -> String {
+        SHA256.hash(data: Data(value.utf8)).map { String(format: "%02x", $0) }.joined()
     }
 
     private static func isAllowed(_ url: URL) -> Bool {

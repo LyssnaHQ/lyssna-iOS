@@ -9,6 +9,7 @@ actor RemoteLyrics {
     private var recordingCodeCache = [String: (codes: [String], expires: Date)]()
     private var communityRequests = [URL: Task<LyricsHTTP.Reply?, any Error>]()
     private var winterCache = [URL: (schedule: WinterSchedule?, expires: Date)]()
+    private var artworkCodes = [String: (code: String?, expires: Date)]()
 
     init(lyssna: LyssnaService = .shared) { self.lyssna = lyssna }
 
@@ -36,7 +37,8 @@ actor RemoteLyrics {
 
     func motionCover(for song: Song) async throws -> URL? {
         let config = await lyssna.configuration()
-        guard config.allowAppleArtwork, config.lyricsAvailable, let upc = Self.gtin(song.upc) else { return nil }
+        guard config.allowAppleArtwork, config.lyricsAvailable,
+              let upc = try await artworkCode(for: song) else { return nil }
         let reply = try await lyssna.lookup("/v1/motion-artwork", query: [.init(name: "upc", value: upc)])
         guard await lyssna.configuration().allowAppleArtwork,
               let url = try reply?.decode(MotionReply.self).url,
@@ -44,6 +46,31 @@ actor RemoteLyrics {
               url.user == nil, url.password == nil, url.port == nil,
               url.pathExtension.lowercased() == "mp4" else { return nil }
         return url
+    }
+
+    private func artworkCode(for song: Song) async throws -> String? {
+        if let code = Self.gtin(song.upc) { return code }
+        guard let track = song.spotifyID else { return nil }
+        let album = song.albumURI.flatMap { $0.spotifyCatalogLink(kind: "album") != nil ? $0 : nil }
+        let key = album ?? track
+        if let cached = [artworkCodes[key], artworkCodes[track]].compactMap({ $0 }).first(where: { $0.expires > Date() }) {
+            return cached.code
+        }
+        let reply = try await lyssna.lookup("/v1/tracks/spotify/\(track)")
+        let fields = try reply.map { try JSONSerialization.jsonObject(with: $0.data) as? [String: Any] } ?? nil
+        let details = fields?["album"] as? [String: Any]
+        let lookup = [details?["external_ids"] as? [String: Any], details, fields].compactMap { $0 }
+        let codes = Set(lookup.flatMap { source in
+            ["upc", "album_upc", "ean", "gtin"].compactMap { Self.gtin(source[$0] as? String) }
+        })
+        let code = codes.count == 1 ? codes.first : nil
+        try Task.checkCancellation()
+        if artworkCodes.count >= 64, let oldest = artworkCodes.min(by: { $0.value.expires < $1.value.expires })?.key {
+            artworkCodes[oldest] = nil
+        }
+        // A miss applies only to this track, since another track may carry the album's UPC.
+        artworkCodes[code == nil ? track : key] = (code, Date().addingTimeInterval(code == nil ? 90 : 900))
+        return code
     }
 
     private func community(for song: Song, uncurated: Bool) async throws -> LyricDocument? {
