@@ -95,6 +95,7 @@ struct SettingsScreen: View {
         case .connect: ConnectSettingsScreen()
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
+        case .wrapped: WrappedScreen()
         }
     }
 
@@ -103,6 +104,7 @@ struct SettingsScreen: View {
         case library = "Lyrics library", declutter = "Spotify declutter"
         case connect = "Spotify Connect"
         case account = "Account and providers", transfer = "Settings transfer"
+        case wrapped = "Wrapped"
         var id: Self { self }
 
         var icon: String {
@@ -115,6 +117,7 @@ struct SettingsScreen: View {
             case .connect: return "hifispeaker"
             case .account: return "person.crop.circle"
             case .transfer: return "arrow.left.arrow.right"
+            case .wrapped: return "sparkles.tv"
             }
         }
     }

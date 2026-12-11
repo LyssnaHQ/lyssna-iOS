@@ -1,0 +1,123 @@
+import Foundation
+
+struct WrappedRecap: Decodable, Equatable {
+    var format: String
+    var version: Int
+    var stories: [Story]
+
+    struct Story: Decodable, Equatable {
+        var id: String
+        var label: String
+        var summary: String?
+        var background: String?
+        var accent: String?
+        var number: Int?
+        var texture: String?
+        var lines: [Line]?
+        var facts: [Fact]?
+        var songs: [Track]?
+        var pictures: [Picture]?
+        var tiers: [Line]?
+        var quiz: Quiz?
+        var pack: Pack?
+        var audio: Track?
+        var audioUrl: String?
+        var video: Video?
+        var scene: Scene?
+        var save: Playlist?
+
+        var preview: URL? { WrappedRecap.media(audioUrl ?? audio?.preview) }
+        var artwork: URL? { pictures?.first.flatMap { WrappedRecap.media($0.url) } ?? WrappedRecap.media(texture) }
+        var videoURL: URL? { WrappedRecap.media(scene?.video?.url ?? video?.url) }
+    }
+
+    struct Line: Decodable, Equatable {
+        var text: String
+        var size: Double?
+        var boxed: String?
+        var colour: String?
+    }
+
+    struct Fact: Decodable, Equatable {
+        var name: String
+        var value: Double
+    }
+
+    struct Picture: Decodable, Equatable {
+        var url: String
+        var alt: String?
+    }
+
+    struct Track: Decodable, Equatable, Identifiable {
+        var uri: String
+        var title: String
+        var artists: String
+        var image: String?
+        var preview: String?
+        var startMs: Double?
+
+        var id: String { uri }
+        var link: URL? { uri.spotifyCatalogLink(kind: "track") }
+    }
+
+    struct Video: Decodable, Equatable { var url: String? }
+    struct Scene: Decodable, Equatable { var video: Video?; var tracks: [Track]? }
+    struct Playlist: Decodable, Equatable {
+        var uri: String
+        var label: String?
+        var name: String?
+    }
+
+    struct Quiz: Decodable, Equatable {
+        struct Choice: Decodable, Equatable {
+            var text: String
+            var detail: String?
+        }
+        var choices: [Choice]
+        var answer: Int?
+        var right: [Line]?
+        var wrong: [Line]?
+        var reveal: [Line]?
+        var revealSong: Track?
+    }
+
+    struct Pack: Decodable, Equatable {
+        struct Card: Decodable, Equatable {
+            struct Stat: Decodable, Equatable { var label: String; var value: String }
+            var name: String
+            var rank: Int
+            var image: String?
+            var colour: String?
+            var stats: [Stat]?
+        }
+        var cards: [Card]
+    }
+
+    static let byteLimit = 1_048_576
+
+    static func parse(_ data: Data) throws -> WrappedRecap {
+        guard data.count <= byteLimit,
+              var recap = try? JSONDecoder().decode(Self.self, from: data),
+              recap.format == "lyssna-wrapped", recap.version == 1 else {
+            throw LyricsServiceError.unavailable("Choose a valid Lyssna Wrapped recap.")
+        }
+        recap.stories = Array(recap.stories.prefix(100).filter { !$0.label.stripped.isEmpty })
+        guard !recap.stories.isEmpty else { throw LyricsServiceError.unavailable("This recap has no stories.") }
+        return recap
+    }
+
+    static func media(_ value: String?) -> URL? {
+        guard let value, value.utf8.count <= 500 else { return nil }
+        if value.hasPrefix("spotify:image:") {
+            let image = value.dropFirst("spotify:image:".count)
+            guard image.wholeMatch(of: #/[A-Fa-f0-9]+/#) != nil else { return nil }
+            return LyricsHTTP.url(host: "i.scdn.co", path: "/image/\(image)")
+        }
+        guard let url = URL(string: value), url.scheme == "https", let host = url.host?.lowercased(),
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        if host == "scdn.co" || host.hasSuffix(".scdn.co") ||
+            host == "spotifycdn.com" || host.hasSuffix(".spotifycdn.com") ||
+            host == "spotify.com" || host.hasSuffix(".spotify.com") { return url }
+        return nil
+    }
+}
