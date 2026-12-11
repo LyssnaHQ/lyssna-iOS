@@ -112,6 +112,7 @@ struct CreatorTimingControls: View {
     @Binding var mode: CreatorTimingMode
     @Binding var settings: CreatorTimingAssistance
     @Binding var predictAfterPause: Bool
+    @Binding var replayOnDoubleTap: Bool
 
     var body: some View {
         DisclosureGroup("Timing assistance") {
@@ -133,6 +134,7 @@ struct CreatorTimingControls: View {
             Toggle("Predict word starts after a pause", isOn: $predictAfterPause)
             Text("Moves a tapped start up to 50 ms earlier when the same voice has a gap.")
                 .font(.caption).foregroundStyle(.secondary)
+            Toggle("Double-tap a piece to replay", isOn: $replayOnDoubleTap)
         }
     }
 }

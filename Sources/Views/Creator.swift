@@ -61,6 +61,8 @@ struct CreatorScreen: View {
     @State private var timingMode = CreatorTimingMode.off
     @State private var timingAssistance = CreatorTimingAssistance()
     @AppStorage("Lyssna.creator.predictAfterPause") private var predictAfterPause = true
+    @AppStorage("Lyssna.creator.replayOnDoubleTap") private var replayOnDoubleTap = true
+    @State private var manualTimingPiece: CreatorTimingLanes.Selection?
     @State private var metronomeEnabled = false
     @State private var metronome = CreatorMetronome()
     @AppStorage("Lyssna.creator.tapOffsetMs") private var tapOffset = 0
@@ -1101,10 +1103,8 @@ struct CreatorScreen: View {
                         let active = selectedWord == index
                         let reading = readings.indices.contains(index) ? readings[index] : nil
                         let title = (romanizationMode == .replace ? reading : nil) ?? word.text.stripped
-                        Button {
-                            focusedTime = nil
-                            selectedWord = index
-                        } label: {
+                        let target = CreatorTimingLanes.Selection(line: line.id, word: index)
+                        Button { selectTimingSegment(target) } label: {
                             VStack(alignment: .leading, spacing: 4) {
                                 Text(title).font(.subheadline.weight(.semibold))
                                 if romanizationMode == .inline, let reading {
@@ -1119,10 +1119,25 @@ struct CreatorScreen: View {
                             .background(active ? LyssnaColor.accent.opacity(0.21) : .white.opacity(0.07), in: Capsule())
                         }
                         .buttonStyle(.plain)
+                        .highPriorityGesture(TapGesture(count: 2).exclusively(before: TapGesture()).onEnded { tap in
+                            switch tap {
+                            case .first: activatePiece(line, index: index)
+                            case .second: selectTimingSegment(target)
+                            }
+                        })
                         .accessibilityElement(children: .ignore)
                         .accessibilityLabel(romanizationMode == .inline && reading != nil ? [title, reading ?? ""].joined(separator: ", ") : title)
                         .accessibilityValue(word.timingDescription)
                         .accessibilityAddTraits(active ? [.isSelected] : [])
+                        .accessibilityActions {
+                            if live && replayOnDoubleTap {
+                                if canSeek, word.hasOnset {
+                                    Button("Replay from one second before") { activatePiece(line, index: index) }
+                                }
+                            } else {
+                                Button("Replace or split") { activatePiece(line, index: index) }
+                            }
+                        }
                         .id(index)
                     }
                 }
@@ -1132,6 +1147,18 @@ struct CreatorScreen: View {
             .onChange(of: selectedWord, initial: true) { _, next in
                 if let next { reader.scrollTo(next, anchor: .center) }
             }
+        }
+    }
+
+    private func activatePiece(_ line: LyricLine, index: Int) {
+        guard let current = document.lines.first(where: { $0.id == line.id }),
+              current.words.indices.contains(index) else { return }
+        let piece = current.words[index]
+        selectTimingSegment(.init(line: line.id, word: index))
+        if live && replayOnDoubleTap {
+            if canSeek, piece.hasOnset { seek(max(0, piece.start + document.offset - 1)) }
+        } else {
+            editingPiece = .init(line: line.id, index: index, original: piece.text)
         }
     }
 
@@ -1531,7 +1558,8 @@ struct CreatorScreen: View {
                              beat: Binding(get: { editorBeat }, set: setEditorBeat), automatic: $autoDetectBPM,
                              subdivision: $beatDivision, click: $metronomeEnabled)
         CreatorTimingControls(localAudio: useLocalAudio || capture.phase == .recording, hasBeat: editorBeat != nil,
-                              mode: $timingMode, settings: $timingAssistance, predictAfterPause: $predictAfterPause)
+                              mode: $timingMode, settings: $timingAssistance, predictAfterPause: $predictAfterPause,
+                              replayOnDoubleTap: $replayOnDoubleTap)
         LabeledContent("Tap offset (ms)") {
             TextField("Tap offset in milliseconds", value: Binding(get: { tapOffset }, set: { value in
                 tapOffset = min(2_000, max(-2_000, value))
@@ -1611,8 +1639,7 @@ struct CreatorScreen: View {
             let backwards = action == .previous || action == .jumpBack
             let target = adjacentPiece(row: row, word: word, step: backwards ? -1 : 1)
             if let target {
-                if target.row != row { select(document.lines[target.row]) }
-                selectedWord = target.word
+                selectTimingSegment(.init(line: document.lines[target.row].id, word: target.word))
                 let piece = document.lines[target.row].words[target.word]
                 if canSeek, piece.hasOnset, action == .jumpBack || action == .jumpForward {
                     seek(piece.start + document.offset)
@@ -1634,9 +1661,28 @@ struct CreatorScreen: View {
                 if action == .next, document.lines.indices.contains(row + 1) { select(document.lines[row + 1]) }
                 return
             }
-            markSelectedPiece(row: row, word: word, boundary: boundary, advance: action == .next, assisted: assisted)
+            let raw = markedLyricTime(boundary, assisted: false)
+            let target = keyboardTimingPiece(row: row, word: word, at: raw)
+            markSelectedPiece(row: target.row, word: target.word, boundary: boundary, advance: action == .next, assisted: assisted)
         default: break
         }
+    }
+
+    private func keyboardTimingPiece(row: Int, word: Int, at time: TimeInterval) -> (row: Int, word: Int) {
+        let line = document.lines[row]
+        let current = (row: row, word: word)
+        guard manualTimingPiece != .init(line: line.id, word: word),
+              let first = line.words.lazy.filter(\.hasOnset).map(\.start).min(), time < first else { return current }
+        for earlier in (0..<row).reversed() {
+            let words = document.lines[earlier].words
+            guard let index = words.lastIndex(where: { $0.hasOnset && $0.start <= time }) else { continue }
+            if !words[index].hasTiming || words[index].end > time { return (earlier, index) }
+            if let next = words.indices.dropFirst(index + 1).first(where: { !words[$0].hasOnset }) {
+                return (earlier, next)
+            }
+            return current
+        }
+        return current
     }
 
     private func adjacentPiece(row: Int, word: Int?, step: Int) -> (row: Int, word: Int)? {
@@ -1653,7 +1699,9 @@ struct CreatorScreen: View {
     }
 
     private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool) {
-        var words = document.lines[row].words
+        let line = document.lines[row]
+        let manual = manualTimingPiece == .init(line: line.id, word: word)
+        var words = line.words
         let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
         let time = markedPieceTime(edge, row: row, word: word, assisted: assisted)
         guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
@@ -1666,15 +1714,20 @@ struct CreatorScreen: View {
             _ = setBoundary(.start, at: time, index: target.word, words: &words, exact: true)
         }
         replaceWords(words, line: row)
-        guard let target else { return }
+        guard let target else {
+            if selected != line.id { select(document.lines[row]) }
+            selectedWord = word
+            return
+        }
         if target.row != row {
             var next = document.lines[target.row].words
             if !next[target.word].hasOnset, setBoundary(.start, at: time, index: target.word, words: &next, exact: true) {
                 replaceWords(next, line: target.row)
             }
-            select(document.lines[target.row])
         }
+        if selected != document.lines[target.row].id { select(document.lines[target.row]) }
         selectedWord = target.word
+        if manual { manualTimingPiece = .init(line: document.lines[target.row].id, word: target.word) }
     }
 
     private struct MetronomePlan: Equatable {
@@ -2106,6 +2159,7 @@ struct CreatorScreen: View {
     private func select(_ line: LyricLine?) {
         focusedTime = nil
         typing = nil
+        manualTimingPiece = nil
         selected = line?.id
         let words = line?.words ?? []
         selectedWord = nextCapture(in: words) ?? words.indices.first
@@ -2197,8 +2251,10 @@ struct CreatorScreen: View {
 
     private func selectTimingSegment(_ target: CreatorTimingLanes.Selection) {
         guard let line = document.lines.first(where: { $0.id == target.line }) else { return }
+        focusedTime = nil
         if selected != target.line { select(line) }
         selectedWord = target.word
+        manualTimingPiece = target
     }
 
     private func playTimingSegment(_ target: CreatorTimingLanes.Selection) {
