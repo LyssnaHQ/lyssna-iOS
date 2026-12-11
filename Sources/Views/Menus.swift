@@ -624,6 +624,9 @@ struct TrackScreen: View {
                         }
                         if let id = song.spotifyID { LabeledContent("Track ID", value: id).textSelection(.enabled) }
                     }
+                    if !session.preview, song.uri.hasPrefix("spotify:local:") {
+                        LocalRecordingMatchSection(session: session, song: song).id(song.uri)
+                    }
                     LyssnaSection("Share") {
                         if let url = song.link {
                             ShareLink(item: url, subject: Text(song.displayName)) {
@@ -631,7 +634,7 @@ struct TrackScreen: View {
                             }
                         }
                         DisclosureGroup {
-                            TrackCopyActions(song: song)
+                            TrackCopyActions(song: session.identifiedSong ?? song)
                         } label: { Label("Copy", systemImage: "doc.on.doc") }
                     }
                 }

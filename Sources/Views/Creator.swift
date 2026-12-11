@@ -841,7 +841,7 @@ struct CreatorScreen: View {
     }
 
     private func start() {
-        guard song == nil, let current = session.playback.song else { return }
+        guard song == nil, let current = session.identifiedSong else { return }
         song = current
         editorBeat = session.library.creatorBeat(for: current)
         takes = CreatorTake.takes(for: current)

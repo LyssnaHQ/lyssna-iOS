@@ -113,9 +113,17 @@ import OSLog
         self.playback.playbackRestarted = { [weak self] in self?.playbackGeneration = UUID() }
     }
 
+    var identifiedSong: Song? {
+        var song = playback.song
+        if let raw = song, raw.recordingCode == nil, let code = LocalRecordingMatch.savedCode(for: raw) {
+            song?.isrc = code
+        }
+        return song
+    }
+
     var request: Request {
         let settings = preferences.values
-        let song = playback.song
+        let song = identifiedSong
         return Request(song: song, order: settings.sourceOrder, disabled: settings.disabledSources,
                        preferred: song.flatMap { settings.preferredSources[$0.uri] },
                        uncurated: settings.displayUncuratedLyrics, modelTiming: settings.allowLrcRedModelTiming,

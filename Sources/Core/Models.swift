@@ -35,13 +35,7 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
         return [releaseYear.map(String.init), names.isEmpty ? nil : names].compactMap { $0 }.joined(separator: " · ")
     }
 
-    var recordingCode: String? {
-        guard let value = isrc?.stripped.replacingOccurrences(of: "-", with: "").uppercased(),
-              value.range(of: #"^[A-Z]{2}[A-Z0-9]{3}[0-9]{7}$"#, options: .regularExpression) != nil else {
-            return nil
-        }
-        return value
-    }
+    var recordingCode: String? { isrc?.normalizedISRC }
 
     var displayName: String { artist.isEmpty ? title : "\(title) · \(artist)" }
 }
@@ -55,6 +49,10 @@ struct SongArtist: Codable, Equatable, Sendable {
 
 extension String {
     var stripped: String { trimmingCharacters(in: .whitespacesAndNewlines) }
+    var normalizedISRC: String? {
+        let value = stripped.replacingOccurrences(of: "-", with: "").uppercased()
+        return value.wholeMatch(of: #/[A-Z]{2}[A-Z0-9]{3}[0-9]{7}/#) == nil ? nil : value
+    }
     var isSpotifyTrackID: Bool {
         utf8.count == 22 && utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) || (97...122).contains($0) }
     }
