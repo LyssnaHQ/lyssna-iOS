@@ -402,9 +402,7 @@ struct CreatorScreen: View {
         }
         .preferredColorScheme(.dark)
         .onAppear { repeatEditorVisible = true }
-        .onChange(of: repeatTarget, initial: true) { _, target in
-            session.creatorRepeat.update(song: target, playback: session.playback)
-        }
+        .modifier(CreatorRepeatRequest(session: session, song: repeatTarget))
         .onChange(of: repeatSong, initial: true) { _, enabled in audio.repeats = enabled }
         .onAppear {
             session.autoCapture.setEditorActive(true)
@@ -485,7 +483,6 @@ struct CreatorScreen: View {
         }
         .onDisappear {
             repeatEditorVisible = false
-            session.creatorRepeat.update(song: nil, playback: session.playback)
             saveDraft(checkpoint: true)
             replayTask?.cancel()
             geniusTask?.cancel()

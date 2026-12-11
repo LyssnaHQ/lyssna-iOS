@@ -1,5 +1,23 @@
 import SwiftUI
 
+struct CreatorRepeatRequest: ViewModifier {
+    let session: LyssnaSession?
+    let song: String?
+    @State private var owner = UUID()
+
+    func body(content: Content) -> some View {
+        content
+            .onAppear { update(song) }
+            .onChange(of: song) { _, target in update(target) }
+            .onDisappear { update(nil) }
+    }
+
+    private func update(_ target: String?) {
+        guard let session, !session.preview else { return }
+        session.creatorRepeat.update(owner: owner, song: target, playback: session.playback)
+    }
+}
+
 struct ReviewLyricPreview<Content: View>: View {
     let document: LyricDocument
     let submitted: LyricDocument?

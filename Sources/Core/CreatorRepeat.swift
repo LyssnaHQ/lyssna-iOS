@@ -6,6 +6,7 @@ import Observation
 
     private static let recoveryKey = "Lyssna.creator.restoreRepeat"
     private weak var playback: Playback?
+    private var requests = [UUID: String]()
     private var requestedSong: String?
     private var attemptedSong: String?
     private var previous: Mode?
@@ -16,17 +17,19 @@ import Observation
     private var expiration: Task<Void, Never>?
     private(set) var unavailable = false
 
-    func update(song: String?, playback: Playback) {
-        if requestedSong != song {
-            requestedSong = song
-            attemptedSong = nil
-            unavailable = false
-        }
+    func update(owner: UUID, song: String?, playback: Playback) {
+        requests[owner] = song
         receive(playback)
     }
 
     func receive(_ playback: Playback) {
         self.playback = playback
+        let target: String? = playback.song.flatMap { requests.values.contains($0.uri) ? $0.uri : nil }
+        if requestedSong != target {
+            requestedSong = target
+            attemptedSong = nil
+            unavailable = false
+        }
         guard let song = playback.song, !playback.narrating, let options = playback.hostOptions else { return }
         let now = ProcessInfo.processInfo.systemUptime
         if !recoveryChecked {

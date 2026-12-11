@@ -359,6 +359,7 @@ struct SubmissionDetailScreen: View {
     @State private var decisionDraft = SubmissionDecisionDraft()
     @State private var preview: LyricDocument?
     @State private var showingPreview = false
+    @State private var previewTrack: (submission: UUID, uri: String)?
     @State private var comparison: ReviewDiff?
     @State private var comparisonDocument: LyricDocument?
     @State private var showingComparison = false
@@ -537,6 +538,8 @@ struct SubmissionDetailScreen: View {
                     }
                     if let quote, insertQuote(quote, into: destination) { showingComparison = false }
                 }
+                .modifier(previewRepeat(for: comparisonDocument))
+                .task(id: submission.id) { await resolvePreviewTrack(for: comparisonDocument) }
             }
         }
         .sheet(item: $editing) { draft in
@@ -955,6 +958,28 @@ struct SubmissionDetailScreen: View {
             }
         }
         .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
+        .modifier(previewRepeat(for: document))
+        .task(id: submission.id) { await resolvePreviewTrack(for: document) }
+    }
+
+    private func previewRepeat(for document: LyricDocument) -> CreatorRepeatRequest {
+        let uri = previewTrackURI(for: document)
+            ?? (previewTrack?.submission == submission.id ? previewTrack?.uri : nil)
+        return CreatorRepeatRequest(session: session, song: uri)
+    }
+
+    private func previewTrackURI(for document: LyricDocument) -> String? {
+        document.spotifyURI?.spotifyTrackURI ?? submission.proposedLinks?.lazy
+            .filter { $0.platform == "spotify" }.compactMap { $0.externalID.spotifyTrackURI }.first
+    }
+
+    private func resolvePreviewTrack(for document: LyricDocument) async {
+        guard session != nil, previewTrackURI(for: document) == nil, previewTrack?.submission != submission.id,
+              let account else { return }
+        let item = submission
+        if let uri = try? await service.reviewTrackURI(for: item, account: account), !Task.isCancelled {
+            previewTrack = (item.id, uri)
+        }
     }
 
     private func readLyrics() {

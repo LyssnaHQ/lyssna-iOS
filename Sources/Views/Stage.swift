@@ -216,6 +216,7 @@ private struct StageView: View {
     @State private var spectrumSurface = LyricSpectrumSurface()
     @State private var keyboardMode: StageMode?
     @State private var leavingFullscreen = false
+    @AppStorage("Lyssna.creator.repeatSong") private var repeatWhileEditing = true
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
@@ -233,6 +234,11 @@ private struct StageView: View {
     }
     private var showControls: Bool { !hidesIdleControls || controlsVisible }
     private var usesGravity: Bool { settings.effects.contains(.gravity) && !reduceMotion && !voiceOver }
+    private var reviewRepeatTarget: String? {
+        guard case .ready = session.state, let song, canUseShortcuts, !leavingFullscreen else { return nil }
+        let showsDraft = session.stageDraft?.songURI == song.uri && session.stageDraft?.showingDraft == true
+        return session.reviewingLyrics(settings) || (showsDraft && repeatWhileEditing) ? song.uri : nil
+    }
     private var displayedLyrics: LyssnaSession.DisplayedLyrics? {
         session.displayedLyrics(settings, useGravityTiming: usesGravity && mode != .floating)
     }
@@ -321,6 +327,7 @@ private struct StageView: View {
             }
         }
         .foregroundStyle(LyssnaColor.paper)
+        .modifier(CreatorRepeatRequest(session: session, song: reviewRepeatTarget))
         .background {
             if canUseShortcuts, !leavingFullscreen {
                 if settings.fullscreenKeyboardShortcut, quickMenu == nil, prompt == nil {
