@@ -121,6 +121,28 @@ final class LyssnaSpotifyBridge: NSObject {
         }
     }
 
+    @objc(openFullscreenFromHardwareKey)
+    static func openFullscreenFromHardwareKey() -> Bool {
+        guard session.preferences.values.fullscreenKeyboardShortcut, session.playback.song != nil else { return false }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .filter { $0.isKeyWindow && $0.windowLevel == .normal }
+        guard windows.count == 1, let window = windows.first,
+              modals.object(forKey: window)?.presentingViewController == nil,
+              let presenter = visiblePresenter(in: window),
+              !(presenter is UIAlertController), presenter.modalPresentationStyle != .popover,
+              !presenter.isBeingDismissed, !presenter.isBeingPresented else { return false }
+        var views = [window as UIView]
+        while let view = views.popLast() {
+            if view.isFirstResponder && view is any UITextInput { return false }
+            views.append(contentsOf: view.subviews)
+        }
+        present(settings: false, in: window, origin: presenter, modeOverride: .stage)
+        return true
+    }
+
     @objc(openRandomPlaylist:inWindow:)
     static func openRandomPlaylist(_ uri: String, in window: UIWindow?) {
         presentPlaylistOrder(uri, localTrack: nil, in: window)

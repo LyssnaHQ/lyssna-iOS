@@ -381,6 +381,8 @@ struct SettingsScreen: View {
                         ForEach(StageVolumePosition.allCases) { Text($0.title).tag($0) }
                     }
                 }
+                settingToggle("fullscreen_remember_state", "Remember fullscreen mode", isOn: $preferences.values.rememberFullscreenMode)
+                settingToggle("fullscreen_f_shortcut", "Press F for fullscreen", isOn: $preferences.values.fullscreenKeyboardShortcut)
                 settingToggle("glass_seek", "Glass seek bar", isOn: $preferences.values.glassSeekBar)
                 settingToggle("reduce_motion", "Reduce lyric motion", isOn: $preferences.values.reduceLyricMotion)
                 setting("lyrics_background_brightness", "Background brightness") {

@@ -25,6 +25,7 @@
 + (void)receiveArtwork:(UIImage *)image source:(NSString *)source;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
++ (BOOL)openFullscreenFromHardwareKey;
 + (void)openRandomPlaylist:(NSString *)uri inWindow:(UIWindow *)window;
 + (void)openLocalPlaylistTrack:(NSString *)track inPlaylist:(NSString *)playlist;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
@@ -2281,6 +2282,23 @@ static void hookArtworkColors(void) {
     if (!installMethod(cls, selector, "v@:@@@@", replacement, &original)) imp_removeBlock(replacement);
 }
 
+static void hookFullscreenKeyboard(void) {
+    SEL selector = @selector(sendEvent:);
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(UIApplication *application, UIEvent *event) {
+        if ([NSThread isMainThread] && event.type == UIEventTypePresses && [event isKindOfClass:UIPressesEvent.class]) {
+            NSSet<UIPress *> *presses = ((UIPressesEvent *)event).allPresses;
+            UIPress *press = presses.count == 1 ? presses.anyObject : nil;
+            UIKey *key = press.key;
+            if (press.phase == UIPressPhaseBegan && key && !(key.modifierFlags & ~UIKeyModifierAlphaShift) &&
+                [key.charactersIgnoringModifiers.lowercaseString isEqualToString:@"f"] &&
+                [LyssnaSpotifyBridge openFullscreenFromHardwareKey]) return;
+        }
+        ((void (*)(id, SEL, UIEvent *))original)(application, selector, event);
+    });
+    if (!installMethod(UIApplication.class, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
+}
+
 __attribute__((constructor))
 static void installLyssna(void) {
     @autoreleasepool {
@@ -2294,6 +2312,7 @@ static void installLyssna(void) {
         usesStateRestrictions = [spotifyVersion isEqual:@"9.2.4"] && [spotifyBuild isEqual:@"920402656"];
         if (!previousHost && !usesStateRestrictions) return;
         hookStartupBranding();
+        hookFullscreenKeyboard();
         hookPlaylistReader();
         if (usesStateRestrictions) hookArtworkColors();
         if (usesStateRestrictions) {

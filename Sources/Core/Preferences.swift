@@ -68,6 +68,8 @@ struct LyssnaSettings: Codable, Equatable {
     var toolbarAtBottom = false
     var yearPosition: StageYearPosition = .left
     var cinemaControls: CinemaControlVisibility = .none
+    var rememberFullscreenMode = false
+    var fullscreenKeyboardShortcut = false
     var volumePosition: StageVolumePosition = .off
     var animationFrameRate = 60
     var showLyricCacheButton = true
@@ -213,6 +215,8 @@ struct LyssnaSettings: Codable, Equatable {
         toolbarAtBottom = value(.toolbarAtBottom, toolbarAtBottom)
         yearPosition = value(.yearPosition, yearPosition)
         cinemaControls = value(.cinemaControls, cinemaControls)
+        rememberFullscreenMode = value(.rememberFullscreenMode, rememberFullscreenMode)
+        fullscreenKeyboardShortcut = value(.fullscreenKeyboardShortcut, fullscreenKeyboardShortcut)
         volumePosition = value(.volumePosition, volumePosition)
         animationFrameRate = value(.animationFrameRate, animationFrameRate)
         showLyricCacheButton = value(.showLyricCacheButton, showLyricCacheButton)
@@ -326,6 +330,7 @@ final class LyssnaPreferences: ObservableObject {
     static var hasSavedPreferences: Bool { UserDefaults.standard.data(forKey: key) != nil }
     static let settingsPageKey = "Lyssna.settings.lastPage"
     static let settingsScrollKey = "Lyssna.settings.scrollPositions"
+    static let fullscreenModeKey = "Lyssna.stage.lastFullscreenMode"
     static let playbackLyricsButtonKey = "Lyssna.playbar.lyrics"
     static let playbackCinemaKey = "Lyssna.playbar.cinema"
     static let playbackCreatorKey = "Lyssna.playbar.creator"
@@ -355,7 +360,7 @@ final class LyssnaPreferences: ObservableObject {
         var fresh = LyssnaSettings()
         if keepingPresets { fresh.motionPresets = values.motionPresets }
         values = fresh
-        for key in [Self.settingsPageKey, Self.settingsScrollKey, Self.playbackLyricsButtonKey, Self.playbackCinemaKey, Self.playbackCreatorKey,
+        for key in [Self.settingsPageKey, Self.settingsScrollKey, Self.fullscreenModeKey, Self.playbackLyricsButtonKey, Self.playbackCinemaKey, Self.playbackCreatorKey,
                     ConnectPreferences.nameKey, ConnectPreferences.airPlayKey, ConnectPreferences.pickerKey] {
             defaults.removeObject(forKey: key)
         }
@@ -442,6 +447,8 @@ enum DesktopPreferences {
             "lyrics_toolbar_bottom": settings.toolbarAtBottom,
             "lyrics_year_position": settings.yearPosition.rawValue,
             "fullscreen_always_show": settings.cinemaControls.rawValue,
+            "fullscreen_remember_state": settings.rememberFullscreenMode,
+            "fullscreen_f_shortcut": settings.fullscreenKeyboardShortcut,
             "fullscreen_volume": settings.volumePosition.rawValue,
             "animation_fps_cap_enabled": settings.animationFrameRate < 60,
             "animation_fps_cap": settings.animationFrameRate,
@@ -616,6 +623,8 @@ enum DesktopPreferences {
         if let raw = values["fullscreen_always_show"] as? String, let controls = CinemaControlVisibility(rawValue: raw) {
             settings.cinemaControls = controls
         }
+        if let remember = values["fullscreen_remember_state"] as? Bool { settings.rememberFullscreenMode = remember }
+        if let shortcut = values["fullscreen_f_shortcut"] as? Bool { settings.fullscreenKeyboardShortcut = shortcut }
         if let raw = values["fullscreen_volume"] as? String, let position = StageVolumePosition(rawValue: raw) {
             settings.volumePosition = position
         }

@@ -298,6 +298,7 @@ enum StageMode: String, CaseIterable, Codable, Identifiable {
     case stage, cinema, sidebar, floating
 
     var id: Self { self }
+    var isFullscreen: Bool { self == .stage || self == .cinema }
 
     var title: String {
         switch self {

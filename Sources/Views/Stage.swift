@@ -48,7 +48,7 @@ struct LyssnaRoot: View {
             case .lyrics:
                 StageView(session: session, preferences: preferences, show: { sheet = $0 }, close: onClose,
                           float: onFloat, modeOverride: modeOverride, opensSongTiming: opensSongTiming,
-                          hostActions: hostActions, unreadNotifications: notificationBadge?.unread)
+                              hostActions: hostActions, unreadNotifications: notificationBadge?.unread, canUseShortcuts: sheet == nil)
                     .sheet(item: $sheet) { sheet in
                         switch sheet {
                         case .settings: SettingsScreen(session: session)
@@ -198,12 +198,14 @@ private struct StageView: View {
     var opensSongTiming = false
     var hostActions: [HostAction: () -> Void] = [:]
     var unreadNotifications: Int?
+    var canUseShortcuts: Bool
 
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.supportsMultipleWindows) private var separateWindow
     @Environment(\.openWindow) private var openWindow
     @AppStorage(ConnectPreferences.pickerKey) private var useSpotifyDevicePicker = false
+    @AppStorage(LyssnaPreferences.fullscreenModeKey) private var lastFullscreenMode = ""
     @State private var dragOffset = CGSize.zero
     @State private var translation: LyricTranslationRequest?
     @State private var translationNotice: String?
@@ -212,10 +214,17 @@ private struct StageView: View {
     @State private var controlsVisible = true
     @State private var lastInteraction = 0
     @State private var spectrumSurface = LyricSpectrumSurface()
+    @State private var keyboardMode: StageMode?
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
-    private var mode: StageMode { modeOverride ?? settings.mode }
+    private var mode: StageMode {
+        if let modeOverride { return modeOverride }
+        if let keyboardMode { return keyboardMode }
+        if settings.rememberFullscreenMode, settings.mode.isFullscreen,
+           let remembered = StageMode(rawValue: lastFullscreenMode), remembered.isFullscreen { return remembered }
+        return settings.mode
+    }
     private var song: Song? { session.playback.song }
 
     private var hidesIdleControls: Bool {
@@ -305,6 +314,23 @@ private struct StageView: View {
             }
         }
         .foregroundStyle(LyssnaColor.paper)
+        .background {
+            if settings.fullscreenKeyboardShortcut, canUseShortcuts, quickMenu == nil, prompt == nil {
+                Button("Toggle fullscreen lyrics", action: toggleFullscreenShortcut)
+                    .keyboardShortcut("f", modifiers: [])
+                    .opacity(0)
+                    .accessibilityHidden(true)
+            }
+        }
+        .onChange(of: mode, initial: true) { _, layout in rememberFullscreen(layout) }
+        .onChange(of: settings.mode) { _, layout in
+            keyboardMode = nil
+            if modeOverride == nil { rememberFullscreen(layout) }
+        }
+        .onChange(of: settings.rememberFullscreenMode) { _, enabled in
+            if enabled { rememberFullscreen(mode) }
+            else { lastFullscreenMode = "" }
+        }
         .modifier(LyricTranslationModifier(request: translation, completed: finishTranslation))
         .onChange(of: song?.uri) { _, _ in
             translation = nil
@@ -339,6 +365,16 @@ private struct StageView: View {
     private func revealControls() {
         controlsVisible = true
         if mode == .cinema { lastInteraction &+= 1 }
+    }
+
+    private func rememberFullscreen(_ layout: StageMode) {
+        guard settings.rememberFullscreenMode, layout.isFullscreen, lastFullscreenMode != layout.rawValue else { return }
+        lastFullscreenMode = layout.rawValue
+    }
+
+    private func toggleFullscreenShortcut() {
+        if mode.isFullscreen, let close { close() }
+        else { keyboardMode = mode.isFullscreen ? .sidebar : .stage }
     }
 
     private func header(wide: Bool) -> some View {
@@ -482,7 +518,11 @@ private struct StageView: View {
                 ForEach(StageMode.allCases) { layout in
                     menuRow(layout.title, layout.icon, selected: mode == layout) {
                         if layout == .floating, let float { float() }
-                        else { preferences.values.mode = layout }
+                        else {
+                            keyboardMode = nil
+                            preferences.values.mode = layout
+                            rememberFullscreen(layout)
+                        }
                     }
                 }
                 if session.preview && separateWindow {
