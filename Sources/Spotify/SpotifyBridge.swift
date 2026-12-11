@@ -126,6 +126,11 @@ final class LyssnaSpotifyBridge: NSObject {
         }
     }
 
+    @objc(receiveHardwareKeyboardEvent:)
+    static func receiveHardwareKeyboardEvent(_ event: UIPressesEvent) {
+        CreatorKeyClock.receive(event)
+    }
+
     @objc(openFullscreenFromHardwareKey)
     static func openFullscreenFromHardwareKey() -> Bool {
         guard session.preferences.values.fullscreenKeyboardShortcut, session.playback.song != nil else { return false }

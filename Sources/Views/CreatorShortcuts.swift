@@ -1,6 +1,51 @@
 import SwiftUI
 import UIKit
 
+@MainActor enum CreatorKeyClock {
+    private struct Press {
+        let key: String
+        let unmodified: String
+        let released: Bool
+        let uptime: TimeInterval
+    }
+
+    private static var presses = [Press]()
+    private static var owner: UUID?
+
+    static func setFocused(_ focused: Bool, owner id: UUID) {
+        if focused {
+            if owner != id { presses.removeAll() }
+            owner = id
+        } else if owner == id {
+            presses.removeAll()
+            owner = nil
+        }
+    }
+
+    static func receive(_ event: UIPressesEvent) {
+        guard owner != nil else { return }
+        presses = event.allPresses.compactMap { press in
+            guard press.phase == .began || press.phase == .ended, let key = press.key else { return nil }
+            let unmodified = key.charactersIgnoringModifiers.lowercased()
+            guard CreatorShortcut.keys.contains(unmodified) else { return nil }
+            return Press(key: key.characters.lowercased(), unmodified: unmodified,
+                         released: press.phase == .ended, uptime: press.timestamp)
+        }
+    }
+
+    static func take(_ press: KeyPress, owner id: UUID) -> (key: String, uptime: TimeInterval)? {
+        guard owner == id else { return nil }
+        let characters = press.characters.lowercased()
+        let now = ProcessInfo.processInfo.systemUptime
+        guard let index = presses.firstIndex(where: {
+            $0.released == (press.phase == .up) && ($0.key == characters || $0.unmodified == characters) &&
+                (0...1).contains(now - $0.uptime)
+        }) else { return nil }
+        let stamp = presses.remove(at: index)
+        return (stamp.unmodified, stamp.uptime)
+    }
+}
+
 enum CreatorShortcut: String, CaseIterable, Identifiable {
     case start, next, end, clear
     case previous, following, lineUp, lineDown, jumpBack, jumpForward, replay
@@ -56,7 +101,9 @@ enum CreatorShortcut: String, CaseIterable, Identifiable {
         return values.count == allCases.count && values.isSubset(of: keys) ? bindings : defaults
     }
 
-    static func action(for press: KeyPress, bindings: [Self: String]) -> Self? {
+    var marksTiming: Bool { self == .start || self == .next || self == .end }
+
+    static func action(for press: KeyPress, key: String?, bindings: [Self: String]) -> Self? {
         guard press.modifiers.intersection([.command, .control, .option]).isEmpty else { return nil }
         switch press.key {
         case .leftArrow: return .previous
@@ -64,7 +111,7 @@ enum CreatorShortcut: String, CaseIterable, Identifiable {
         case .upArrow: return .lineUp
         case .downArrow: return .lineDown
         case .delete, .deleteForward: return .clear
-        default: return bindings.first { $0.value == press.characters.lowercased() }?.key
+        default: return bindings.first { $0.value == (key ?? press.characters.lowercased()) }?.key
         }
     }
 }

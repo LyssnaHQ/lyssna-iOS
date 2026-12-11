@@ -71,6 +71,9 @@ struct CreatorScreen: View {
     @State private var calibratingTapOffset = false
     @State private var showShortcuts = false
     @FocusState private var keyboardTiming: Bool
+    @State private var keyboardClockOwner = UUID()
+    @State private var heldTimingKeys = Set<CreatorShortcut>()
+    @State private var warnedMissingTimingPress = false
     @State private var scrub: Double?
     @State private var showTextEditor = false
     @State private var pastedLyrics = ""
@@ -308,10 +311,22 @@ struct CreatorScreen: View {
         return song.map { session.autoCapture.liveFrames(for: $0.uri) } ?? []
     }
 
-    private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true) -> TimeInterval {
-        let rate = useLocalAudio ? Double(audio.rate) : session.playback.rate
+    private func timingMarkPosition(at uptime: TimeInterval? = nil) -> TimeInterval {
+        let sample: (time: TimeInterval, rate: Double)
+        if let uptime, useLocalAudio {
+            let local = audio.timingPosition(at: uptime)
+            sample = (audioOffset + local.time, local.rate)
+        } else if let uptime, matchesHost {
+            sample = (session.playback.timingPosition(at: uptime), session.playback.rate)
+        } else {
+            sample = (elapsed, live ? (useLocalAudio ? Double(audio.rate) : session.playback.rate) : 0)
+        }
         let correction = Double(min(2_000, max(-2_000, tapOffset))) / 1_000
-        let position = max(0, elapsed + correction * (live ? rate : 0))
+        return max(0, sample.time + correction * sample.rate)
+    }
+
+    private func markedLyricTime(_ boundary: Boundary, assisted: Bool = true, position input: TimeInterval? = nil) -> TimeInterval {
+        let position = input ?? timingMarkPosition()
         guard assisted else { return max(0, position - document.offset) }
         switch timingMode {
         case .beat:
@@ -1698,7 +1713,12 @@ struct CreatorScreen: View {
                 .focusable()
                 .focused($keyboardTiming)
                 .onTapGesture { keyboardTiming = true }
-                .onKeyPress(phases: [.down, .repeat], action: handleShortcut)
+                .onKeyPress(phases: [.down, .repeat, .up], action: handleShortcut)
+                .onChange(of: keyboardTiming, initial: true) { _, focused in
+                    heldTimingKeys.removeAll()
+                    CreatorKeyClock.setFocused(focused, owner: keyboardClockOwner)
+                }
+                .onDisappear { CreatorKeyClock.setFocused(false, owner: keyboardClockOwner) }
                 .accessibilityAddTraits(.isButton)
                 .accessibilityAction { keyboardTiming = true }
             Spacer()
@@ -1710,6 +1730,13 @@ struct CreatorScreen: View {
 
     private func handleShortcut(_ press: KeyPress) -> KeyPress.Result {
         guard keyboardTiming, !showActions else { return .ignored }
+        let native = CreatorKeyClock.take(press, owner: keyboardClockOwner)
+        let action = CreatorShortcut.action(for: press, key: native?.key, bindings: CreatorShortcut.bindings(shortcutData))
+        if let action, action.marksTiming {
+            handleTimingShortcut(action, press: press, uptime: native?.uptime)
+            return .handled
+        }
+        guard press.phase != .up else { return .ignored }
         if press.phase == .down, press.modifiers == .command {
             switch press.key.character.lowercased() {
             case "c": copyLines(); return .handled
@@ -1727,9 +1754,7 @@ struct CreatorScreen: View {
             if press.phase == .down, canControl { togglePlayback() }
             return .handled
         }
-        guard let action = CreatorShortcut.action(for: press, bindings: CreatorShortcut.bindings(shortcutData)) else {
-            return .ignored
-        }
+        guard let action else { return .ignored }
         switch action {
         case .lineUp, .lineDown:
             guard !document.lines.isEmpty else { break }
@@ -1768,20 +1793,34 @@ struct CreatorScreen: View {
             }
         case .clear:
             if let word, press.phase == .down { clearWordTimes(line.id, index: word) }
-        case .start, .end, .next:
-            guard canMark, press.phase == .down else { return }
-            let boundary: Boundary = action == .start ? .start : .end
-            let assisted = !press.modifiers.contains(.shift)
-            guard let word else {
-                editLineTime(line.id, boundary, value: markedLyricTime(boundary, assisted: assisted))
-                if action == .next, document.lines.indices.contains(row + 1) { select(document.lines[row + 1]) }
-                return
-            }
-            let raw = markedLyricTime(boundary, assisted: false)
-            let target = keyboardTimingPiece(row: row, word: word, at: raw)
-            markSelectedPiece(row: target.row, word: target.word, boundary: boundary, advance: action == .next, assisted: assisted)
         default: break
         }
+    }
+
+    private func handleTimingShortcut(_ action: CreatorShortcut, press: KeyPress, uptime: TimeInterval?) {
+        if press.phase == .up {
+            let missed = heldTimingKeys.remove(action) == nil
+            guard missed, canMark, selectedIndex != nil, !warnedMissingTimingPress else { return }
+            warnedMissingTimingPress = true
+            notice = "Creator missed the timing key press. You can rebind it in Creator Shortcuts."
+            return
+        }
+        guard press.phase == .down else { return }
+        heldTimingKeys.insert(action)
+        guard canMark, let row = selectedIndex else { return }
+        let boundary: Boundary = action == .start ? .start : .end
+        let assisted = !press.modifiers.contains(.shift)
+        let position = timingMarkPosition(at: uptime)
+        let line = document.lines[row]
+        guard let word = selectedWord, line.words.indices.contains(word) else {
+            editLineTime(line.id, boundary, value: markedLyricTime(boundary, assisted: assisted, position: position))
+            if action == .next, document.lines.indices.contains(row + 1) { select(document.lines[row + 1]) }
+            return
+        }
+        let raw = markedLyricTime(boundary, assisted: false, position: position)
+        let target = keyboardTimingPiece(row: row, word: word, at: raw)
+        markSelectedPiece(row: target.row, word: target.word, boundary: boundary, advance: action == .next,
+                          assisted: assisted, position: position)
     }
 
     private func keyboardTimingPiece(row: Int, word: Int, at time: TimeInterval) -> (row: Int, word: Int) {
@@ -1814,12 +1853,13 @@ struct CreatorScreen: View {
         return nil
     }
 
-    private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool) {
+    private func markSelectedPiece(row: Int, word: Int, boundary: Boundary, advance: Bool, assisted: Bool,
+                                   position: TimeInterval) {
         let line = document.lines[row]
         let manual = manualTimingPiece == .init(line: line.id, word: word)
         var words = line.words
         let edge: Boundary = advance && !words[word].hasOnset ? .start : boundary
-        let time = markedPieceTime(edge, row: row, word: word, assisted: assisted)
+        let time = markedPieceTime(edge, row: row, word: word, assisted: assisted, position: position)
         guard setBoundary(edge, at: time, index: word, words: &words, exact: true) else {
             logTimingMark(edge, row: row, word: word, at: time, input: "keyboard", applied: false)
             notice = "Move the playhead between the neighboring piece times."
@@ -2927,8 +2967,9 @@ struct CreatorScreen: View {
         words.firstIndex(where: \.awaitsEnd) ?? words.firstIndex { !$0.hasTiming }
     }
 
-    private func markedPieceTime(_ boundary: Boundary, row: Int, word: Int, assisted: Bool = true) -> TimeInterval {
-        let time = markedLyricTime(boundary, assisted: assisted)
+    private func markedPieceTime(_ boundary: Boundary, row: Int, word: Int, assisted: Bool = true,
+                                 position: TimeInterval? = nil) -> TimeInterval {
+        let time = markedLyricTime(boundary, assisted: assisted, position: position)
         guard boundary == .start, assisted, predictAfterPause,
               !(timingMode == .beat && editorBeat != nil),
               !(timingMode == .spectrum && (useLocalAudio || hasLiveRecording)) else { return time }

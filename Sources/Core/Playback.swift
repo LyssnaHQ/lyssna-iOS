@@ -92,6 +92,11 @@ enum HostAction: String {
         limit(position + max(0, now - anchor) * rate)
     }
 
+    func timingPosition(at uptime: TimeInterval) -> TimeInterval {
+        let timestamp = max(pendingSeek ?? uptime, uptime)
+        return limit(position + (timestamp - anchor) * rate)
+    }
+
     func receive(_ song: Song?, time: TimeInterval, rate: Double, queue: [Song] = [],
                  narrating: Bool = false, djActive: Bool = false, canJumpDJ: Bool = false, playbackID: String? = nil,
                  hostOptions: HostPlaybackOptions? = nil, playlistURI: String? = nil, djPromptSession: String? = nil) {

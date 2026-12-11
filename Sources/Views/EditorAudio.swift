@@ -13,6 +13,7 @@ import SwiftUI
     private var timingFile: AVAudioFile?
     private var analysis: Task<AudioAnalysis?, Never>?
     private var preview: Preview?
+    private var lastAudition: (clip: ClosedRange<TimeInterval>, endedAt: TimeInterval, rate: Double)?
 
     private struct Preview {
         let id: UUID
@@ -33,6 +34,28 @@ import SwiftUI
             return min(preview.range.upperBound, preview.range.lowerBound + max(0, Double(samples.sampleTime)) / samples.sampleRate)
         }
         return player?.currentTime ?? 0
+    }
+
+    func timingPosition(at uptime: TimeInterval) -> (time: TimeInterval, rate: Double) {
+        let speed = Double(rate)
+        if let preview {
+            guard let render = preview.node.lastRenderTime,
+                  let samples = preview.node.playerTime(forNodeTime: render), samples.sampleRate > 0 else {
+                return (preview.range.lowerBound, speed)
+            }
+            let played = Double(samples.sampleTime) / samples.sampleRate
+            let fromRender = render.isHostTimeValid ? uptime - AVAudioTime.seconds(forHostTime: render.hostTime) : 0
+            let point = preview.range.lowerBound + played + fromRender * speed
+            return (min(preview.range.upperBound, max(preview.range.lowerBound, point)), speed)
+        }
+        let now = ProcessInfo.processInfo.systemUptime
+        if let last = lastAudition, (0...1).contains(last.endedAt - uptime) {
+            let point = last.clip.upperBound - (last.endedAt - uptime) * last.rate
+            return (max(last.clip.lowerBound, point), last.rate)
+        }
+        let position = elapsed
+        guard playing else { return (position, 0) }
+        return (max(0, position - max(0, now - uptime) * speed), speed)
     }
     var loaded: Bool { player != nil }
     var previewing: Bool { preview?.audition == true }
@@ -85,6 +108,7 @@ import SwiftUI
     }
 
     func toggle() {
+        lastAudition = nil
         if preview != nil { stopPreview(); return }
         guard let player else { return }
         if player.isPlaying { player.pause(); playing = false }
@@ -92,12 +116,14 @@ import SwiftUI
     }
 
     func pause() {
+        lastAudition = nil
         stopPreview()
         player?.pause()
         playing = false
     }
 
     func seek(_ seconds: TimeInterval) {
+        lastAudition = nil
         let resume = preview != nil && !previewing
         stopPreview()
         player?.currentTime = min(max(seconds, 0), duration)
@@ -105,6 +131,7 @@ import SwiftUI
     }
 
     func close() {
+        lastAudition = nil
         stopPreview()
         player?.stop()
         player = nil
@@ -179,6 +206,9 @@ import SwiftUI
         node.scheduleSegment(file, startingFrame: start, frameCount: count, at: nil, completionCallbackType: .dataPlayedBack) { [weak self] _ in
             Task { @MainActor in
                 guard let self, self.preview?.id == id else { return }
+                if audition {
+                    self.lastAudition = (clip, ProcessInfo.processInfo.systemUptime, Double(self.rate))
+                }
                 self.stopPreview(position: clip.upperBound)
                 if !audition, self.repeats {
                     self.player?.currentTime = 0
