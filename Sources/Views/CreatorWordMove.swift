@@ -1,10 +1,21 @@
 import SwiftUI
 
 enum CreatorWordMove {
-    struct Selection: Identifiable {
-        let line: UUID
-        let range: Range<Int>
-        var id: UUID { line }
+    struct Request: Identifiable {
+        struct Source {
+            let line: LyricLine
+            let indices: IndexSet
+        }
+
+        let id = UUID()
+        let sources: [Source]
+        var count: Int { sources.reduce(0) { $0 + $1.indices.count } }
+
+        func blocksInsertion(in line: UUID, before index: Int) -> Bool {
+            guard let picked = sources.first(where: { $0.line.id == line })?.indices else { return false }
+            if picked.contains(index) { return true }
+            return sources.count == 1 && picked.rangeView.count == 1 && picked.last.map { $0 + 1 == index } == true
+        }
     }
 
     static func pieces(in line: LyricLine) -> [LyricWord] {
@@ -17,8 +28,7 @@ enum CreatorWordMove {
 
 struct CreatorWordMoveScreen: View {
     let lines: [LyricLine]
-    let source: UUID
-    let range: Range<Int>
+    let request: CreatorWordMove.Request
     let apply: (LyricLine, Int) -> String?
     @Environment(\.dismiss) private var dismiss
     @State private var query = ""
@@ -42,7 +52,7 @@ struct CreatorWordMoveScreen: View {
                 }
             }
             .searchable(text: $query, prompt: "Find destination")
-            .navigationTitle(range.count == 1 ? "Move Word" : "Move Pieces")
+            .navigationTitle(request.count == 1 ? "Move Word" : "Move Pieces")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
@@ -77,6 +87,6 @@ struct CreatorWordMoveScreen: View {
                 dismiss()
             }
         }
-        .disabled(line.id == source && (range.lowerBound...range.upperBound).contains(index))
+        .disabled(request.blocksInsertion(in: line.id, before: index))
     }
 }
