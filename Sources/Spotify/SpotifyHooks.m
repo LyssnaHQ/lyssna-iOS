@@ -22,6 +22,7 @@
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
 + (void)openRandomPlaylist:(NSString *)uri inWindow:(UIWindow *)window;
++ (void)openLocalPlaylistTrack:(NSString *)track inPlaylist:(NSString *)playlist;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
@@ -1729,8 +1730,7 @@ static id shareSheet(__attribute__((ns_consumed)) id object, SEL selector, NSArr
 typedef id (*NativeCopyActionInitializer)(__attribute__((ns_consumed)) id, SEL, NSString *, id, id, id,
                                          id (^)(void), BOOL, id) __attribute__((ns_returns_retained));
 
-static void appendNativeCopyAction(NSMutableArray *actions, NSString *title, NSString *value) {
-    if (!value.length) return;
+static void appendNativeTrackAction(NSMutableArray *actions, NSString *title, dispatch_block_t perform) {
     id object = [NSClassFromString(@"SPTShowEntityContextMenuAction") alloc];
     SEL selector = NSSelectorFromString(@"initWithTitle:icon:iconColor:accessoryIcon:action:dismissContextMenuBeforePerformingAction:logUBIBlock:");
     IMP initialize = checkedImplementation(object, selector, "@@:@@@@@B@");
@@ -1738,13 +1738,17 @@ static void appendNativeCopyAction(NSMutableArray *actions, NSString *title, NSS
     SEL completed = NSSelectorFromString(@"completedTask:");
     IMP complete = checkedImplementation(taskClass, completed, "@@:@");
     if (!initialize || !complete) return;
-    id (^copy)(void) = ^id{
-        if (NSThread.isMainThread) UIPasteboard.generalPasteboard.string = value;
-        else dispatch_async(dispatch_get_main_queue(), ^{ UIPasteboard.generalPasteboard.string = value; });
+    id (^actionBlock)(void) = ^id{
+        if (NSThread.isMainThread) perform();
+        else dispatch_async(dispatch_get_main_queue(), perform);
         return ((id (*)(id, SEL, id))complete)(taskClass, completed, nil);
     };
-    id action = ((NativeCopyActionInitializer)initialize)(object, selector, title, nil, nil, nil, copy, YES, nil);
+    id action = ((NativeCopyActionInitializer)initialize)(object, selector, title, nil, nil, nil, actionBlock, YES, nil);
     if (action) [actions addObject:action];
+}
+
+static void appendNativeCopyAction(NSMutableArray *actions, NSString *title, NSString *value) {
+    if (value.length) appendNativeTrackAction(actions, title, ^{ UIPasteboard.generalPasteboard.string = value; });
 }
 
 static NSArray *unavailableTrackCopyActions(NSArray *existing, id trackURI, NSString *title, id metadata, id artists) {
@@ -1772,15 +1776,38 @@ static NSArray *unavailableTrackCopyActions(NSArray *existing, id trackURI, NSSt
     return actions.count > existing.count ? actions : existing;
 }
 
-static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id contextURI, id formatType) {
-    if (![metadata isKindOfClass:NSDictionary.class] ||
-        (metadataTitle && ![metadataTitle isKindOfClass:NSString.class])) return metadataTitle;
+static NSString *trackMenuPlaylist(id viewURI, id contextURI) {
     NSString *view = stringValue(viewURI);
     NSString *context = stringValue(contextURI);
     BOOL viewPlaylist = validPlaylistURI(view);
     BOOL contextPlaylist = validPlaylistURI(context);
-    if (viewPlaylist && contextPlaylist && ![view isEqualToString:context]) return metadataTitle;
-    NSString *playlist = contextPlaylist ? context : (viewPlaylist ? view : nil);
+    if (viewPlaylist && contextPlaylist && ![view isEqualToString:context]) return nil;
+    return contextPlaylist ? context : (viewPlaylist ? view : nil);
+}
+
+static NSArray *addLocalPlaylistAction(NSArray *existing, id trackURI, id metadata, id viewURI, id contextURI) {
+    if (existing && ![existing isKindOfClass:NSArray.class]) return existing;
+    NSString *track = stringValue(trackURI);
+    NSString *playlist = trackMenuPlaylist(viewURI, contextURI);
+    if (!playlist || ![track hasPrefix:@"spotify:track:"] || !validPlaylistTrackURI(track)) return existing;
+    if ([metadata isKindOfClass:NSDictionary.class]) {
+        NSDictionary *fields = metadata;
+        for (NSString *key in @[@"isBanned", @"is_banned", @"is19PlusOnly", @"is19PlusContent"]) {
+            id value = fields[key];
+            if ([value respondsToSelector:@selector(boolValue)] && [value boolValue]) return existing;
+        }
+    }
+    NSMutableArray *actions = [existing mutableCopy] ?: [NSMutableArray array];
+    appendNativeTrackAction(actions, @"Play verified local copy", ^{
+        [LyssnaSpotifyBridge openLocalPlaylistTrack:track inPlaylist:playlist];
+    });
+    return actions.count > existing.count ? actions : existing;
+}
+
+static id playlistListenMetadata(id metadata, id metadataTitle, id viewURI, id contextURI, id formatType) {
+    if (![metadata isKindOfClass:NSDictionary.class] ||
+        (metadataTitle && ![metadataTitle isKindOfClass:NSString.class])) return metadataTitle;
+    NSString *playlist = trackMenuPlaylist(viewURI, contextURI);
     if (!playlist) return metadataTitle;
 
     NSDictionary *track = metadata;
@@ -1816,7 +1843,10 @@ static void hookUnavailableTrackMenu(void) {
     IMP replacement = imp_implementationWithBlock(^id(id object, id uri, id title, id metadata, BOOL playable,
                                                        id image, id artists, id album, id albumURI, id viewURI,
                                                        id sourceURI, id metadataTitle, id log, id options, id actions) {
-        if (!playable) actions = unavailableTrackCopyActions(actions, uri, stringValue(title), metadata, artists);
+        if (!playable) {
+            actions = unavailableTrackCopyActions(actions, uri, stringValue(title), metadata, artists);
+            actions = addLocalPlaylistAction(actions, uri, metadata, viewURI, sourceURI);
+        }
         metadataTitle = playlistListenMetadata(metadata, metadataTitle, viewURI, sourceURI, nil);
         return ((TrackMenuFactory)original)(object, selector, uri, title, metadata, playable, image, artists, album,
                                             albumURI, viewURI, sourceURI, metadataTitle, log, options, actions);

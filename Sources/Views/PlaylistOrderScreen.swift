@@ -3,6 +3,7 @@ import SwiftUI
 struct PlaylistOrderScreen: View {
     let session: LyssnaSession
     var initialPlaylist: String? = nil
+    var initialLocalTrack: String? = nil
     var onClose: (() -> Void)? = nil
     @State private var address = ""
     @State private var source: String?
@@ -24,6 +25,11 @@ struct PlaylistOrderScreen: View {
 
     private var djPlaylist: String? {
         PlaylistTrack.playlistURI(address).flatMap { DJPlaylist.contains($0) ? $0 : nil }
+    }
+
+    private var pageTitle: String {
+        if initialLocalTrack != nil { return "Verified local copy" }
+        return initialPlaylist == nil ? "Playlist order" : "Random order"
     }
 
     var body: some View {
@@ -82,7 +88,7 @@ struct PlaylistOrderScreen: View {
                 }
             }
         }
-        .lyssnaPage(initialPlaylist == nil ? "Playlist order" : "Random order", close: onClose)
+        .lyssnaPage(pageTitle, close: onClose)
         .sheet(isPresented: $askingDJ) {
             if let djPlaylist { DJPromptScreen(playback: playback, playlist: djPlaylist) }
         }
@@ -103,7 +109,7 @@ struct PlaylistOrderScreen: View {
             guard address.isEmpty else { return }
             if let initialPlaylist {
                 address = initialPlaylist
-                load(initialPlaylist)
+                load(initialPlaylist, localTrack: initialLocalTrack)
             } else if let current = playback.playlistURI {
                 address = current
             }
@@ -123,7 +129,7 @@ struct PlaylistOrderScreen: View {
         .lyssnaNotice("Playlist order", message: $notice)
     }
 
-    private func load(_ value: String) {
+    private func load(_ value: String, localTrack: String? = nil) {
         guard loadID == nil, let uri = PlaylistTrack.playlistURI(value) else { return }
         let request = UUID()
         localCopy = nil
@@ -138,7 +144,15 @@ struct PlaylistOrderScreen: View {
             address = uri
             source = uri
             original = tracks
-            ordered = tracks.shuffled()
+            ordered = localTrack == nil ? tracks.shuffled() : tracks
+            if let localTrack {
+                let matches = tracks.indices.filter { tracks[$0].uri == localTrack }
+                if matches.count == 1, let index = matches.first {
+                    localCopy = CopyRequest(playlist: uri, index: index, order: tracks)
+                } else {
+                    notice = "Spotify didn’t return a unique playlist row for this track."
+                }
+            }
         }) != true {
             loadID = nil
             notice = "Spotify’s playlist reader is unavailable. Open a playlist in Spotify and try again."
@@ -177,6 +191,8 @@ struct PlaylistOrderScreen: View {
             order[request.index] = copy
             if playback.playPlaylist?(request.playlist, order, request.index) != true {
                 notice = "Spotify couldn’t start this order with the local copy."
+            } else if initialLocalTrack != nil {
+                onClose?()
             }
         } catch {
             if !Task.isCancelled, localCopy == request { notice = error.localizedDescription }

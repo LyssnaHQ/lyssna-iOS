@@ -102,13 +102,30 @@ final class LyssnaSpotifyBridge: NSObject {
 
     @objc(openRandomPlaylist:inWindow:)
     static func openRandomPlaylist(_ uri: String, in window: UIWindow?) {
+        presentPlaylistOrder(uri, localTrack: nil, in: window)
+    }
+
+    @objc(openLocalPlaylistTrack:inPlaylist:)
+    static func openLocalPlaylistTrack(_ track: String, inPlaylist playlist: String) {
+        guard track.spotifyCatalogLink(kind: "track") != nil, PlaylistTrack.playlistURI(playlist) != nil else { return }
+        let windows = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+            .filter { $0.activationState == .foregroundActive }
+            .flatMap(\.windows)
+            .filter(\.isKeyWindow)
+        guard windows.count == 1, let window = windows.first else { return }
+        presentPlaylistOrder(playlist, localTrack: track, in: window)
+    }
+
+    private static func presentPlaylistOrder(_ uri: String, localTrack: String?, in window: UIWindow?) {
         guard let window, let playlist = PlaylistTrack.playlistURI(uri),
               window.windowScene?.activationState == .foregroundActive,
               modals.object(forKey: window)?.presentingViewController == nil,
               let presenter = visiblePresenter(in: window),
               !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
         let relay = DismissRelay()
-        let root = PlaylistOrderScreen(session: session, initialPlaylist: playlist, onClose: { relay.dismiss() })
+        let root = PlaylistOrderScreen(session: session, initialPlaylist: playlist,
+                                       initialLocalTrack: localTrack, onClose: { relay.dismiss() })
             .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller
