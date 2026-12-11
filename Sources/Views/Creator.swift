@@ -22,6 +22,7 @@ struct CreatorScreen: View {
     @State private var selectingLines = false
     @State private var pickedLines: Set<UUID> = []
     @State private var batchTiming: BatchTiming?
+    @State private var showLineMove = false
     @State private var shiftMilliseconds = 0
     @State private var selectedWord: Int?
     @State private var wordText = ""
@@ -299,6 +300,12 @@ struct CreatorScreen: View {
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
         .sheet(item: $batchTiming) { operation in batchTimingSheet(operation) }
+        .sheet(isPresented: $showLineMove) {
+            CreatorLineMoveScreen(lines: document.lines, ids: lineActionIDs) { destination, carryHeadings, joinSection in
+                applyLineEdits(CreatorLineMove.move(document.lines, ids: lineActionIDs, before: destination,
+                                                    carryHeadings: carryHeadings, joinSection: joinSection))
+            }
+        }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
         .sheet(isPresented: $showSpectrumSettings) { CreatorSpectrumSettings() }
         .sheet(item: $editingPiece) { target in
@@ -485,6 +492,8 @@ struct CreatorScreen: View {
                     }
                     if !lineActionIDs.isEmpty {
                         Section("Selected lines") {
+                            Button("Move lines", systemImage: "arrow.up.arrow.down") { showLineMove = true }
+                                .disabled(lineActionIDs.count >= document.lines.count)
                             Button("Shift timing", systemImage: "clock.arrow.circlepath") {
                                 shiftMilliseconds = 0
                                 batchTiming = .shift
@@ -520,6 +529,9 @@ struct CreatorScreen: View {
                         .foregroundStyle(LyssnaSurface.muted)
                         .accessibilityHidden(true)
                         VStack(alignment: .leading, spacing: 3) {
+                            if let section = line.section, !section.isEmpty {
+                                Text(section).font(.caption.weight(.semibold)).foregroundStyle(LyssnaColor.accent)
+                            }
                             Text(line.text.isEmpty ? "Untitled line" : line.text).lineLimit(2).foregroundStyle(.primary)
                             if line.backing {
                                 Text("Backing vocal").font(.caption2).foregroundStyle(LyssnaSurface.muted)
@@ -548,6 +560,13 @@ struct CreatorScreen: View {
                 .listRowSeparator(.hidden)
                 .contextMenu {
                     Button("Copy line", systemImage: "doc.on.doc") { copyLines([line]) }
+                    if line.section != nil {
+                        Button("Select section", systemImage: "list.bullet.indent") {
+                            selectingLines = true
+                            let rest = document.lines.dropFirst(index + 1).prefix { $0.section == nil }
+                            pickedLines = Set([line.id] + rest.map(\.id))
+                        }
+                    }
                 }
             }
             .onDelete { offsets in
