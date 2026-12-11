@@ -1622,12 +1622,13 @@ struct CreatorScreen: View {
                         .onAppear { session.autoCapture.setSpectrumVisible(true) }
                         .onDisappear { session.autoCapture.setSpectrumVisible(false) }
                 } else if useLocalAudio, audio.loaded {
-                    CreatorAudioTimeline(audio: audio, position: time - audioOffset, offset: audioOffset,
+                    CreatorAudioTimeline(trackURI: song?.uri, audio: audio, position: time - audioOffset, offset: audioOffset,
                                          spectrumStyle: style, beat: editorBeat, subdivision: beatDivision,
                                          seek: canSeek ? { seek($0) } : nil, lanes: timingLanes,
                                          selection: selected.map { .init(line: $0, word: selectedWord) },
                                          lyricOffset: document.offset, selectSegment: selectTimingSegment,
                                          previewSegment: playTimingSegment, editSegment: editTimingSegment)
+                        .id(song?.uri)
                 }
                 if transportDuration > 0 {
                     StageSeekBar(value: min(max(time - audioOffset, 0), transportDuration), duration: transportDuration, enabled: canSeek,
