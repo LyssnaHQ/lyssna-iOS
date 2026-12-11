@@ -41,11 +41,11 @@ struct CreatorTake: Equatable, Identifiable {
     static func storage() -> [(song: Song?, take: CreatorTake)] {
         let folders = (try? FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: [.isDirectoryKey],
                          options: .skipsHiddenFiles)) ?? []
-        return folders.flatMap { folder -> [(Song?, CreatorTake)] in
+        return folders.flatMap { folder -> [(song: Song?, take: CreatorTake)] in
             guard (try? folder.resourceValues(forKeys: [.isDirectoryKey]).isDirectory) == true else { return [] }
             let data = try? Data(contentsOf: folder.appending(path: "Song.json"))
             let song = data.flatMap { try? JSONDecoder().decode(Song.self, from: $0) }
-            return takes(in: folder).map { (song, $0) }
+            return takes(in: folder).map { (song: song, take: $0) }
         }.sorted { $0.take.date > $1.take.date }
     }
 }
