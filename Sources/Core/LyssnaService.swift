@@ -99,7 +99,11 @@ actor LyssnaService {
         let stored = UserDefaults.standard.data(forKey: Self.configurationKey)
         let bundled = (try? LyssnaConfiguration.bundled().validated()) ?? LyssnaConfiguration()
         var resolved = stored.flatMap { try? JSONDecoder().decode(LyssnaConfiguration.self, from: $0) } ?? bundled
-        if resolved.projectKey.stripped.isEmpty { resolved.projectKey = bundled.projectKey }
+        // Older installations may have saved the previous bundled project key while changing other settings.
+        let savedKeyDigest = SHA256.hash(data: Data(resolved.projectKey.stripped.utf8)).map { String(format: "%02x", $0) }.joined()
+        if resolved.projectKey.stripped.isEmpty || savedKeyDigest == "db6ec14532f8e56cee38f104e64e5a8fdd1ab45fda00c730428b8551e385bb9b" {
+            resolved.projectKey = bundled.projectKey
+        }
         if resolved.spicyKey.stripped.isEmpty { resolved.spicyKey = bundled.spicyKey }
         config = resolved
     }
