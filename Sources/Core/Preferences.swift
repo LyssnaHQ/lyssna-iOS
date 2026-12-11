@@ -99,6 +99,9 @@ struct LyssnaSettings: Codable, Equatable {
     var spotifyShareActions = true
     var collectLyricDiagnostics = false
     var reportLyssnaActivity = false
+    var rememberSettingsPage = true
+    var allowHiddenSettings = false
+    var hiddenSettingsPages = Set<String>()
     var reviewer: LyricReviewerMode = .off
 
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
@@ -220,6 +223,9 @@ struct LyssnaSettings: Codable, Equatable {
         spotifyShareActions = value(.spotifyShareActions, spotifyShareActions)
         collectLyricDiagnostics = value(.collectLyricDiagnostics, collectLyricDiagnostics)
         reportLyssnaActivity = value(.reportLyssnaActivity, reportLyssnaActivity)
+        rememberSettingsPage = value(.rememberSettingsPage, rememberSettingsPage)
+        allowHiddenSettings = value(.allowHiddenSettings, allowHiddenSettings)
+        hiddenSettingsPages = value(.hiddenSettingsPages, hiddenSettingsPages)
         reviewer = value(.reviewer, reviewer)
         normalize()
     }
@@ -274,6 +280,7 @@ struct LyssnaSettings: Codable, Equatable {
 final class LyssnaPreferences: ObservableObject {
     static let shared = LyssnaPreferences()
     private static let key = "Lyssna.preferences.v1"
+    static let settingsPageKey = "Lyssna.settings.lastPage"
     private let defaults: UserDefaults
     let fonts = FontLibrary.shared
 
@@ -292,6 +299,15 @@ final class LyssnaPreferences: ObservableObject {
             values = LyssnaSettings()
         }
         mirror(values)
+    }
+
+    func reset(keepingPresets: Bool) {
+        var fresh = LyssnaSettings()
+        if keepingPresets { fresh.motionPresets = values.motionPresets }
+        values = fresh
+        for key in [Self.settingsPageKey, ConnectPreferences.nameKey, ConnectPreferences.airPlayKey, ConnectPreferences.pickerKey] {
+            defaults.removeObject(forKey: key)
+        }
     }
 
     private func persist(_ settings: LyssnaSettings) {

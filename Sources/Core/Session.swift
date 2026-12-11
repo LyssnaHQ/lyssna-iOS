@@ -249,6 +249,19 @@ import OSLog
 
     func localLyricsChanged() { invalidateLoad() }
 
+    func resetLyricSession() {
+        cancelLoad()
+        cache.removeAll()
+        native.removeAll()
+        nativePayloads.removeAll()
+        readings.removeAll()
+        diagnostics.clear()
+        document = nil
+        winterSchedule = nil
+        syncVersions = nil
+        revision &+= 1
+    }
+
     func recordVisiblePlay(generation: UUID) async {
         guard !preview, generation == playbackGeneration, reportedPlay != generation,
               preferences.values.reportLyssnaActivity, playback.playing, let document,

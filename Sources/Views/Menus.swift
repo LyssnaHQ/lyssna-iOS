@@ -1,3 +1,4 @@
+import ReplayKit
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -30,7 +31,18 @@ struct SettingsScreen: View {
         _preferences = ObservedObject(wrappedValue: session.preferences)
     }
 
+    @AppStorage(LyssnaPreferences.settingsPageKey) private var lastPage = ""
     @State private var selection = SettingsPage.appearance
+    @State private var compactPath = [SettingsPage]()
+    @State private var filter = ""
+    @State private var restored = false
+    @State private var settingsPrompt: LyssnaPrompt?
+
+    private var listedPages: [SettingsPage] {
+        SettingsPage.allCases.filter {
+            !isHidden($0) && (filter.stripped.isEmpty || $0.searchText.localizedCaseInsensitiveContains(filter.stripped))
+        }
+    }
 
     var body: some View {
         GeometryReader { bounds in
@@ -42,11 +54,13 @@ struct SettingsScreen: View {
                         }
                         ScrollView {
                             VStack(spacing: 3) {
-                                ForEach(SettingsPage.allCases) { page in
+                                searchField
+                                ForEach(listedPages) { page in
                                     Button { selection = page } label: {
                                         LyssnaTabRow(title: page.rawValue, icon: page.icon, selected: selection == page)
                                     }
                                     .buttonStyle(.plain)
+                                    .contextMenu { hideAction(page) }
                                 }
                             }
                             .padding(12)
@@ -61,28 +75,69 @@ struct SettingsScreen: View {
                     .id(selection)
                 }
             } else {
-                NavigationStack {
+                NavigationStack(path: $compactPath) {
                     ScrollView {
                         VStack(spacing: 4) {
-                            ForEach(SettingsPage.allCases) { item in
-                                NavigationLink { page(item) } label: {
+                            searchField
+                            ForEach(listedPages) { item in
+                                NavigationLink(value: item) {
                                     LyssnaTabRow(title: item.rawValue, icon: item.icon, arrow: true)
                                 }
                                 .buttonStyle(.plain)
+                                .contextMenu { hideAction(item) }
                             }
                         }
                         .padding(14)
                     }
                     .lyssnaPage("Settings", close: close)
+                    .navigationDestination(for: SettingsPage.self) { page($0) }
                 }
             }
         }
+        .onAppear(perform: restorePage)
+        .onChange(of: selection) { _, page in remember(page) }
+        .onChange(of: compactPath) { _, path in remember(path.last) }
         .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
         .background(LyssnaColor.ink.ignoresSafeArea())
+        .lyssnaPrompt(settingsPrompt) { settingsPrompt = nil }
     }
 
     private func close() {
         if let onClose { onClose() } else { dismiss() }
+    }
+
+    private var searchField: some View {
+        LyssnaSearchField(prompt: "Find settings", text: $filter).padding(.bottom, 5)
+    }
+
+    private func isHidden(_ page: SettingsPage) -> Bool {
+        page != .advanced && preferences.values.allowHiddenSettings && preferences.values.hiddenSettingsPages.contains(page.rawValue)
+    }
+
+    @ViewBuilder private func hideAction(_ page: SettingsPage) -> some View {
+        if page != .advanced, preferences.values.allowHiddenSettings {
+            Button("Hide \(page.rawValue)", systemImage: "eye.slash") {
+                preferences.values.hiddenSettingsPages.insert(page.rawValue)
+                if selection == page { selection = .advanced }
+                if compactPath.last == page { compactPath.removeLast() }
+                if lastPage == page.rawValue { lastPage = "" }
+            }
+        }
+    }
+
+    private func restorePage() {
+        guard !restored else { return }
+        restored = true
+        guard preferences.values.rememberSettingsPage, let saved = SettingsPage(rawValue: lastPage), !isHidden(saved) else {
+            if isHidden(selection) { selection = .advanced }
+            return
+        }
+        selection = saved
+        compactPath = [saved]
+    }
+
+    private func remember(_ page: SettingsPage?) {
+        if preferences.values.rememberSettingsPage { lastPage = page?.rawValue ?? "" }
     }
 
     @ViewBuilder private func page(_ page: SettingsPage) -> some View {
@@ -98,6 +153,7 @@ struct SettingsScreen: View {
         case .account: LyssnaAccountScreen(session: session)
         case .transfer: SettingsTransferScreen(session: session)
         case .wrapped: WrappedScreen()
+        case .advanced: advanced
         }
     }
 
@@ -109,6 +165,7 @@ struct SettingsScreen: View {
         case connect = "Spotify Connect"
         case account = "Account and providers", transfer = "Settings transfer"
         case wrapped = "Wrapped"
+        case advanced = "Advanced"
         var id: Self { self }
 
         var icon: String {
@@ -124,6 +181,76 @@ struct SettingsScreen: View {
             case .account: return "person.crop.circle"
             case .transfer: return "arrow.left.arrow.right"
             case .wrapped: return "sparkles.tv"
+            case .advanced: return "gearshape.2"
+            }
+        }
+
+        var searchText: String {
+            switch self {
+            case .appearance: return rawValue + " stage font typography effects artwork colors"
+            case .timing: return rawValue + " seek offset follow translation"
+            case .sources: return rawValue + " providers order Apple Music Unison"
+            case .library: return rawValue + " import TTML LRC saved files"
+            case .storage: return rawValue + " disk recordings cache"
+            case .declutter: return rawValue + " home search promos hide links sharing"
+            case .connect: return rawValue + " devices AirPlay routes"
+            case .account: return rawValue + " sign in keys submissions feedback review"
+            case .diagnostics: return rawValue + " logs activity"
+            case .transfer: return rawValue + " backup export import desktop"
+            case .wrapped: return rawValue + " recap stories"
+            case .advanced: return rawValue + " reset defaults hidden remember navigation"
+            }
+        }
+    }
+
+    private var advanced: some View {
+        LyssnaList {
+            LyssnaSection("Settings navigation") {
+                Toggle("Remember last settings page", isOn: $preferences.values.rememberSettingsPage)
+                    .onChange(of: preferences.values.rememberSettingsPage) { _, enabled in
+                        if !enabled { lastPage = "" }
+                    }
+                Toggle("Allow hiding settings pages", isOn: $preferences.values.allowHiddenSettings)
+                if preferences.values.allowHiddenSettings {
+                    ForEach(SettingsPage.allCases.filter(isHidden)) { page in
+                        Button("Restore \(page.rawValue)", systemImage: "eye") {
+                            preferences.values.hiddenSettingsPages.remove(page.rawValue)
+                        }
+                    }
+                }
+            }
+            LyssnaSection("Reset") {
+                Button("Restore default settings", systemImage: "arrow.counterclockwise") { confirmReset(data: false) }
+                Button("Reset settings and delete saved lyrics data", systemImage: "trash", role: .destructive) {
+                    confirmReset(data: true)
+                }
+            }
+        }
+        .lyssnaPage("Advanced")
+    }
+
+    private func confirmReset(data: Bool) {
+        settingsPrompt = LyssnaPrompt(
+            title: data ? "Reset settings and lyrics data?" : "Restore default settings?",
+            message: data ? "Deletes saved lyric files, Creator drafts, recordings, and animator presets from this device."
+                          : "Restores Lyssna preferences and Spotify controls. Saved lyrics, drafts, and presets stay available.",
+            button: "Reset", cancel: "Cancel", destructive: data
+        ) {
+            do {
+                if data {
+                    guard !RPScreenRecorder.shared().isRecording else {
+                        throw LyricsServiceError.unavailable("Finish the current recording before resetting lyrics data.")
+                    }
+                    try session.library.resetStoredLyricsAndAudio()
+                    session.resetLyricSession()
+                }
+                preferences.reset(keepingPresets: !data)
+                session.reload(clearSavedLookups: true)
+                filter = ""
+                compactPath = []
+                selection = .appearance
+            } catch {
+                settingsPrompt = LyssnaPrompt(title: "Couldn’t reset Lyssna", message: error.localizedDescription)
             }
         }
     }

@@ -104,7 +104,7 @@ final class LyricLibrary: ObservableObject {
 
     @Published private(set) var saved = [SavedLyrics]()
     @Published private(set) var revision: UInt = 0
-    let storageProblem: String?
+    private(set) var storageProblem: String?
 
     private static let maximumSongs = 10_000
     private let directory: URL
@@ -146,6 +146,40 @@ final class LyricLibrary: ObservableObject {
         var grouped = document
         grouped.lines = restored.lines
         return grouped
+    }
+
+    func resetStoredLyricsAndAudio() throws {
+        let manager = FileManager.default
+        let original = [storageURL, directory.appending(path: "Drafts", directoryHint: .isDirectory),
+                        directory.appending(path: "Recordings", directoryHint: .isDirectory)]
+            .filter { manager.fileExists(atPath: $0.path) }
+        let staging = directory.appending(path: ".reset-\(UUID().uuidString)", directoryHint: .isDirectory)
+        if !original.isEmpty {
+            try manager.createDirectory(at: staging, withIntermediateDirectories: true)
+            var moved = [URL]()
+            do {
+                for item in original {
+                    try manager.moveItem(at: item, to: staging.appendingPathComponent(item.lastPathComponent))
+                    moved.append(item)
+                }
+            } catch {
+                for item in moved {
+                    try? manager.moveItem(at: staging.appendingPathComponent(item.lastPathComponent), to: item)
+                }
+                if (try? manager.contentsOfDirectory(atPath: staging.path).isEmpty) == true {
+                    try? manager.removeItem(at: staging)
+                }
+                throw error
+            }
+        }
+        persistent.removeAll()
+        session.removeAll()
+        temporary = nil
+        draftCache.removeAll()
+        storageProblem = nil
+        saved = []
+        revision &+= 1
+        if !original.isEmpty { try manager.removeItem(at: staging) }
     }
 
     func temporaryDocument(for song: Song) -> LyricDocument? {
