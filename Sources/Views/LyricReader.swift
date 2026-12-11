@@ -10,6 +10,7 @@ struct LyricReader: View {
     var inCard = false
     var playback: Playback?
     var seek: ((TimeInterval) -> Void)?
+    var reviewQuote: ReviewQuoteOptions?
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Namespace private var viewportSpace
@@ -20,6 +21,12 @@ struct LyricReader: View {
     @State private var atEnd = false
     private let glowBleed: CGFloat = 40
     private var rainbowFrame: TimeInterval? { !reviewing && settings.effects.contains(.rainbow) ? frame : nil }
+
+    struct ReviewQuoteOptions {
+        let lines: [UUID: LyricLine]
+        let destinations: [ReviewQuoteDestination]
+        let quote: (LyricLine, Int?, ReviewQuoteDestination) -> Void
+    }
 
     var body: some View {
         if document.instrumental {
@@ -216,6 +223,11 @@ struct LyricReader: View {
                     .accessibilityAddTraits(active ? [.isSelected] : [])
             } else {
                 row
+            }
+        }
+        .contextMenu {
+            if let reviewQuote, let original = reviewQuote.lines[line.id] {
+                ReviewLyricQuoteActions(line: original, destinations: reviewQuote.destinations, quote: reviewQuote.quote)
             }
         }
         .blur(radius: blur)

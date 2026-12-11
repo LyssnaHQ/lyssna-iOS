@@ -18,6 +18,25 @@ struct CreatorRepeatRequest: ViewModifier {
     }
 }
 
+struct ReviewLyricQuoteActions: View {
+    let line: LyricLine
+    let destinations: [ReviewQuoteDestination]
+    let quote: (LyricLine, Int?, ReviewQuoteDestination) -> Void
+
+    var body: some View {
+        ForEach(destinations) { destination in
+            Menu(destination.rawValue) {
+                Button("Quote line") { quote(line, nil, destination) }
+                ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
+                    if !word.text.stripped.isEmpty {
+                        Button(word.text.stripped) { quote(line, index, destination) }
+                    }
+                }
+            }
+        }
+    }
+}
+
 struct ReviewLyricPreview<Content: View>: View {
     let document: LyricDocument
     let submitted: LyricDocument?

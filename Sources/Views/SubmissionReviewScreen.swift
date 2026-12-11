@@ -359,6 +359,8 @@ struct SubmissionDetailScreen: View {
     @State private var decisionDraft = SubmissionDecisionDraft()
     @State private var preview: LyricDocument?
     @State private var showingPreview = false
+    @State private var followsPreviewPlayback = false
+    @State private var previewPlaybackNotice: String?
     @State private var previewTrack: (submission: UUID, uri: String)?
     @State private var comparison: ReviewDiff?
     @State private var comparisonDocument: LyricDocument?
@@ -924,48 +926,99 @@ struct SubmissionDetailScreen: View {
     }
 
     private func submittedLyrics(_ document: LyricDocument) -> some View {
-        ReviewLyricPreview(document: document, submitted: document) { preview, settings in
-            LyssnaList {
-                LyssnaSection(submission.songTitle) {
-                    ForEach(preview.lines) { line in
-                        VStack(alignment: .leading, spacing: 4) {
-                            if reviewing { ReviewVocalLabels(line: line) }
-                            if document.timing != .text {
-                                Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
-                            }
-                            Text(line.text).textSelection(.enabled)
-                            if settings.translationMode != .off, !line.translation.stripped.isEmpty {
-                                Text(line.translation).foregroundStyle(.secondary).textSelection(.enabled)
-                            }
-                            if !quoteDestinations.isEmpty {
-                                Menu("Quote lyrics", systemImage: "quote.bubble") {
-                                    ForEach(quoteDestinations) { destination in
-                                        Menu(destination.rawValue) {
-                                            Button("Quote line") { quote(line, in: document, into: destination) }
-                                            ForEach(Array(line.words.prefix(150).enumerated()), id: \.offset) { index, word in
-                                                if !word.text.stripped.isEmpty {
-                                                    Button(word.text.stripped) { quote(line, word: index, in: document, into: destination) }
-                                                }
-                                            }
-                                        }
-                                    }
+        let uri = resolvedPreviewTrack(for: document)
+        let canSync = playback != nil && uri != nil && document.timing != .text && !document.instrumental
+        return ReviewLyricPreview(document: document, submitted: document) { preview, settings in
+            VStack(spacing: 0) {
+                if canSync {
+                    Picker("Lyrics view", selection: $followsPreviewPlayback) {
+                        Text("Text").tag(false)
+                        Text("Synced").tag(true)
+                    }
+                    .pickerStyle(.segmented)
+                    .padding(.horizontal, 20)
+                    .padding(.vertical, 8)
+                }
+                if canSync, followsPreviewPlayback, let playback, let uri {
+                    syncedSubmission(preview, original: document, settings: settings, playback: playback, uri: uri)
+                } else {
+                    submittedText(preview, original: document, settings: settings)
+                }
+            }
+        }
+        .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
+        .lyssnaNotice("Playback", message: $previewPlaybackNotice)
+        .modifier(previewRepeat(for: document))
+        .task(id: submission.id) { await resolvePreviewTrack(for: document) }
+    }
+
+    private func submittedText(_ preview: LyricDocument, original: LyricDocument, settings: LyssnaSettings) -> some View {
+        LyssnaList {
+            LyssnaSection(submission.songTitle) {
+                ForEach(preview.lines) { line in
+                    VStack(alignment: .leading, spacing: 4) {
+                        if reviewing { ReviewVocalLabels(line: line) }
+                        if preview.timing != .text {
+                            Text(clockText(line.start)).font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        Text(line.text).textSelection(.enabled)
+                        if settings.translationMode != .off, !line.translation.stripped.isEmpty {
+                            Text(line.translation).foregroundStyle(.secondary).textSelection(.enabled)
+                        }
+                        if !quoteDestinations.isEmpty {
+                            Menu("Quote lyrics", systemImage: "quote.bubble") {
+                                ReviewLyricQuoteActions(line: line, destinations: quoteDestinations) { line, index, destination in
+                                    quote(line, word: index, in: original, into: destination)
                                 }
-                                .buttonStyle(.borderless)
                             }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
             }
         }
-        .lyssnaPage("Submitted lyrics", close: { showingPreview = false })
-        .modifier(previewRepeat(for: document))
-        .task(id: submission.id) { await resolvePreviewTrack(for: document) }
+    }
+
+    private func syncedSubmission(_ preview: LyricDocument, original: LyricDocument, settings: LyssnaSettings,
+                                  playback: Playback, uri: String) -> some View {
+        let matchesTrack = playback.song?.uri == uri
+        let offset = settings.offset + (settings.songOffsets[uri] ?? 0) + preview.offset
+        let quotes = LyricReader.ReviewQuoteOptions(
+            lines: Dictionary(original.lines.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first }),
+            destinations: quoteDestinations
+        ) { line, word, destination in
+            quote(line, word: word, in: original, into: destination)
+        }
+        var lyrics = preview.prepared(for: matchesTrack ? playback.song?.duration ?? 0 : 0)
+        LyricWording(filter: .original, romanization: settings.romanizationMode, translation: settings.translationMode,
+                     romajiAsWritten: settings.romajiAsWritten).apply(to: &lyrics)
+        let seek: ((TimeInterval) -> Void)? = matchesTrack && playback.seekAction != nil ? {
+            if !playback.seek($0 + offset) { previewPlaybackNotice = "Spotify couldn’t seek to this lyric." }
+        } : nil
+
+        return VStack(spacing: 8) {
+            LyricPlaybackTimeline(playing: matchesTrack && playback.playing, framesPerSecond: settings.animationFrameRate) { frame in
+                LyricReader(document: lyrics, time: (matchesTrack ? playback.time(at: frame) : 0) - offset,
+                            settings: settings, frame: frame, reviewing: true, playback: playback,
+                            seek: seek, reviewQuote: quotes)
+                    .padding(.horizontal, 14)
+            }
+            Button(matchesTrack && playback.playing ? "Pause" : "Play song",
+                   systemImage: matchesTrack && playback.playing ? "pause.fill" : "play.fill") {
+                let accepted = matchesTrack ? playback.command(.toggle) : playback.playTrack?(uri) == true
+                if !accepted { previewPlaybackNotice = "Spotify couldn’t change playback." }
+            }
+            .buttonStyle(LyssnaButtonStyle())
+            .padding(.bottom, 10)
+        }
     }
 
     private func previewRepeat(for document: LyricDocument) -> CreatorRepeatRequest {
-        let uri = previewTrackURI(for: document)
-            ?? (previewTrack?.submission == submission.id ? previewTrack?.uri : nil)
-        return CreatorRepeatRequest(session: session, song: uri)
+        CreatorRepeatRequest(session: session, song: resolvedPreviewTrack(for: document))
+    }
+
+    private func resolvedPreviewTrack(for document: LyricDocument) -> String? {
+        previewTrackURI(for: document) ?? (previewTrack?.submission == submission.id ? previewTrack?.uri : nil)
     }
 
     private func previewTrackURI(for document: LyricDocument) -> String? {
@@ -985,7 +1038,10 @@ struct SubmissionDetailScreen: View {
     private func readLyrics() {
         guard let head = submission.headRevision else { return }
         run { revision in
-            preview = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+            let document = try LyricFiles.parse(await service.revisionTTML(head, account: revision))
+            let track = resolvedPreviewTrack(for: document)
+            preview = document
+            followsPreviewPlayback = track != nil && playback?.song?.uri == track
             showingPreview = true
         }
     }
