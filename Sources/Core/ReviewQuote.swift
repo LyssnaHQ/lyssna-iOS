@@ -25,11 +25,23 @@ enum ReviewQuote {
         return (stamps.isEmpty ? "" : stamps + " ") + "\"\(text)\""
     }
 
-    static func timestampLinks(_ body: String) -> AttributedString {
-        let pattern = #/(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-5][0-9](?:[.,][0-9]{1,3})?(?![0-9:])/#
+    static func messageLinks(_ body: String, timestamps: Bool, policy: ReviewLinkPolicy?) -> AttributedString {
+        let pattern = #/(?i)(https?://[^\s<>"`]+)|(?:[0-9]{1,3}:)?[0-9]{1,3}:[0-5][0-9](?:[.,][0-9]{1,3})?(?![0-9:])/#
         var result = AttributedString()
         var cursor = body.startIndex
         for match in body.matches(of: pattern) {
+            if let rawURL = match.1 {
+                let trimmed = ReviewLinkPolicy.trimToken(rawURL)
+                if let url = policy?.url(String(trimmed)) {
+                    result += AttributedString(body[cursor..<match.range.lowerBound])
+                    var link = AttributedString(trimmed)
+                    link.link = url
+                    result += link
+                    cursor = trimmed.endIndex
+                }
+                continue
+            }
+            guard timestamps else { continue }
             if match.range.lowerBound > body.startIndex {
                 let prior = body[body.index(before: match.range.lowerBound)]
                 if prior.isNumber || prior == ":" { continue }

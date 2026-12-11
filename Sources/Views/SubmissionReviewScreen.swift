@@ -75,6 +75,8 @@ struct SubmissionDetailScreen: View {
     var session: LyssnaSession? = nil
     @State private var loaded: ReviewSubmission?
     @State private var comments = [ReviewComment]()
+    @State private var decisions = [ReviewTimeline.Event]()
+    @State private var linkPolicy: ReviewLinkPolicy?
     @State private var account: Int?
     @State private var lock: SubmissionLock?
     @State private var busy = false
@@ -117,7 +119,6 @@ struct SubmissionDetailScreen: View {
             LyssnaSection(submission.songTitle) {
                 LabeledContent("Status", value: submission.statusText)
                 if let author = submission.submitterName { LabeledContent("Submitted by", value: author) }
-                if let note = submission.decisionNote, !note.stripped.isEmpty { Text(note) }
                 if submission.headRevision != nil {
                     Button("Read submitted lyrics", systemImage: "doc.text", action: readLyrics)
                         .disabled(account == nil)
@@ -135,19 +136,9 @@ struct SubmissionDetailScreen: View {
             }
             if reviewing, submission.awaitingReview, account != nil { reviewControls }
             if let pendingCorrection { savedCorrectionControls(pendingCorrection) }
-            LyssnaSection("Comments") {
-                ForEach(comments) { comment in
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(comment.author ?? "Lyssna member").font(.caption.weight(.semibold))
-                        Text(playback == nil ? AttributedString(comment.body) : ReviewQuote.timestampLinks(comment.body))
-                            .textSelection(.enabled)
-                            .environment(\.openURL, OpenURLAction { url in
-                                guard url.scheme == "lyssna-review", url.host == "timestamp",
-                                      let ms = Int(url.lastPathComponent), ms >= 0 else { return .discarded }
-                                seekRequest = SeekRequest(position: Double(ms) / 1_000)
-                                return .handled
-                            })
-                    }
+            LyssnaSection("Review conversation") {
+                ForEach(ReviewMessage.thread(comments, decisions: decisions, submission: submission)) { message in
+                    conversationRow(message)
                 }
                 if account != nil {
                     TextField("Write a comment", text: $reply, axis: .vertical)
@@ -162,6 +153,7 @@ struct SubmissionDetailScreen: View {
             visible = true
             await load()
         }
+        .task { linkPolicy = await ReviewLinkPolicy.load() }
         .onDisappear {
             visible = false
             seekRequest = nil
@@ -227,6 +219,42 @@ struct SubmissionDetailScreen: View {
             correctionExport = nil
         }
         .lyssnaPrompt(prompt) { prompt = nil }
+    }
+
+    private func conversationRow(_ message: ReviewMessage) -> some View {
+        HStack(alignment: .top, spacing: 9) {
+            AsyncImage(url: message.avatar) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "person.crop.circle.fill")
+                    .resizable().scaledToFit().foregroundStyle(.secondary)
+            }
+            .frame(width: 28, height: 28)
+            .clipShape(.circle)
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(message.author ?? (message.decision == nil ? "Lyssna member" : "Reviewer"))
+                    .font(.caption.weight(.semibold))
+                if let decision = message.decision {
+                    Text(decision.replacingOccurrences(of: "_", with: " ").capitalized)
+                        .font(.caption.weight(.medium))
+                }
+                if let date = message.date {
+                    Text(date, format: .dateTime.month(.abbreviated).day().year().hour().minute())
+                        .font(.caption2).foregroundStyle(.secondary)
+                }
+                Text(ReviewQuote.messageLinks(message.body, timestamps: playback != nil, policy: linkPolicy))
+                    .textSelection(.enabled)
+                    .environment(\.openURL, OpenURLAction { url in
+                        if url.scheme == "lyssna-review", url.host == "timestamp",
+                           let ms = Int(url.lastPathComponent), ms >= 0 {
+                            seekRequest = SeekRequest(position: Double(ms) / 1_000)
+                            return .handled
+                        }
+                        return linkPolicy?.url(url.absoluteString) == nil ? .discarded : .systemAction
+                    })
+            }
+        }
     }
 
     private func savedCorrectionControls(_ draft: ReviewCorrectionDraft) -> some View {
@@ -309,10 +337,11 @@ struct SubmissionDetailScreen: View {
         busy = true
         defer { busy = false }
         do {
-            let (item, thread, revision) = try await service.submissionDetails(submission)
+            let (item, thread, notes, revision) = try await service.submissionDetails(submission)
             try Task.checkCancellation()
             loaded = item
             comments = thread
+            decisions = notes
             account = revision
             if reviewing, item.status == "approved", let profile = try await service.profile(), profile.canReview {
                 let draft = try ReviewCorrectionDraft.load(submissionID: item.id, reviewer: profile.username)
@@ -356,6 +385,10 @@ struct SubmissionDetailScreen: View {
             }
             let decided = try await service.decide(selected, for: item, grade: grade, reason: reason, note: note, account: revision)
             loaded = decided
+            if let note = decided.decisionNote, !note.stripped.isEmpty,
+               !decisions.contains(where: { $0.at == decided.decidedAt && $0.kind == decided.status && $0.note == note }) {
+                decisions.append(.init(kind: decided.status, note: note, at: decided.decidedAt))
+            }
             lock = nil
             await service.releaseReviewLock(for: item, account: revision)
             guard let edit, let reviewer, let head = decided.headRevision else { return }

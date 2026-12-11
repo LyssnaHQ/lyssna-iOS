@@ -25,6 +25,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var baseRevision: UUID?
     var instrumental: Bool?
     var songID: UUID?
+    var decidedAt: String?
 
     enum CodingKeys: String, CodingKey {
         case id, status, instrumental
@@ -33,6 +34,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case submitterName = "submitter_name", decisionNote = "decision_note"
         case submitterID = "submitter_id"
         case songID = "song_id"
+        case decidedAt = "decided_at"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }
@@ -54,16 +56,19 @@ struct LyssnaDelegation: Codable, Equatable, Sendable {
     var query: URLQueryItem { URLQueryItem(name: "as", value: account.id.uuidString.lowercased()) }
 }
 
-struct DelegatedReviewTimeline: Decodable, Sendable {
+struct ReviewTimeline: Decodable, Sendable {
     struct Event: Decodable, Sendable {
         var kind: String
         var commentID: UUID?
         var author: String?
         var note: String?
+        var avatar: String?
+        var at: String?
 
         enum CodingKeys: String, CodingKey {
-            case kind, note
+            case kind, note, at
             case commentID = "comment_id", author = "actor_name"
+            case avatar = "avatar_url"
         }
     }
 
@@ -72,7 +77,14 @@ struct DelegatedReviewTimeline: Decodable, Sendable {
     var comments: [ReviewComment] {
         events.compactMap { event in
             guard event.kind == "comment", let id = event.commentID, let note = event.note else { return nil }
-            return ReviewComment(id: id, author: event.author, body: note)
+            return ReviewComment(id: id, author: event.author, body: note, createdAt: event.at, avatar: event.avatar)
+        }
+    }
+
+    var decisions: [Event] {
+        events.filter {
+            ["approved", "rejected", "changes_requested", "reverted"].contains($0.kind) &&
+                $0.note?.stripped.isEmpty == false
         }
     }
 }
@@ -81,8 +93,47 @@ struct ReviewComment: Decodable, Identifiable, Sendable {
     var id: UUID
     var author: String?
     var body: String
+    var createdAt: String?
+    var avatar: String?
 
-    enum CodingKeys: String, CodingKey { case id, body, author = "author_name" }
+    enum CodingKeys: String, CodingKey {
+        case id, body, author = "author_name", createdAt = "created_at", avatar = "avatar_url"
+    }
+}
+
+struct ReviewMessage: Identifiable {
+    let id: String
+    let author: String?
+    let body: String
+    let date: Date?
+    let avatar: URL?
+    let decision: String?
+
+    static func thread(_ comments: [ReviewComment], decisions: [ReviewTimeline.Event],
+                       submission: ReviewSubmission) -> [Self] {
+        var notes = decisions
+        if notes.isEmpty, let note = submission.decisionNote, !note.stripped.isEmpty {
+            notes = [.init(kind: submission.status, note: note, at: submission.decidedAt)]
+        }
+        let messages = notes.enumerated().map { index, note in
+            Self(id: "decision-\(index)", author: note.author, body: note.note ?? "", date: parse(note.at),
+                 avatar: CreditPortrait.url(note.avatar), decision: note.kind)
+        } + comments.map { comment in
+            Self(id: comment.id.uuidString, author: comment.author, body: comment.body, date: parse(comment.createdAt),
+                 avatar: comment.author == nil ? nil : CreditPortrait.url(comment.avatar), decision: nil)
+        }
+        return messages.enumerated().sorted { left, right in
+            let a = left.element.date ?? .distantPast
+            let b = right.element.date ?? .distantPast
+            return a == b ? left.offset < right.offset : a < b
+        }.map(\.element)
+    }
+
+    private static func parse(_ value: String?) -> Date? {
+        guard let value else { return nil }
+        return (try? Date.ISO8601FormatStyle(includingFractionalSeconds: true).parse(value)) ??
+            (try? Date.ISO8601FormatStyle().parse(value))
+    }
 }
 
 struct SubmissionLock: Decodable, Sendable {

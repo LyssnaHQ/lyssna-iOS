@@ -323,7 +323,7 @@ actor LyssnaService {
         let timeline = try await accountRequest(path + "/timeline", query: [delegation.query])
         try requireSuccess(timeline, fallback: "Couldn’t load review timeline.")
         guard activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
-        return (submission, try timeline.decode(DelegatedReviewTimeline.self).comments)
+        return (submission, try timeline.decode(ReviewTimeline.self).comments)
     }
 
     func resubmitDelegated(_ submission: ReviewSubmission, ttml: String, as delegation: LyssnaDelegation) async throws -> ReviewSubmission {
@@ -419,15 +419,21 @@ actor LyssnaService {
         return try reply.decode([ReviewSubmission].self)
     }
 
-    func submissionDetails(_ item: ReviewSubmission) async throws -> (ReviewSubmission, [ReviewComment], Int) {
+    func submissionDetails(_ item: ReviewSubmission) async throws -> (ReviewSubmission, [ReviewComment], [ReviewTimeline.Event], Int) {
         let revision = accountRevision
         let reply = try await accountRequest(item.path)
         try requireSuccess(reply, fallback: "Couldn’t load submission.")
         let submission = try reply.decode(ReviewSubmission.self)
+        if let reply = try? await accountRequest(item.path + "/timeline"), reply.succeeded,
+           let timeline = try? reply.decode(ReviewTimeline.self) {
+            guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
+            return (submission, timeline.comments, timeline.decisions, revision)
+        }
+        try Task.checkCancellation()
         let comments = try await accountRequest(item.path + "/comments")
         try requireSuccess(comments, fallback: "Couldn’t load comments.")
         guard revision == accountRevision else { throw LyricsServiceError.staleConfiguration }
-        return (submission, try comments.decode([ReviewComment].self), revision)
+        return (submission, try comments.decode([ReviewComment].self), [], revision)
     }
 
     func submission(id: UUID) async throws -> ReviewSubmission {
