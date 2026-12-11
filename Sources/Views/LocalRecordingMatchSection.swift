@@ -30,7 +30,7 @@ struct LocalRecordingMatchSection: View {
                 Text("This file needs a title, artist, and duration to find a match.")
                     .foregroundStyle(.secondary)
             } else {
-                TextField("ISRC, Spotify track link, or ID", text: $input)
+                TextField("ISRC, track ID, or Spotify link", text: $input)
                     .textInputAutocapitalization(.never)
                     .autocorrectionDisabled()
                     .disabled(search != nil)
@@ -40,6 +40,10 @@ struct LocalRecordingMatchSection: View {
                     .disabled(search != nil)
                 if input.stripped.isEmpty {
                     Text("Searches Lyssna and Spotify by title and artist, with MusicBrainz as a fallback.")
+                        .font(.footnote)
+                        .foregroundStyle(.secondary)
+                } else {
+                    Text("Spotify track and album links are supported.")
                         .font(.footnote)
                         .foregroundStyle(.secondary)
                 }

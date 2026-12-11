@@ -111,7 +111,21 @@ struct LocalRecordingMatch: Sendable {
                     }
                 }
             }
+            if let album = song.albumURI, album.spotifyCatalogLink(kind: "album") != nil,
+               await service.configuration().lyricsAvailable,
+               let match = try await albumMatch(album, identity: identity, service: service, playback: playback) {
+                return match
+            }
             return try await MusicBrainz.shared.match(identity)
+        }
+        if let album = albumURI(value) {
+            guard await service.configuration().lyricsAvailable else {
+                throw LyricsServiceError.unavailable("Connect Lyssna to verify an ISRC from this album.")
+            }
+            guard let match = try await albumMatch(album, identity: identity, service: service, playback: playback) else {
+                throw LyricsServiceError.unavailable("Couldn’t verify a single matching recording on this album.")
+            }
+            return match
         }
         let query: String
         if let requestedCode {
@@ -121,7 +135,7 @@ struct LocalRecordingMatch: Sendable {
         } else if let uri = value.spotifyTrackURI {
             query = String(uri.dropFirst("spotify:track:".count))
         } else {
-            throw LyricsServiceError.unavailable("Enter an ISRC, Spotify track link, or track ID.")
+            throw LyricsServiceError.unavailable("Enter an ISRC, Spotify track ID, or a Spotify track or album link.")
         }
         guard await service.configuration().lyricsAvailable else {
             throw LyricsServiceError.unavailable("Connect Lyssna to search the recording catalogue.")
@@ -132,6 +146,35 @@ struct LocalRecordingMatch: Sendable {
                 .map { Self(track: $0, code: requestedCode) }
         }
         return uniqueMatch(candidates, limit: .max)
+    }
+
+    private static func albumURI(_ value: String) -> String? {
+        if value.spotifyCatalogLink(kind: "album") != nil { return value }
+        guard let url = URL(string: value), url.scheme == "https", url.host?.lowercased() == "open.spotify.com",
+              url.user == nil, url.password == nil, url.port == nil,
+              let id = url.pathComponents.last, id.isSpotifyTrackID,
+              url.pathComponents.dropLast().last == "album" else { return nil }
+        return "spotify:album:" + id
+    }
+
+    @MainActor
+    private static func albumMatch(_ album: String, identity: Identity, service: LyssnaService, playback: Playback) async throws -> Self? {
+        guard let load = playback.loadPlaylist else { return nil }
+        let tracks: [PlaylistTrack] = await withCheckedContinuation { continuation in
+            if !load(album, { continuation.resume(returning: $0) }) {
+                continuation.resume(returning: [])
+            }
+        }
+        try Task.checkCancellation()
+        let ids = Set(tracks.compactMap { track -> String? in
+            guard Identity.name(track.title) == Identity.name(identity.title),
+                  track.uri.spotifyCatalogLink(kind: "track") != nil else { return nil }
+            return String(track.uri.dropFirst("spotify:track:".count))
+        })
+        guard !ids.isEmpty, ids.count <= 5 else { return nil }
+        let candidates = await spotifyMatches(ids, identity: identity, service: service)
+        try Task.checkCancellation()
+        return uniqueMatch(candidates)
     }
 
     private static func catalogueMatches(_ query: String, identity: Identity, service: LyssnaService) async throws -> [Candidate] {

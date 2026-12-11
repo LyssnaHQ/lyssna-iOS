@@ -295,6 +295,11 @@ static BOOL validPlaylistURI(NSString *uri) {
                                          options:NSRegularExpressionSearch].location != NSNotFound;
 }
 
+static BOOL validAlbumURI(NSString *uri) {
+    return uri.length == 36 && [uri rangeOfString:@"^spotify:album:[a-zA-Z0-9]{22}$"
+                                         options:NSRegularExpressionSearch].location != NSNotFound;
+}
+
 static BOOL validPlaylistTrackURI(NSString *uri) {
     return [uri isKindOfClass:NSString.class] && uri.length <= 512 &&
         ([uri hasPrefix:@"spotify:local:"] ||
@@ -310,9 +315,10 @@ typedef id (*PlaylistOptionsInitializer)(__attribute__((ns_consumed)) id, SEL, N
 typedef id (*PlaylistTrackInitializer)(__attribute__((ns_consumed)) id, SEL, id, id, id, id) __attribute__((ns_returns_retained));
 typedef id (*PlaylistSkipInitializer)(__attribute__((ns_consumed)) id, SEL, id) __attribute__((ns_returns_retained));
 
-static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
+static BOOL fetchHostContent(NSString *uri, void (^completion)(NSArray *)) {
     BOOL library = [uri isEqualToString:@"spotify:collection:playlists"] || validPlaylistFolderURI(uri);
-    if ((!library && !validPlaylistURI(uri)) || !completion) return NO;
+    BOOL album = usesStateRestrictions && validAlbumURI(uri);
+    if ((!library && !album && !validPlaylistURI(uri)) || !completion) return NO;
     id controller = readObject(playlistContentService, NSSelectorFromString(@"provideContentController"));
     SEL resolve = NSSelectorFromString(@"resolveChildContentOfParentWithURI:options:requestOrigin:withCompletionHandler:");
     IMP resolveMethod = checkedImplementation(controller, resolve, "v@:@@@@");
@@ -320,20 +326,31 @@ static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
     id options = [NSClassFromString(@"SPTExternalIntegrationContentRequestOptionsModel") alloc];
     IMP initMethod = checkedImplementation(options, initialize, "@@:Q@");
     if (!resolveMethod || !initMethod) return NO;
-    options = ((PlaylistOptionsInitializer)initMethod)(options, initialize, 2000, @[]);
-    NSURL *playlist = [NSURL URLWithString:uri];
-    if (!options || !playlist) return NO;
-    void (^receive)(id, id) = ^(id response, __unused id error) {
+    NSUInteger limit = album ? 500 : 2000;
+    options = ((PlaylistOptionsInitializer)initMethod)(options, initialize, limit, @[]);
+    NSURL *parent = [NSURL URLWithString:uri];
+    if (!options || !parent) return NO;
+    __block BOOL finished = NO;
+    void (^finish)(NSArray *) = ^(NSArray *rows) {
+        if (finished) return;
+        finished = YES;
+        completion(rows);
+    };
+    if (album) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 4 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{ finish(@[]); });
+    }
+    void (^receive)(id, id) = ^(id response, id error) {
         id items = [response isKindOfClass:NSArray.class] ? response : readObject(response, NSSelectorFromString(@"items"));
         NSMutableArray *rows = [NSMutableArray array];
-        if ([items isKindOfClass:NSArray.class]) {
-            NSUInteger count = MIN([items count], 2000);
+        if ([items isKindOfClass:NSArray.class] && (!album || (!error && [items count] < limit))) {
+            NSUInteger count = MIN([items count], limit);
             for (NSUInteger i = 0; i < count; i++) {
                 id item = items[i];
                 NSString *itemURI = stringValue(readObject(item, NSSelectorFromString(@"URI")));
                 if (library) {
                     if (!validPlaylistURI(itemURI) && !validPlaylistFolderURI(itemURI)) continue;
-                } else if (!validPlaylistTrackURI(itemURI) || readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
+                } else if ((album && ![itemURI hasPrefix:@"spotify:track:"]) || !validPlaylistTrackURI(itemURI) ||
+                           readFlag(item, NSSelectorFromString(@"isContainer"), YES) ||
                            readFlag(item, NSSelectorFromString(@"is19PlusContent"), NO)) {
                     continue;
                 }
@@ -348,9 +365,9 @@ static BOOL fetchPlaylistContent(NSString *uri, void (^completion)(NSArray *)) {
                 [rows addObject:row];
             }
         }
-        dispatch_async(dispatch_get_main_queue(), ^{ completion(rows); });
+        dispatch_async(dispatch_get_main_queue(), ^{ finish(rows); });
     };
-    ((void (*)(id, SEL, id, id, id, id))resolveMethod)(controller, resolve, playlist, options, nil, receive);
+    ((void (*)(id, SEL, id, id, id, id))resolveMethod)(controller, resolve, parent, options, nil, receive);
     return YES;
 }
 
@@ -592,7 +609,7 @@ static void bindPlayback(void) {
         [LyssnaSpotifyBridge bindSeek:^BOOL(double time) { return seekPlayback(time); }
                               command:^BOOL(NSString *command) { return sendPlaybackCommand(command); }];
         [LyssnaSpotifyBridge bindPlaylistLoad:^BOOL(NSString *uri, void (^completion)(NSArray *)) {
-            return fetchPlaylistContent(uri, completion);
+            return fetchHostContent(uri, completion);
         } play:^BOOL(NSString *uri, NSArray *rows, NSInteger index) {
             return validPlaylistURI(uri) && playOrderedTracks(rows, index);
         }];
@@ -1862,6 +1879,15 @@ static void hookPlaylistReader(void) {
         return ((id (*)(id, SEL))original)(object, selector);
     });
     if (!installMethod(cls, selector, "@@:", replacement, &original)) imp_removeBlock(replacement);
+    if (usesStateRestrictions) {
+        SEL inject = NSSelectorFromString(@"_injectDependenciesWithProvider:");
+        __block IMP originalInject;
+        IMP afterInject = imp_implementationWithBlock(^(id object, id provider) {
+            ((void (*)(id, SEL, id))originalInject)(object, inject, provider);
+            playlistContentService = object;
+        });
+        if (!installMethod(cls, inject, "v@:@", afterInject, &originalInject)) imp_removeBlock(afterInject);
+    }
 }
 
 static void hookRecordingSearch(void) {
