@@ -49,13 +49,14 @@ struct LyricLineFill: View {
     let progress: Double?
     let sungOpacity: Double
     let unsungOpacity: Double
+    var feather = 0.2
 
     var body: some View {
         let lyrics = Text(text).font(font)
         if let progress {
-            let edge = 1.2 * progress - 0.2
-            let stops = [0, max(0, edge), min(1, edge + 0.2), 1].map { location in
-                let blend = min(1, max(0, (location - edge) / 0.2))
+            let edge = (1 + feather) * progress - feather
+            let stops = [0, max(0, edge), min(1, edge + feather), 1].map { location in
+                let blend = min(1, max(0, (location - edge) / feather))
                 let opacity = sungOpacity + (unsungOpacity - sungOpacity) * blend
                 return Gradient.Stop(color: color.opacity(opacity), location: location)
             }
@@ -92,7 +93,7 @@ struct TimedLine: View {
                 layout.text(for: resolved)
                     .foregroundStyle(.white)
                     .textRenderer(WordSweep(content: resolved, frames: frames, time: time?.position,
-                                            sung: sung, em: em, feather: style.feather, accent: accent,
+                                            sung: sung, em: em, feather: style.feather, appleStyle: style.appleStyle, accent: accent,
                                             highlight: highlight, markerRGB: markerRGB, sungOpacity: sungOpacity,
                                             unsungOpacity: unsungOpacity, trailing: alignment == .trailing,
                                             markerWords: words, nextMarkerStart: nextMarkerStart,
@@ -116,7 +117,7 @@ struct TimedLine: View {
     }
 
     private func fallback(_ syllable: TimedSyllable, frame: LyricCueFrame?) -> some View {
-        let motion = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time?.position, sung: sung))
+        let motion = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time?.position, sung: sung, appleStyle: style.appleStyle))
         let color = syllable.color(accent)
         let marker = markerRGB.map(LyssnaColor.rgb) ?? color
         return HStack(spacing: 0) {
@@ -140,7 +141,8 @@ struct TimedLine: View {
     private func fallbackPiece(_ value: String, motion: LyricMotionState, marker: Color, letter: Bool) -> some View {
         let text = Text(verbatim: value).fixedSize()
         let edge = motion.edge
-        let strength = motion.glow * (letter ? 1.85 : 0.35)
+        let strength = style.appleStyle ? motion.glow : motion.glow * (letter ? 1.85 : 0.35)
+        let blur = style.appleStyle ? em * 0.14 : 4 + motion.glow * (letter ? 12 : 2)
         let width = min(1, max(0, edge + style.feather))
         return text.foregroundStyle(LyssnaColor.paper.opacity(edge >= 1 ? sungOpacity : unsungOpacity))
             .overlay {
@@ -163,7 +165,7 @@ struct TimedLine: View {
                     }
                 }
             }
-            .shadow(color: .white.opacity(min(1, max(0, strength))), radius: strength > 0.005 ? 4 + motion.glow * (letter ? 12 : 2) : 0)
+            .shadow(color: .white.opacity(min(1, max(0, strength))), radius: strength > 0.005 ? blur : 0)
             .scaleEffect(motion.scale, anchor: .init(x: 0.5, y: 0.75))
             .offset(y: motion.lift * em)
     }
@@ -180,9 +182,9 @@ private struct TimedSyllable {
     var joinedAfter = false
     var scales = true
 
-    func edge(at time: TimeInterval?, sung: Bool) -> Double {
-        let finished = time.map { $0 >= cue.motionEnd } ?? sung
-        return cue.valid && finished ? 1 : -0.2
+    func edge(at time: TimeInterval?, sung: Bool, appleStyle: Bool) -> Double {
+        let finished = time.map { $0 >= (appleStyle ? cue.end : cue.motionEnd) } ?? sung
+        return cue.valid && finished ? 1 : appleStyle ? -0.36 : -0.2
     }
 
     func color(_ accent: Color) -> Color { singer.map(LyssnaColor.singer) ?? accent }
@@ -236,6 +238,11 @@ private final class TimedLineLayout {
         }
 
         let groups = zip(starts, starts.dropFirst() + [syllables.count]).map { start, end in start..<end }
+        for group in groups {
+            let timed = syllables[group].lazy.map(\.cue).filter(\.valid)
+            guard let first = timed.map(\.start).min(), let last = timed.map(\.end).max() else { continue }
+            for index in group where syllables[index].cue.letters > 0 { syllables[index].cue.rippleRange = first...last }
+        }
         let content = TimedLineContent(syllables: syllables, cues: syllables.map(\.cue), groups: groups)
         self.key = key
         self.content = content
@@ -298,6 +305,7 @@ private struct WordSweep: TextRenderer {
     let sung: Bool
     let em: CGFloat
     let feather: Double
+    let appleStyle: Bool
     let accent: Color
     let highlight: Bool
     let markerRGB: Int?
@@ -514,7 +522,7 @@ private struct WordSweep: TextRenderer {
                       width: CGFloat, in context: GraphicsContext) {
         let syllable = content.syllables[cue.word]
         let frame = frames[cue.word]
-        let word = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time, sung: sung))
+        let word = frame?.word ?? LyricMotionState(edge: syllable.edge(at: time, sung: sung, appleStyle: appleStyle))
         let motion = cue.letter.flatMap { frame?.letters[$0] } ?? word
         let bounds = run.typographicBounds.rect
         guard bounds.width > 0, bounds.height > 0 else { return }
@@ -568,8 +576,8 @@ private struct WordSweep: TextRenderer {
     private func drawHalo(_ run: Text.Layout.Run, motion: LyricMotionState, letter: Bool,
                           in context: GraphicsContext) {
         var halo = context
-        let opacity = min(1, motion.glow * (letter ? 1.85 : 0.35))
-        let radius = 4 + motion.glow * (letter ? 12 : 2)
+        let opacity = min(1, appleStyle ? motion.glow : motion.glow * (letter ? 1.85 : 0.35))
+        let radius = appleStyle ? em * 0.14 : 4 + motion.glow * (letter ? 12 : 2)
         halo.addFilter(.shadow(color: .white.opacity(opacity), radius: radius, options: .shadowOnly))
         halo.draw(run)
     }

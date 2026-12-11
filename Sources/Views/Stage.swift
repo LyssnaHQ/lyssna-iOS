@@ -875,7 +875,10 @@ struct LyricPanel<Handle: View>: View {
         let past = time.position >= end
         let live = line.start <= time.position && time.position < end + 1.2
         let style = LyricAnimatorStyle(values: settings.activeMotion, legacy: settings.animatorPreset == .legacy,
+                                       appleStyle: timed && settings.usesAppleStyleMotion,
                                        simple: settings.simpleLyrics, reduceMotion: reduceMotion, strength: 0.35)
+        let sung = style.appleStyle ? 1.0 : 0.85
+        let unsung = style.appleStyle ? 0.42 : 0.5
         return VStack(alignment: .leading, spacing: 4) {
             if timed, !line.words.isEmpty {
                 if #available(iOS 18.0, *) {
@@ -883,7 +886,7 @@ struct LyricPanel<Handle: View>: View {
                         TimedLine(words: line.words, time: live ? time : nil, font: font, em: captionSize, accent: tint,
                                   alignment: .leading, highlight: settings.effects.contains(.highlighter),
                                   style: style, estimated: estimated, sung: past,
-                                  markerRGB: settings.markerRGB, lineLimit: 3)
+                                  markerRGB: settings.markerRGB, sungOpacity: sung, unsungOpacity: unsung, lineLimit: 3)
                     }
                         .accessibilityElement()
                         .accessibilityLabel(text)
@@ -894,7 +897,7 @@ struct LyricPanel<Handle: View>: View {
                 let progress = timed && !style.simple && !past
                     ? LyricMotionCue.progress(time.position, start: line.start, end: end) : nil
                 LyricLineFill(text: text, font: font, color: tint, progress: progress,
-                              sungOpacity: 0.85, unsungOpacity: 0.5).lineLimit(3)
+                              sungOpacity: sung, unsungOpacity: unsung, feather: style.feather).lineLimit(3)
             }
             if settings.effects.contains(.romanization), !line.romanization.isEmpty {
                 Text(line.romanization).font(.caption).foregroundStyle(tint.opacity(0.76)).lineLimit(1)

@@ -111,6 +111,9 @@ struct LyssnaSettings: Codable, Equatable {
     var enabledSources: [LyricSource] { sourceOrder.filter { !disabledSources.contains($0) } }
     var markerRGB: Int? { useSingerColors ? nil : highlighterRGB }
     var activeMotion: MotionPreset { animatorPreset.values(custom: motion) }
+    var usesAppleStyleMotion: Bool {
+        animatorPreset == .appleStyle && !simpleLyrics && !effects.contains(.highlighter)
+    }
     var appleArtworkPlacement: AppleArtworkPlacement {
         get { showMotionCovers ? (motionCoversReplaceAlbum ? .cover : .canvas) : .off }
         set {
@@ -587,7 +590,7 @@ enum DesktopPreferences {
         if let raw = values["ttml_reviewer"] as? String, let value = LyricReviewerMode(rawValue: raw) { settings.reviewer = value }
         if let value = values["experimental_word_sync"] as? Bool { settings.estimateWords = value }
         if let animator = values["lyrics_animator"] as? [String: Any] {
-            if let raw = animator["preset"] as? String, let preset = LyricAnimatorPreset(rawValue: raw) {
+            if let raw = animator["preset"] as? String, let preset = LyricAnimatorPreset(rawValue: raw == "Bloom" ? "AppleStyle" : raw) {
                 settings.animatorPreset = preset
             }
             if let custom = animator["custom"] as? [String: Double] {

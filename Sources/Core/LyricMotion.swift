@@ -2,6 +2,7 @@ import Foundation
 
 enum LyricAnimatorPreset: String, Codable, CaseIterable, Identifiable {
     case lyssna = "Lyssna"
+    case appleStyle = "AppleStyle"
     case legacy = "Legacy"
     case bouncy = "Bouncy"
     case custom = "Custom"
@@ -11,6 +12,7 @@ enum LyricAnimatorPreset: String, Codable, CaseIterable, Identifiable {
     var title: String {
         switch self {
         case .lyssna: return "Lyssna (Default)"
+        case .appleStyle: return "Apple Music Style"
         case .legacy: return "Lyssna (Legacy)"
         case .bouncy: return "Bouncy Lyrics"
         case .custom: return "Custom"
@@ -19,7 +21,7 @@ enum LyricAnimatorPreset: String, Codable, CaseIterable, Identifiable {
 
     func values(custom: MotionPreset) -> MotionPreset {
         switch self {
-        case .lyssna: return MotionPreset()
+        case .lyssna, .appleStyle: return MotionPreset()
         case .legacy: return MotionPreset(wordPeakScale: 1.075)
         case .bouncy:
             return MotionPreset(wordPeakScale: 1.2, letterPeakScale: 1.5, verticalStrength: 15,
@@ -159,6 +161,7 @@ struct LyricMotionCue: Equatable {
     var start: TimeInterval
     var end: TimeInterval
     var letters = 0
+    var rippleRange: ClosedRange<TimeInterval>?
 
     var valid: Bool { start.isFinite && end.isFinite && start >= 0 && end > start }
     var motionEnd: TimeInterval { letters > 0 ? end - 0.25 : end }
@@ -182,11 +185,12 @@ struct LyricAnimationTime: Equatable {
 struct LyricAnimatorStyle: Equatable {
     var values = MotionPreset()
     var legacy = false
+    var appleStyle = false
     var simple = false
     var reduceMotion = false
     var strength = 1.0
 
-    var feather: Double { simple ? 0.3 : 0.2 }
+    var feather: Double { appleStyle ? 0.36 : simple ? 0.3 : 0.2 }
 }
 
 /// Playback state for one displayed line. Only sung and settling cues allocate
@@ -207,7 +211,7 @@ final class LyricLineAnimator {
     func frames(for cues: [LyricMotionCue], time: LyricAnimationTime, style: LyricAnimatorStyle) -> [Int: LyricCueFrame] {
         if style != self.style {
             self.style = style
-            curves = Curves(style.values)
+            curves = style.appleStyle ? nil : Curves(style.values)
             reset()
         }
         if let previous, time.position < previous.position - 0.04 ||
@@ -217,6 +221,14 @@ final class LyricLineAnimator {
         if previous == time { return lastFrames }
         let seconds = min(0.1, max(0, time.frame - (previous?.frame ?? time.frame - 1 / 60)))
         previous = time
+        if style.appleStyle {
+            var visible = [Int: LyricCueFrame]()
+            for (index, cue) in cues.enumerated() where cue.valid && cue.start <= time.position && time.position < cue.end {
+                visible[index] = appleFrame(for: cue, position: time.position, style: style)
+            }
+            lastFrames = visible
+            return visible
+        }
         guard let curves else { return [:] }
 
         let current = time.position + (style.simple ? 0 : 0.09)
@@ -241,6 +253,36 @@ final class LyricLineAnimator {
         }
         lastFrames = visible
         return visible
+    }
+
+    private func appleFrame(for cue: LyricMotionCue, position: TimeInterval, style: LyricAnimatorStyle) -> LyricCueFrame {
+        let elapsed = position - cue.start
+        let duration = max(0.001, cue.end - cue.start)
+        let motionStrength = style.reduceMotion ? 0 : style.strength
+        func highlight(_ progress: Double, glow: Double) -> LyricMotionState {
+            let coverage = min(1, max(0, progress))
+            let halo = glow * motionStrength * smoothRamp(coverage * 3) * smoothRamp((1 - coverage) * 3)
+            return LyricMotionState(glow: halo, edge: (1 + style.feather) * coverage - style.feather)
+        }
+        let word = highlight(elapsed / duration, glow: 0.18)
+        guard cue.letters > 0 else { return LyricCueFrame(word: word, letters: []) }
+        let group = cue.rippleRange ?? cue.start...cue.end
+        let envelope = smoothRamp((position - group.lowerBound) / 0.12) * smoothRamp((group.upperBound - position) / 0.12)
+        let letterDuration = duration / Double(cue.letters)
+        let letters = (0..<cue.letters).map { index in
+            let start = Double(index) * letterDuration
+            var letter = highlight((elapsed - start) / letterDuration, glow: 0.24)
+            let distance = abs(elapsed - start - 0.5 * letterDuration)
+            let wave = 1 - smoothRamp(distance / max(0.11, letterDuration * 0.8))
+            letter.lift = -0.016 * wave * envelope * motionStrength
+            return letter
+        }
+        return LyricCueFrame(word: word, letters: letters)
+    }
+
+    private func smoothRamp(_ value: Double) -> Double {
+        let phase = min(1, max(0, value))
+        return phase * phase * (3 - 2 * phase)
     }
 
     private func letterFrames(for cue: LyricMotionCue, at progress: Double, curves: Curves, seconds: TimeInterval,

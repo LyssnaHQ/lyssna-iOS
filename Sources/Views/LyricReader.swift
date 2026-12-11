@@ -510,6 +510,7 @@ private struct LyricRow: View, Equatable {
     private var style: LyricAnimatorStyle {
         LyricAnimatorStyle(values: reviewing ? MotionPreset() : settings.activeMotion,
                             legacy: !reviewing && settings.animatorPreset == .legacy,
+                            appleStyle: timed && !reviewing && settings.usesAppleStyleMotion,
                             simple: !reviewing && settings.simpleLyrics, reduceMotion: reduceMotion || reviewing)
     }
     private var readingStyle: LyricAnimatorStyle {
@@ -517,8 +518,8 @@ private struct LyricRow: View, Equatable {
         reading.strength = 0.35
         return reading
     }
-    private var sung: Double { line.backing ? 0.6 : style.simple ? 1 : 0.85 }
-    private var unsung: Double { line.backing || style.simple ? 0.3 : 0.5 }
+    private var sung: Double { line.backing ? 0.6 : style.simple || style.appleStyle ? 1 : 0.85 }
+    private var unsung: Double { line.backing || style.simple ? 0.3 : style.appleStyle ? 0.42 : 0.5 }
     private var opacity: Double { active ? 1 : style.simple ? (past ? 0.35 : 0.45) : (past ? 0.497 : 0.51) }
 
     static func == (lhs: Self, rhs: Self) -> Bool {
@@ -546,7 +547,7 @@ private struct LyricRow: View, Equatable {
                     time?.position ?? line.start, start: line.start, end: end
                 ) : nil
                 LyricLineFill(text: line.text, font: font, color: .white, progress: progress,
-                              sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung)
+                              sungOpacity: active || past ? sung : unsung, unsungOpacity: unsung, feather: style.feather)
                     .fixedSize(horizontal: false, vertical: true)
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {
