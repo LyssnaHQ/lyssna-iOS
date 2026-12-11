@@ -9,6 +9,7 @@ struct SpaceGravityLyrics: UIViewRepresentable {
     let position: () -> TimeInterval
     var seek: ((TimeInterval) -> Void)?
     var interact: () -> Void = {}
+    var spectrum: LyricSpectrumSurface? = nil
 
     func makeUIView(context: Context) -> KaraokeGravityField { KaraokeGravityField() }
 
@@ -16,6 +17,7 @@ struct SpaceGravityLyrics: UIViewRepresentable {
         view.position = position
         view.seekTo = seek
         view.interact = interact
+        view.spectrum = spectrum
         view.configure(lines: document.lines, appearance: GravityAppearance(settings: settings))
     }
 
@@ -184,6 +186,7 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
     var position: () -> TimeInterval = { 0 }
     var seekTo: ((TimeInterval) -> Void)?
     var interact: () -> Void = {}
+    weak var spectrum: LyricSpectrumSurface?
     private var trails = [Int: GravityInkTrail]()
     private var trailLayers = [Int: CAShapeLayer]()
     private var words = [Word]()
@@ -380,6 +383,9 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
                     body.angle = (body.angle + body.spin * step).truncatingRemainder(dividingBy: .pi * 2)
                     constrain(body)
                 }
+            }
+            if delta > 0, let frame = spectrum?.frame(in: self, at: stamp) {
+                for body in active where body.born < stamp { collide(body, with: frame) }
             }
         }
         var expired = [Int]()
@@ -617,6 +623,22 @@ final class KaraokeGravityField: UIView, UIGestureRecognizerDelegate {
                 other.velocity.dx -= dx / distance * nudge; other.velocity.dy -= dy / distance * nudge
             }
         }
+    }
+
+    private func collide(_ body: Body, with frame: LyricSpectrumFrame) {
+        let ink = body.plan.inkBounds
+            .offsetBy(dx: -body.plan.layoutWidth / 2, dy: -body.plan.height / 2)
+            .applying(CGAffineTransform(scaleX: body.scale, y: body.scale))
+        guard let contact = frame.contact(center: body.position, ink: ink, angle: body.angle) else { return }
+        let approach = max(0, body.velocity.dy + contact.rise)
+        let launch = min(360, 62 + approach * 0.52 + contact.depth * 0.5)
+        body.position.y -= contact.depth + 0.5
+        body.velocity.dy = min(body.velocity.dy, -launch)
+        body.velocity.dx += contact.offset * launch * 0.38
+        let spin = body.spin + contact.offset * launch * 0.45 * .pi / 180
+        let limit: CGFloat = 138 * .pi / 180
+        body.spin = min(limit, max(-limit, spin))
+        constrain(body)
     }
 
     private func constrain(_ body: Body) {

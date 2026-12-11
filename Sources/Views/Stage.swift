@@ -211,6 +211,7 @@ private struct StageView: View {
     @State private var playbackNotice = false
     @State private var controlsVisible = true
     @State private var lastInteraction = 0
+    @State private var spectrumSurface = LyricSpectrumSurface()
     @GestureState private var dragging = CGSize.zero
 
     private var settings: LyssnaSettings { preferences.values }
@@ -295,7 +296,9 @@ private struct StageView: View {
                     .overlay(alignment: .bottom) {
                         if settings.effects.contains(.pulse), settings.pulseOpacity > 0, !reduceMotion, let song {
                             LyricAudioVisualizer(session: session, song: song, opacity: settings.pulseOpacity,
-                                                 frameRate: settings.animationFrameRate, fallback: session.document)
+                                                 frameRate: settings.animationFrameRate, fallback: session.document,
+                                                 surface: usesGravity ? spectrumSurface : nil)
+                                .id(song.uri)
                         }
                     }
             }
@@ -678,7 +681,9 @@ private struct StageView: View {
                             }
                         }
                         SpaceGravityLyrics(document: document, settings: settings,
-                                           position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls)
+                                           position: { session.playback.elapsed - offset }, seek: gravitySeek, interact: revealControls,
+                                           spectrum: settings.effects.contains(.pulse) && settings.pulseOpacity > 0 && session.playback.playing
+                                               ? spectrumSurface : nil)
                             .modifier(GravityRainbow(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate))
                     } else {
                         LyricPlaybackTimeline(playing: session.playback.playing, framesPerSecond: settings.animationFrameRate,
