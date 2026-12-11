@@ -14,6 +14,13 @@ enum SubmissionLane: String, CaseIterable, Identifiable {
     }
 }
 
+struct SubmissionLink: Codable, Hashable, Sendable {
+    var platform: String
+    var externalID: String
+
+    enum CodingKeys: String, CodingKey { case platform, externalID = "external_id" }
+}
+
 struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var id: UUID
     var songTitle: String
@@ -27,6 +34,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
     var instrumental: Bool?
     var songID: UUID?
     var decidedAt: String?
+    var proposedLinks: [SubmissionLink]?
 
     enum CodingKeys: String, CodingKey {
         case id, status, instrumental
@@ -37,6 +45,7 @@ struct ReviewSubmission: Decodable, Identifiable, Sendable {
         case songID = "song_id"
         case decidedAt = "decided_at"
         case decidedBy = "decided_by"
+        case proposedLinks = "proposed_links"
     }
 
     var path: String { "/v1/submissions/\(id.uuidString.lowercased())" }

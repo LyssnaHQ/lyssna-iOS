@@ -329,17 +329,10 @@ actor LyssnaService {
     }
 
     func resubmitDelegated(_ submission: ReviewSubmission, ttml: String, as delegation: LyssnaDelegation) async throws -> ReviewSubmission {
-        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
-        let (head, _) = try await delegatedSubmission(submission.id, as: delegation)
-        guard head.headRevision == submission.headRevision, head.canResubmit, activeDelegation() == delegation else {
-            throw LyricsServiceError.unavailable("This submission changed. Reopen it before sending your revision.")
-        }
-        let reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]),
-                                             delegation: delegation)
-        try requireSuccess(reply, fallback: "Couldn’t resubmit lyrics.")
-        let result = try reply.decode(ReviewSubmission.self)
-        guard result.submitterID == delegation.account.id else { throw LyricsServiceError.staleConfiguration }
-        return result
+        let revision = accountRevision
+        try await requireDelegation(delegation)
+        return try await updateSubmission(submission, ttml: ttml, submitter: delegation.account.id,
+                                          account: revision, as: delegation)
     }
 
     func requestLyrics(for trackID: String) async throws -> Int {
@@ -529,22 +522,28 @@ actor LyssnaService {
     }
 
     func resubmit(_ submission: ReviewSubmission, ttml: String, account: Int) async throws -> ReviewSubmission {
-        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
-        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
-        guard let profile = try await profile(), let submitter = profile.id,
-              activeDelegation() == nil, account == accountRevision else {
+        guard let profile = try await profile(account: account), let submitter = profile.id, activeDelegation() == nil else {
             throw LyricsServiceError.unavailable("Sign in as the submitter to resubmit these lyrics.")
         }
-        let current = try await accountRequest(submission.path)
+        return try await updateSubmission(submission, ttml: ttml, submitter: submitter, account: account)
+    }
+
+    private func updateSubmission(_ submission: ReviewSubmission, ttml: String, submitter: UUID, account: Int,
+                                  as delegation: LyssnaDelegation? = nil, requireRequestedChanges: Bool = false) async throws -> ReviewSubmission {
+        guard ttml.utf8.count <= LyricFiles.byteLimit else { throw LyricFileError.tooLarge }
+        guard account == accountRevision, activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+        let current = try await accountRequest(submission.path, delegation: delegation)
         try requireSuccess(current, fallback: "Couldn’t check current revision.")
         let head = try current.decode(ReviewSubmission.self)
-        guard account == accountRevision, activeDelegation() == nil, head.submitterID == submitter,
-              head.headRevision == submission.headRevision, head.canResubmit else {
-            throw LyricsServiceError.unavailable("This submission changed. Reopen it before sending your revision.")
+        guard account == accountRevision, activeDelegation() == delegation, head.submitterID == submitter,
+              head.headRevision == submission.headRevision, head.canResubmit,
+              !requireRequestedChanges || head.status == "changes_requested" else {
+            throw LyricsServiceError.unavailable("This submission changed. Reopen it from Sync Feedback before resubmitting.")
         }
         let reply: LyricsHTTP.Reply
         do {
-            reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]))
+            reply = try await accountRequest(submission.path + "/ttml", method: "POST", body: json(["ttml": ttml]),
+                                             delegation: delegation)
         } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
             throw LyricsServiceError.unavailable("Resubmission status is unknown. Refresh Sync feedback before trying again.")
         }
@@ -552,7 +551,44 @@ actor LyssnaService {
             throw LyricsServiceError.unavailable("Resubmission status is unknown. Refresh Sync feedback before trying again.")
         }
         try requireSuccess(reply, fallback: "Couldn’t resubmit lyrics.")
-        return try reply.decode(ReviewSubmission.self)
+        guard let result = try? reply.decode(ReviewSubmission.self), result.id == submission.id,
+              result.submitterID == submitter || (result.submitterID == nil && delegation == nil) else {
+            throw LyricsServiceError.unavailable("Resubmission status is unknown. Refresh Sync feedback before trying again.")
+        }
+        return result
+    }
+
+    private func submissionNeedingChanges(for links: [SubmissionLink], submitter: UUID, account: Int,
+                                          as delegation: LyssnaDelegation?) async throws -> ReviewSubmission? {
+        struct SongLinks: Decodable { var links: [SubmissionLink]? }
+        guard account == accountRevision, activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+        let submissions: [ReviewSubmission]
+        if let delegation { submissions = try await delegatedSubmissions(delegation) }
+        else { submissions = try await self.submissions(in: .mine) }
+        let recording = Set(links)
+        var knownLinks = [UUID: [SubmissionLink]]()
+        var match: ReviewSubmission?
+        for candidate in submissions where candidate.submitterID == submitter &&
+            candidate.status == "changes_requested" && candidate.canResubmit {
+            guard account == accountRevision, activeDelegation() == delegation else { throw LyricsServiceError.staleConfiguration }
+            if recording.isDisjoint(with: candidate.proposedLinks ?? []) {
+                guard let songID = candidate.songID else { continue }
+                if knownLinks[songID] == nil {
+                    let song = try await accountRequest("/v1/songs/\(songID.uuidString.lowercased())")
+                    if song.status == 404 { knownLinks[songID] = [] }
+                    else {
+                        try requireSuccess(song, fallback: "Couldn’t match this song to a submission. Open it from Sync Feedback to resubmit.")
+                        knownLinks[songID] = try song.decode(SongLinks.self).links ?? []
+                    }
+                }
+                guard !recording.isDisjoint(with: knownLinks[songID] ?? []) else { continue }
+            }
+            if let match, match.id != candidate.id {
+                throw LyricsServiceError.unavailable("Multiple submissions match this song. Open the right one from Sync Feedback.")
+            }
+            match = candidate
+        }
+        return match
     }
 
     func signOut() async throws {
@@ -597,7 +633,7 @@ actor LyssnaService {
         submitting = true
         defer { submitting = false }
         let revision = accountRevision
-        guard let profile = try await profile() else { throw LyricsServiceError.signedOut }
+        guard let profile = try await profile(account: revision) else { throw LyricsServiceError.signedOut }
         guard profile.emailVerified else {
             throw LyricsServiceError.unavailable("Confirm your email on Lyssna before submitting lyrics.")
         }
@@ -608,10 +644,10 @@ actor LyssnaService {
             }
         }
 
-        var links = [SubmissionBody.Link]()
+        var links = [SubmissionLink]()
         if let isrc { links.append(.init(platform: "isrc", externalID: isrc)) }
         if let spotifyID { links.append(.init(platform: "spotify", externalID: spotifyID)) }
-        let input = SubmissionBody(
+        var input = SubmissionBody(
             ttml: ttml, instrumental: document.instrumental ? true : nil, links: links,
             title: song.title, artists: song.artist.stripped.isEmpty ? [] : [song.artist],
             album: song.album.stripped.isEmpty ? nil : song.album,
@@ -619,18 +655,29 @@ actor LyssnaService {
                 .init(appleID: $0.appleID, sha256: $0.sha256)
             }
         )
-        let reply: LyricsHTTP.Reply
-        do {
-            reply = try await accountRequest("/v1/submissions", method: "POST", body: json(input), delegation: delegation)
-        } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
-            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        var reply = try await sendSubmission(input, account: revision, as: delegation)
+        if input.appleOriginal != nil, !reply.succeeded, Self.problem(reply)?.error == "apple_not_word_synced" {
+            input.appleOriginal = nil
+            reply = try await sendSubmission(input, account: revision, as: delegation)
         }
-        if reply.status >= 500 {
-            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        let result: SubmissionReply
+        let conflict = Self.problem(reply)?.error
+        if let ttml, let submitter = delegation?.account.id ?? profile.id,
+           activeDelegation() == delegation, !reply.succeeded,
+           ["pending_exists", "own_open_edit", "open_limit"].contains(conflict ?? ""),
+           let matching = try await submissionNeedingChanges(for: links, submitter: submitter, account: revision, as: delegation) {
+            let updated = try await updateSubmission(matching, ttml: ttml, submitter: submitter, account: revision,
+                                                     as: delegation, requireRequestedChanges: true)
+            result = SubmissionReply(status: updated.status, songTitle: updated.songTitle,
+                                     songID: (updated.songID ?? matching.songID)?.uuidString, submitterID: updated.submitterID)
+        } else {
+            try requireSuccess(reply, fallback: "Couldn’t submit lyrics.")
+            guard let decoded = try? reply.decode(SubmissionReply.self) else {
+                throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+            }
+            result = decoded
         }
-        try requireSuccess(reply, fallback: "Couldn’t submit lyrics.")
-        guard let result = try? reply.decode(SubmissionReply.self),
-              ["approved", "pending"].contains(result.status) else {
+        guard ["approved", "pending"].contains(result.status) else {
             throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
         }
         if let delegation, let submitter = result.submitterID, submitter != delegation.account.id {
@@ -658,6 +705,20 @@ actor LyssnaService {
             }
         }
         return LyssnaSubmission(approved: approved, message: message)
+    }
+
+    private func sendSubmission(_ input: SubmissionBody, account: Int, as delegation: LyssnaDelegation?) async throws -> LyricsHTTP.Reply {
+        guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
+        let reply: LyricsHTTP.Reply
+        do {
+            reply = try await accountRequest("/v1/submissions", method: "POST", body: json(input), delegation: delegation)
+        } catch let error as URLError where [.timedOut, .networkConnectionLost, .cancelled].contains(error.code) {
+            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        guard reply.status < 500 else {
+            throw LyricsServiceError.unavailable("Upload status is unknown. Check your submissions on Lyssna before trying again.")
+        }
+        return reply
     }
 
     func lookup(_ path: String, query: [URLQueryItem] = [], includingMiss: Bool = false) async throws -> LyricsHTTP.Reply? {
@@ -1081,13 +1142,6 @@ actor LyssnaService {
     }
 
     private struct SubmissionBody: Encodable {
-        struct Link: Encodable {
-            var platform: String
-            var externalID: String
-
-            enum CodingKeys: String, CodingKey { case platform, externalID = "external_id" }
-        }
-
         struct Original: Encodable {
             var appleID: String
             var sha256: String
@@ -1097,7 +1151,7 @@ actor LyssnaService {
 
         var ttml: String?
         var instrumental: Bool?
-        var links: [Link]
+        var links: [SubmissionLink]
         var title: String
         var artists: [String]
         var album: String?
