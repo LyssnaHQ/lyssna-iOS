@@ -46,7 +46,7 @@ struct GravityAppearance: Equatable {
         case .leading: textAlignment = .leading
         case .trailing: textAlignment = .trailing
         }
-        font = settings.font
+        font = settings.effectiveLyricFont
         flipDuet = settings.flipDuet
         highlighter = settings.effects.contains(.highlighter)
         showsLinks = highlighter && settings.gravityLinks

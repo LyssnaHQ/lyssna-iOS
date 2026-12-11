@@ -580,7 +580,7 @@ struct CreatorScreen: View {
         }
         .lyssnaPrompt(prompt, dismiss: dismissPrompt)
         .firstUploadNotice(firstUpload, presented: $firstUpload.presented)
-        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+        .environment(\.lyssnaInterfaceFont, session.preferences.values.effectiveInterfaceFont)
     }
 
     private var prompt: LyssnaPrompt? {
@@ -614,7 +614,7 @@ struct CreatorScreen: View {
     }
 
     private func trackHeader(_ song: Song) -> some View {
-        let font = session.preferences.values.interfaceFont
+        let font = session.preferences.values.effectiveInterfaceFont
         return HStack(spacing: 12) {
             CoverArt(song: song, radius: 5).frame(width: 44, height: 44)
             VStack(alignment: .leading, spacing: 4) {

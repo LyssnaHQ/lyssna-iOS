@@ -31,6 +31,9 @@ struct LyssnaSettings: Codable, Equatable {
     var backgroundBlur = 0.0
     var font: StageFont = .inter
     var interfaceFont: StageFont = .metropolis
+    var customLyricsFont = true
+    var customInterfaceFont = true
+    var recentFonts = [StageFont]()
     private var fontDefaultsRevision = 1
     var fontSize = 1.0
     var glass = false
@@ -147,6 +150,9 @@ struct LyssnaSettings: Codable, Equatable {
         }
     }
 
+    var effectiveLyricFont: StageFont { customLyricsFont ? font : .system }
+    var effectiveInterfaceFont: StageFont { customInterfaceFont ? interfaceFont : .system }
+
     init() {}
 
     init(from decoder: any Decoder) throws {
@@ -161,6 +167,9 @@ struct LyssnaSettings: Codable, Equatable {
         backgroundBlur = value(.backgroundBlur, backgroundBlur)
         font = value(.font, font)
         interfaceFont = value(.interfaceFont, interfaceFont)
+        customLyricsFont = value(.customLyricsFont, customLyricsFont)
+        customInterfaceFont = value(.customInterfaceFont, customInterfaceFont)
+        recentFonts = value(.recentFonts, recentFonts)
         if value(.fontDefaultsRevision, 0) < 1 {
             if font == .rounded { font = .inter }
             if interfaceFont == .system { interfaceFont = .metropolis }
@@ -254,6 +263,8 @@ struct LyssnaSettings: Codable, Equatable {
         var seen = Set<LyricSource>()
         sourceOrder = (sourceOrder + LyricSource.defaultOrder).filter { seen.insert($0).inserted }
         fontSize = bounded(fontSize, within: 0.5...2, fallback: 1)
+        var seenFonts = Set<StageFont>()
+        recentFonts = Array(recentFonts.filter { $0 != .system && seenFonts.insert($0).inserted }.prefix(12))
         backgroundBrightness = bounded(backgroundBrightness, within: 0.2...1.5, fallback: 1)
         backgroundBlur = bounded(backgroundBlur, within: 0...1, fallback: 0)
         followLead = bounded(followLead, within: 0...1, fallback: 0.2)
@@ -424,7 +435,9 @@ enum DesktopPreferences {
             "lyric_size": settings.fontSize * 36,
             "lyric_font": settings.font == .inter ? "" : (desktopFonts[settings.font] ?? ""),
             "ui_font": settings.interfaceFont == .metropolis ? "" : (desktopFonts[settings.interfaceFont] ?? ""),
-            "lyrics_font_enabled": settings.font != .system,
+            "lyrics_font_enabled": settings.customLyricsFont && settings.font != .system,
+            "custom_fonts_enabled": settings.customInterfaceFont && settings.interfaceFont != .system,
+            "font_history": settings.recentFonts.compactMap { desktopFonts[$0] },
             "lyric_offset_ms": -settings.offset * 1_000,
             "lyric_song_offsets": settings.songOffsets.mapValues { -$0 * 1_000 },
             "lyrics_pinned_footer": !settings.pinnedCredits ? "off" : (settings.pinnedWriters ? "full" : "no_writers"),
@@ -586,9 +599,14 @@ enum DesktopPreferences {
         }
         if let value = values["gravity_link_width"] as? Double { settings.gravityLinkWidth = value }
         if let value = values["lyric_size"] as? Double { settings.fontSize = value / 36 }
-        if values["lyrics_font_enabled"] as? Bool == false { settings.font = .system }
-        else if let font = font(from: values["lyric_font"], default: .inter) { settings.font = font }
+        if let enabled = values["lyrics_font_enabled"] as? Bool { settings.customLyricsFont = enabled }
+        if let enabled = values["custom_fonts_enabled"] as? Bool { settings.customInterfaceFont = enabled }
+        if let font = font(from: values["lyric_font"], default: .inter) { settings.font = font }
         if let font = font(from: values["ui_font"], default: .metropolis) { settings.interfaceFont = font }
+        if let history = strings(values["font_history"]) {
+            let imported = history.prefix(12).compactMap { font(from: $0, default: .system) }
+            settings.recentFonts = imported + settings.recentFonts
+        }
         if let value = values["lyric_offset_ms"] as? Double { settings.offset = -value / 1_000 }
         if let value = values["lyrics_pinned_footer"] as? String {
             switch value.lowercased() {

@@ -129,11 +129,11 @@ struct LyricReader: View {
         Group {
             switch settings.pinnedCreditMode {
             case .off:
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont, alignment: alignment,
+                LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont, alignment: alignment,
                              playback: playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: rainbowFrame)
             case .contributors:
                 if !document.writers.isEmpty {
-                    LyricWriters(names: document.writers, interfaceFont: settings.interfaceFont, alignment: alignment, rainbowFrame: rainbowFrame)
+                    LyricWriters(names: document.writers, interfaceFont: settings.effectiveInterfaceFont, alignment: alignment, rainbowFrame: rainbowFrame)
                 }
             case .full:
                 EmptyView()
@@ -505,7 +505,7 @@ private struct LyricRow: View, Equatable {
     }
     private var alignment: HorizontalAlignment { trailing ? .trailing : .leading }
     private var points: CGFloat { size * (inCard ? 0.68 : 1) * min(max(settings.fontSize, 0.7), 1.7) * (line.backing ? 0.58 : 1) }
-    private var font: Font { (reviewing ? .inter : settings.font).sized(points, weight: line.backing ? .semibold : .bold) }
+    private var font: Font { (reviewing ? .inter : settings.effectiveLyricFont).sized(points, weight: line.backing ? .semibold : .bold) }
 
     private var accent: Color { reviewing || !settings.showSingerColors ? .white : LyssnaColor.singer(line.singer) }
     private var reading: String { line.romanization }
@@ -535,7 +535,7 @@ private struct LyricRow: View, Equatable {
         VStack(alignment: alignment, spacing: 5) {
             if settings.showSectionHeaders, let section = line.section, !section.isEmpty {
                 Text(section)
-                    .font(settings.interfaceFont.styled(.caption, size: 12, weight: .semibold))
+                    .font(settings.effectiveInterfaceFont.styled(.caption, size: 12, weight: .semibold))
                     .foregroundStyle(.secondary)
             }
             let marker = timed && !reviewing && settings.effects.contains(.highlighter)
@@ -554,23 +554,23 @@ private struct LyricRow: View, Equatable {
             }
             if settings.effects.contains(.romanization), !reading.isEmpty {
                 if timed, let words = line.romanizedWords, !words.isEmpty {
-                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16, weight: .semibold),
+                    TimedLine(words: words, time: time, font: settings.effectiveInterfaceFont.styled(.callout, size: 16, weight: .semibold),
                               em: 16, accent: accent, alignment: alignment, highlight: false,
                               style: readingStyle, estimated: estimated, sung: past)
                 } else {
                     Text(reading)
-                        .font(settings.interfaceFont.styled(.callout, size: 16, weight: .semibold))
+                        .font(settings.effectiveInterfaceFont.styled(.callout, size: 16, weight: .semibold))
                         .foregroundStyle(.white.opacity(active ? 0.80 : 0.44))
                 }
             }
             if settings.effects.contains(.translations), !line.translation.isEmpty {
                 if timed, let words = line.displayTranslationWords, !words.isEmpty {
-                    TimedLine(words: words, time: time, font: settings.interfaceFont.styled(.callout, size: 16),
+                    TimedLine(words: words, time: time, font: settings.effectiveInterfaceFont.styled(.callout, size: 16),
                               em: 16, accent: accent, alignment: alignment, highlight: false,
                               style: readingStyle, estimated: LyricWording.authoredTranslationWords(for: line) == nil, sung: past)
                 } else {
                     Text(line.translation)
-                        .font(settings.interfaceFont.styled(.callout, size: 16))
+                        .font(settings.effectiveInterfaceFont.styled(.callout, size: 16))
                         .foregroundStyle(LyssnaColor.paper.opacity(active ? 0.82 : 0.43))
                 }
             }

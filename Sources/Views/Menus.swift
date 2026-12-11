@@ -100,7 +100,7 @@ struct SettingsScreen: View {
         .onAppear(perform: restorePage)
         .onChange(of: selection) { _, page in remember(page) }
         .onChange(of: compactPath) { _, path in remember(path.last) }
-        .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
+        .environment(\.lyssnaInterfaceFont, preferences.values.effectiveInterfaceFont)
         .background(LyssnaColor.ink.ignoresSafeArea())
         .lyssnaPrompt(settingsPrompt) { settingsPrompt = nil }
     }
@@ -722,7 +722,7 @@ struct TrackScreen: View {
                         HStack(alignment: .center, spacing: 15) {
                             CoverArt(song: song, radius: 6).frame(width: 64, height: 64)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text(song.title).font(session.preferences.values.interfaceFont.styled(.headline, size: 17, weight: .bold))
+                                Text(song.title).font(session.preferences.values.effectiveInterfaceFont.styled(.headline, size: 17, weight: .bold))
                                 if !song.byline.isEmpty { Text(song.byline).foregroundStyle(.secondary) }
                                 if !song.album.isEmpty {
                                     if let url = song.albumLink {
@@ -794,7 +794,7 @@ struct TrackScreen: View {
                 }
                 if let document = session.document {
                     LyssnaSection("Lyrics credits") {
-                        LyricCredits(document: document, interfaceFont: session.preferences.values.interfaceFont,
+                        LyricCredits(document: document, interfaceFont: session.preferences.values.effectiveInterfaceFont,
                                      playback: session.playback, discordUsernames: session.preferences.values.discordCreditUsernames)
                     }
                 } else if !session.preview, session.state == .unavailable,

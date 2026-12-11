@@ -165,7 +165,7 @@ final class LyssnaSpotifyBridge: NSObject {
         let relay = DismissRelay()
         let root = PlaylistOrderScreen(session: session, initialPlaylist: playlist,
                                        initialLocalTrack: localTrack, onClose: { relay.dismiss() })
-            .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+            .environment(\.lyssnaInterfaceFont, session.preferences.values.effectiveInterfaceFont)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller
         controller.overrideUserInterfaceStyle = .dark
@@ -209,7 +209,7 @@ final class LyssnaSpotifyBridge: NSObject {
                 present(settings: settings, in: window, origin: source)
             }
         }
-        .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+        .environment(\.lyssnaInterfaceFont, session.preferences.values.effectiveInterfaceFont)
         let controller = UIHostingController(rootView: root)
         relay.controller = controller
         controller.view.backgroundColor = .clear

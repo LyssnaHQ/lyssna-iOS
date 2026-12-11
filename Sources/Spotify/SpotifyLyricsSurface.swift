@@ -201,7 +201,7 @@ struct SpotifyLyricsSurface: View {
                 VStack(spacing: 0) {
                     HStack {
                         Text("Lyrics")
-                            .font(settings.interfaceFont.styled(.headline, size: 17, weight: .bold))
+                            .font(settings.effectiveInterfaceFont.styled(.headline, size: 17, weight: .bold))
                         Spacer()
                         Button(action: open) {
                             Image(systemName: "arrow.up.left.and.arrow.down.right")
@@ -223,7 +223,7 @@ struct SpotifyLyricsSurface: View {
                                 ProgressView().accessibilityLabel("Loading lyrics")
                             } else if settings.showUnavailableLyrics {
                                 Text("Lyrics unavailable")
-                                    .font(settings.interfaceFont.styled(.subheadline, size: 15))
+                                    .font(settings.effectiveInterfaceFont.styled(.subheadline, size: 15))
                                     .foregroundStyle(.secondary)
                             }
                         }
@@ -259,7 +259,7 @@ private struct SpotifyCaption: View {
             let line = lines[index]
             let marker = settings.effects.contains(.highlighter)
             let words = marker ? HighlighterTiming.words(for: line, endingAt: line.vocalEnd) : line.words
-            let font = settings.font.styled(.headline, size: 18, weight: .bold)
+            let font = settings.effectiveLyricFont.styled(.headline, size: 18, weight: .bold)
             VStack(alignment: .leading, spacing: 2) {
                 neighbor(lines.indices.contains(index - 1) ? lines[index - 1] : nil)
                 if words.isEmpty {
@@ -286,7 +286,7 @@ private struct SpotifyCaption: View {
 
     private func neighbor(_ line: LyricLine?) -> some View {
         Text(verbatim: line?.text ?? " ")
-            .font(settings.font.styled(.caption, size: 12, weight: .semibold))
+            .font(settings.effectiveLyricFont.styled(.caption, size: 12, weight: .semibold))
             .foregroundStyle(.white.opacity(0.32))
             .lineLimit(1)
             .accessibilityHidden(true)

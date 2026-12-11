@@ -84,7 +84,7 @@ struct LyssnaRoot: View {
             }
         }
         .preferredColorScheme(.dark)
-        .environment(\.lyssnaInterfaceFont, preferences.values.interfaceFont)
+        .environment(\.lyssnaInterfaceFont, preferences.values.effectiveInterfaceFont)
         .environment(\.lyssnaMotionDisabled, preferences.values.reduceLyricMotion)
         .modifier(LyssnaPresence(service: session.service, enabled: !session.preview && preferences.values.reportLyssnaActivity))
         .modifier(LyssnaVisiblePlay(session: session, enabled: initialScreen == .lyrics && preferences.values.reportLyssnaActivity))
@@ -530,10 +530,8 @@ private struct StageView: View {
                 ForEach(LyricAnimatorPreset.allCases) { Text($0.title).tag($0) }
             }
         case .font:
-            Picker("Lyrics font", selection: $preferences.values.font) {
-                ForEach(StageFont.builtIn) { Text($0.title).tag($0) }
-                ForEach(preferences.fonts.fonts) { Text($0.title).tag($0.choice) }
-            }
+            LyssnaFontPicker(title: "Lyrics font", field: \.font, enabled: preferences.values.customLyricsFont,
+                             preferences: preferences, library: preferences.fonts)
         }
     }
 
@@ -617,7 +615,7 @@ private struct StageView: View {
             if let alternate = session.alternateSync {
                 Button("Switch to \(alternate.title)", systemImage: "arrow.left.arrow.right",
                        action: session.switchSyncVersion)
-                    .font(settings.interfaceFont.styled(.caption, size: 12, weight: .medium))
+                    .font(settings.effectiveInterfaceFont.styled(.caption, size: 12, weight: .medium))
                     .buttonStyle(.plain)
             }
             credits
@@ -645,7 +643,7 @@ private struct StageView: View {
     }
 
     private func transport(compact: Bool) -> some View {
-        StageTransport(playback: session.playback, interfaceFont: settings.interfaceFont, compact: compact,
+        StageTransport(playback: session.playback, interfaceFont: settings.effectiveInterfaceFont, compact: compact,
                        showsPlaybackControls: showControls || settings.cinemaControls.keepsControls,
                        showsTime: showControls || settings.cinemaControls.keepsTime,
                        volumePosition: settings.volumePosition, glassSeekBar: settings.glassSeekBar,
@@ -664,7 +662,7 @@ private struct StageView: View {
                             Text(next.title).foregroundStyle(.white.opacity(0.9))
                             if !next.artist.isEmpty { Text("· \(next.artist)").foregroundStyle(.white.opacity(0.58)) }
                         }
-                        .font(settings.interfaceFont.styled(.footnote, size: 13, weight: .medium))
+                        .font(settings.effectiveInterfaceFont.styled(.footnote, size: 13, weight: .medium))
                         .lineLimit(1)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     }
@@ -749,7 +747,7 @@ private struct StageView: View {
         if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental || usesGravity {
             let alignment = settings.creditAlignment(for: document)
             LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
-                LyricCredits(document: document, interfaceFont: settings.interfaceFont,
+                LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont,
                              showsWriters: settings.pinnedWriters, alignment: alignment, playback: session.playback,
                              discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
                     .frame(maxWidth: .infinity, alignment: alignment == .trailing ? .trailing : .leading)
@@ -816,7 +814,7 @@ private struct StageView: View {
 
     private func songLabel(_ song: Song, expanded: Bool, trailing: Bool = false) -> some View {
         LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
-            StageSongMetadata(song: song, font: settings.interfaceFont, expanded: expanded, trailing: trailing,
+            StageSongMetadata(song: song, font: settings.effectiveInterfaceFont, expanded: expanded, trailing: trailing,
                               yearPosition: settings.yearPosition) { show(.track) }
                 .modifier(LyricRainbow(frame: frame))
         }
@@ -867,10 +865,10 @@ private struct SongSyncPanel: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text(song.title).font(preferences.values.interfaceFont.styled(.subheadline, size: 15, weight: .semibold))
+            Text(song.title).font(preferences.values.effectiveInterfaceFont.styled(.subheadline, size: 15, weight: .semibold))
                 .foregroundStyle(LyssnaSurface.muted).lineLimit(2)
             Text(String(format: "%+d ms", millisecondDelay))
-                .font(preferences.values.interfaceFont.styled(.title2, size: 21, weight: .bold).monospacedDigit())
+                .font(preferences.values.effectiveInterfaceFont.styled(.title2, size: 21, weight: .bold).monospacedDigit())
                 .accessibilityLabel("Song delay")
                 .accessibilityValue(Text(String(format: "%+d milliseconds", millisecondDelay)))
             HStack {
@@ -887,7 +885,7 @@ private struct SongSyncPanel: View {
         }
         .padding(11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .font(preferences.values.interfaceFont.styled(.subheadline, size: 15))
+        .font(preferences.values.effectiveInterfaceFont.styled(.subheadline, size: 15))
         .tint(LyssnaColor.accent)
     }
 
@@ -920,7 +918,7 @@ struct LyricPanel<Handle: View>: View {
                 LyricRainbowTimeline(enabled: rainbowLyrics && session.playback.song != nil, framesPerSecond: settings.animationFrameRate) { frame in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(session.playback.song?.title ?? "Lyrics")
-                            .font(settings.interfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
+                            .font(settings.effectiveInterfaceFont.styled(.subheadline, size: 15, weight: .semibold)).lineLimit(1)
                         if let song = session.playback.song, !song.byline.isEmpty {
                             Text(song.byline).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                         }
@@ -936,7 +934,7 @@ struct LyricPanel<Handle: View>: View {
                 .frame(maxWidth: .infinity, minHeight: 54, alignment: .leading)
             if let document = session.lyricsForDisplay(settings), settings.pinnedCredits || document.instrumental {
                 LyricRainbowTimeline(enabled: rainbowLyrics, framesPerSecond: settings.animationFrameRate) { frame in
-                    LyricCredits(document: document, interfaceFont: settings.interfaceFont, showsWriters: false,
+                    LyricCredits(document: document, interfaceFont: settings.effectiveInterfaceFont, showsWriters: false,
                                  playback: session.playback, discordUsernames: settings.discordCreditUsernames, rainbowFrame: frame)
                 }
             }
@@ -997,7 +995,7 @@ struct LyricPanel<Handle: View>: View {
 
     private func captionLine(_ line: LyricLine, time: LyricAnimationTime, timed: Bool, estimated: Bool) -> some View {
         let text = line.text
-        let font = settings.font.sized(captionSize, weight: .bold)
+        let font = settings.effectiveLyricFont.sized(captionSize, weight: .bold)
         let tint = settings.showSingerColors ? LyssnaColor.singer(line.singer) : .white
         let end = line.vocalEnd
         let past = time.position >= end
