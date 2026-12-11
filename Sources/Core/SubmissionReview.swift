@@ -27,6 +27,7 @@ struct ReviewSubmission: Codable, Identifiable, Sendable {
     var status: String
     var submitterName: String?
     var submitterID: UUID?
+    var submitterTier: Int?
     var decidedBy: UUID?
     var decisionNote: String?
     var headRevision: UUID?
@@ -48,6 +49,7 @@ struct ReviewSubmission: Codable, Identifiable, Sendable {
         case baseRevision = "base_revision_id"
         case submitterName = "submitter_name", decisionNote = "decision_note"
         case submitterID = "submitter_id"
+        case submitterTier = "submitter_tier"
         case songID = "song_id"
         case decidedAt = "decided_at"
         case decidedBy = "decided_by"
@@ -66,6 +68,28 @@ struct ReviewSubmission: Codable, Identifiable, Sendable {
     var recentActivity: Date? { ReviewMessage.parse(lastActivityAt) }
     var submissionDate: Date? { ReviewMessage.parse(submittedAt) }
     var selfApproved: Bool { status == "approved" && decidedBy != nil && decidedBy == submitterID }
+    var submitterRole: String? {
+        guard let submitterTier else { return nil }
+        switch submitterTier {
+        case 0: return "Lysnner"
+        case 1: return "Syncer"
+        case 2: return "Regular"
+        case 3: return "Trusted"
+        default: return nil
+        }
+    }
+}
+
+struct ReviewTrackMetadata: Sendable {
+    var artists: String?
+    var cover: URL?
+
+    static func imageURL(_ value: String?) -> URL? {
+        if let portrait = CreditPortrait.url(value) { return portrait }
+        guard let value, let url = URL(string: value), url.scheme == "https", url.host == "i.scdn.co",
+              url.user == nil, url.password == nil, url.port == nil else { return nil }
+        return url
+    }
 }
 
 enum ReviewIgnoreReason: String, CaseIterable, Codable, Identifiable {

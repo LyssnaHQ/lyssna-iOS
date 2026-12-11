@@ -581,6 +581,61 @@ actor LyssnaService {
         return profile
     }
 
+    private struct ReviewTrackKey: Hashable {
+        let account: Int
+        let song: UUID?
+        let proposed: String?
+    }
+
+    private var reviewTracks = [ReviewTrackKey: (metadata: ReviewTrackMetadata, expires: Date)]()
+
+    func reviewTrackMetadata(for submission: ReviewSubmission) async -> ReviewTrackMetadata? {
+        let account = accountRevision
+        let proposed = submission.proposedLinks?.lazy.filter { $0.platform == "spotify" }
+            .compactMap { $0.externalID.spotifyTrackURI }.first
+        let key = ReviewTrackKey(account: account, song: submission.songID, proposed: proposed)
+        guard key.song != nil || key.proposed != nil else { return nil }
+        if let cached = reviewTracks[key], cached.expires > Date() { return cached.metadata }
+
+        struct Catalog: Decodable {
+            struct Artist: Decodable { let name: String? }
+            struct Album: Decodable {
+                struct Image: Decodable { let url: String? }
+                let images: [Image]?
+            }
+            let artists: [Artist]?
+            let album: Album?
+        }
+        struct SongInfo: Decodable {
+            let artists: [String]?
+            let cover_url: String?
+            let links: [SubmissionLink]?
+        }
+        var song: SongInfo?
+        if let id = key.song, let reply = try? await accountRequest("/v1/songs/\(id.uuidString.lowercased())"), reply.succeeded {
+            song = try? reply.decode(SongInfo.self)
+        }
+        guard account == accountRevision, !Task.isCancelled else { return nil }
+        let currentURI = song?.links?.lazy.filter { $0.platform == "spotify" }.compactMap { $0.externalID.spotifyTrackURI }.first
+        let uri = proposed ?? currentURI
+        var names = song?.artists ?? []
+        var cover = ReviewTrackMetadata.imageURL(song?.cover_url)
+        if let uri, (names.isEmpty || cover == nil || proposed != nil && proposed != currentURI),
+           let reply = try? await lookup("/v1/tracks/spotify/\(uri.suffix(22))"), let track = try? reply.decode(Catalog.self) {
+            let artists = track.artists?.compactMap(\.name) ?? []
+            if !artists.isEmpty { names = artists }
+            if let art = track.album?.images?.reversed().compactMap({ ReviewTrackMetadata.imageURL($0.url) }).first { cover = art }
+        }
+        guard account == accountRevision, !Task.isCancelled else { return nil }
+        let artists = names.prefix(20).map(\.stripped).filter { !$0.isEmpty }.joined(separator: ", ")
+        let result = ReviewTrackMetadata(artists: artists.isEmpty ? nil : artists, cover: cover)
+        if reviewTracks.count >= 128, let oldest = reviewTracks.min(by: { $0.value.expires < $1.value.expires })?.key {
+            reviewTracks.removeValue(forKey: oldest)
+        }
+        reviewTracks[key] = (result, Date().addingTimeInterval(result.cover == nil ? 45 : 300))
+        return result
+    }
+
     func reviewTrackURI(for submission: ReviewSubmission, account: Int) async throws -> String? {
         guard account == accountRevision else { throw LyricsServiceError.staleConfiguration }
         func uri(_ links: [SubmissionLink]?) -> String? {

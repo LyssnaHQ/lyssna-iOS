@@ -155,37 +155,38 @@ struct SubmissionReviewScreen: View {
             selectedItem = item
             selectedID = item.id
         } label: {
-            VStack(alignment: .leading, spacing: 3) {
-                Text(item.songTitle).font(.subheadline.weight(.semibold))
-                Text(rowStatus(item)).font(.caption).foregroundStyle(.secondary)
-                if let author = item.submitterName, !author.isEmpty {
-                    Text(author).font(.caption).foregroundStyle(.secondary)
-                }
-                if lane == .history {
-                    if let date = history.date(for: item) {
-                        HStack(spacing: 4) {
-                            Text("Active")
-                            Text(date, style: .relative)
-                        }
-                        .font(.caption).foregroundStyle(.secondary)
-                    } else if let date = item.reviewDate {
-                        Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+            ReviewTrackLabel(item: item, service: service) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(rowStatus(item)).font(.caption).foregroundStyle(.secondary)
+                    let submitter = [item.submitterName, item.submitterRole].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ")
+                    if !submitter.isEmpty {
+                        Text(submitter).font(.caption).foregroundStyle(.secondary)
                     }
-                } else if isQueue {
-                    if let lock = liveLocks.map({ $0[item.id] }) ?? item.reviewLock,
-                       lock.expiresAt == nil || (ReviewMessage.parse(lock.expiresAt) ?? .distantPast) > Date() {
-                        Label("\(lock.reviewerName) is reviewing", systemImage: "lock")
+                    if lane == .history {
+                        if let date = history.date(for: item) {
+                            HStack(spacing: 4) {
+                                Text("Active")
+                                Text(date, style: .relative)
+                            }
                             .font(.caption).foregroundStyle(.secondary)
+                        } else if let date = item.reviewDate {
+                            Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else if isQueue {
+                        if let lock = liveLocks.map({ $0[item.id] }) ?? item.reviewLock,
+                           lock.expiresAt == nil || (ReviewMessage.parse(lock.expiresAt) ?? .distantPast) > Date() {
+                            Label("\(lock.reviewerName) is reviewing", systemImage: "lock")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                        if let date = item.submissionDate {
+                            Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                        }
                     }
-                    if let date = item.submissionDate {
-                        Text(date, style: .relative).font(.caption).foregroundStyle(.secondary)
+                    if let reason {
+                        Label(reason.rawValue, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                     }
-                }
-                if let reason {
-                    Label(reason.rawValue, systemImage: "eye.slash").font(.caption).foregroundStyle(.secondary)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -391,7 +392,12 @@ struct SubmissionDetailScreen: View {
         LyssnaList {
             LyssnaSection(submission.songTitle) {
                 LabeledContent("Status", value: submission.statusText)
-                if let author = submission.submitterName { LabeledContent("Submitted by", value: author) }
+                ReviewTrackLabel(item: submission, service: service) {
+                    if let author = submission.submitterName {
+                        Text([author, submission.submitterRole].compactMap { $0 }.joined(separator: " · "))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                }
                 if playback != nil {
                     Button("Play song", systemImage: "play", action: playSubmission)
                         .disabled(account == nil)
@@ -1012,5 +1018,39 @@ struct SubmissionDetailScreen: View {
 
     private func show(_ error: any Error) {
         prompt = LyssnaPrompt(title: "Lyssna submission", message: error.localizedDescription)
+    }
+}
+
+private struct ReviewTrackLabel<Content: View>: View {
+    let item: ReviewSubmission
+    let service: LyssnaService
+    @ViewBuilder let content: () -> Content
+    @State private var metadata: ReviewTrackMetadata?
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 10) {
+            AsyncImage(url: metadata?.cover) { image in
+                image.resizable().scaledToFill()
+            } placeholder: {
+                Image(systemName: "music.note")
+                    .foregroundStyle(.secondary)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(LyssnaSurface.field)
+            }
+            .frame(width: 40, height: 40)
+            .clipShape(.rect(cornerRadius: 5))
+            .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.songTitle).font(.subheadline.weight(.semibold))
+                if let artists = metadata?.artists {
+                    Text(artists).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                }
+                content()
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+        .task(id: item.headRevision) {
+            if let result = await service.reviewTrackMetadata(for: item), !Task.isCancelled { metadata = result }
+        }
     }
 }
