@@ -88,6 +88,34 @@ enum CreatorLyricText {
         heading(text, allowBare: false, knownOnly: true)
     }
 
+    static let sectionSuggestions = ["Intro", "Verse", "Pre-Chorus", "Chorus", "Post-Chorus", "Hook",
+                                     "Bridge", "Breakdown", "Interlude", "Instrumental", "Pre-Drop",
+                                     "Drop", "Post-Drop", "Outro", "Non-Lyrical Vocals"]
+
+    static func sectionNames(matching input: String) -> [String] {
+        let query = key(input)
+        let names = sectionSuggestions + parts.keys.sorted().filter { !sectionSuggestions.contains($0) }
+        return query.isEmpty ? sectionSuggestions : names.filter { key($0).contains(query) }
+    }
+
+    static func sectionLabel(_ name: String, singers: String = "") -> String? {
+        let label = name.stripped
+        guard !label.isEmpty else { return nil }
+        let number = label.firstMatch(of: #/\d+$/#)
+        let base = number.map { String(label[..<$0.range.lowerBound]).stripped } ?? label
+        let normalized: String
+        if let canonical = standardNames[key(base)] ?? aliases[key(base)] {
+            normalized = canonical + (number.map { " " + String($0.output) } ?? "")
+        } else { normalized = label }
+        let voices = singers.split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        return voices.isEmpty ? normalized : "\(normalized) - \(voices.prefix(80))"
+    }
+
+    static func sectionFields(_ label: String) -> (name: String, singers: String) {
+        guard let split = label.firstMatch(of: #/\s+[-–—]\s+|:\s*/#) else { return (label, "") }
+        return (String(label[..<split.range.lowerBound]).stripped, String(label[split.range.upperBound...]).stripped)
+    }
+
     private static func heading(_ text: String, allowBare: Bool, knownOnly: Bool = false) -> String? {
         let bracketed = text.first == "[" && text.last == "]" && !text.dropFirst().dropLast().contains("]")
         guard bracketed || allowBare else { return nil }

@@ -303,7 +303,11 @@ enum LyricFiles {
             let line = document.lines[index]
             if !openSection || line.section != nil {
                 if openSection { entries.append("</div>") }
-                let section = line.section.map { " itunes:songPart=\"\(xml($0))\"" } ?? ""
+                let section = line.section.map { label in
+                    let fields = CreatorLyricText.sectionFields(label)
+                    let singers = fields.singers.isEmpty ? "" : " lyssna:singer=\"\(xml(fields.singers))\""
+                    return " itunes:songPart=\"\(xml(fields.name))\"" + singers
+                } ?? ""
                 entries.append("<div\(section)>")
                 openSection = true
             }
@@ -352,7 +356,7 @@ enum LyricFiles {
         let sync = document.timing == .text ? "None" : document.timing.rawValue.capitalized
         return """
         <?xml version="1.0" encoding="UTF-8"?>
-        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:amll="http://www.example.com/ns/amll" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" itunes:timing="\(sync)">
+        <tt xmlns="http://www.w3.org/ns/ttml" xmlns:ttm="http://www.w3.org/ns/ttml#metadata" xmlns:amll="http://www.example.com/ns/amll" xmlns:itunes="http://music.apple.com/lyric-ttml-internal" xmlns:lyssna="https://lyssna.org/ns/ttml" itunes:timing="\(sync)">
           <head><metadata>\(metadata)</metadata></head>
           <body\(duration)>\(entries.joined())</body>
         </tt>
@@ -586,8 +590,13 @@ private struct TTML {
                 let singer = self.singer(node, voices: voices, fallback: inheritedSinger)
                 switch node.name {
                 case "div":
-                    let names = node.attribute("singer").map(sectionVoices) ?? voices
-                    write(node.children, inherited: timing, section: node.attribute("songPart") ?? pendingSection,
+                    let singers = node.attribute("singer")
+                    let names = singers.map(sectionVoices) ?? voices
+                    let section = node.attribute("songPart").map { name in
+                        guard let singers, !singers.stripped.isEmpty, CreatorLyricText.sectionFields(name).singers.isEmpty else { return name }
+                        return "\(name) - \(singers)"
+                    }
+                    write(node.children, inherited: timing, section: section ?? pendingSection,
                           voices: names, singer: singer)
                     pendingSection = nil
                 case "p":

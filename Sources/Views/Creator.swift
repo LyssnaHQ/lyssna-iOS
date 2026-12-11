@@ -33,6 +33,7 @@ struct CreatorScreen: View {
     @State private var pickedLines: Set<UUID> = []
     @State private var batchTiming: BatchTiming?
     @State private var showLineMove = false
+    @State private var sectionEditorLine: LyricLine?
     @State private var shiftMilliseconds = 0
     @State private var selectedWord: Int?
     @State private var wordText = ""
@@ -403,6 +404,14 @@ struct CreatorScreen: View {
             CreatorLineMoveScreen(lines: document.lines, ids: lineActionIDs) { destination, carryHeadings, joinSection in
                 applyLineEdits(CreatorLineMove.move(document.lines, ids: lineActionIDs, before: destination,
                                                     carryHeadings: carryHeadings, joinSection: joinSection))
+            }
+        }
+        .sheet(item: $sectionEditorLine) { line in
+            CreatorSectionEditor(initialLabel: line.section) { label in
+                guard let index = document.lines.firstIndex(where: { $0.id == line.id }) else { return }
+                var lines = document.lines
+                lines[index].section = label
+                applyLineEdits(lines)
             }
         }
         .sheet(isPresented: $showShortcuts) { CreatorShortcutSettings(stored: $shortcutData) }
@@ -901,11 +910,11 @@ struct CreatorScreen: View {
             ForEach(Singer.allCases) { Text($0.title).tag($0) }
         }
         Toggle("Backing vocal", isOn: lineField(line, \.backing))
-        TextField("Section label", text: Binding(get: {
-            lineField(line, \.section).wrappedValue ?? ""
-        }, set: { value in
-            lineField(line, \.section).wrappedValue = value.isEmpty ? nil : value
-        }))
+        Button {
+            sectionEditorLine = line
+        } label: {
+            Label(line.section ?? "Start section here", systemImage: "list.bullet.indent")
+        }
     }
 
     private func wordTiming(_ line: LyricLine) -> some View {
