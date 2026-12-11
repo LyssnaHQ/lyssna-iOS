@@ -51,6 +51,7 @@ struct CreatorScreen: View {
     @State private var showExport = false
     @State private var export: LyssnaFile?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
+    @State private var recordingExport: CreatorRecordingExport.Request?
     @State private var notice: String?
     @State private var showSubmit = false
     @State private var submissionDelegation: LyssnaDelegation?
@@ -275,6 +276,7 @@ struct CreatorScreen: View {
             if case .failure(let error) = result { notice = error.localizedDescription }
         }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
+        .modifier(CreatorRecordingExport(request: $recordingExport))
         .sheet(isPresented: $showTextEditor) { pasteSheet }
         .sheet(isPresented: $showPreview) { previewSheet }
         .sheet(isPresented: $showSaves) { savesSheet }
@@ -768,9 +770,13 @@ struct CreatorScreen: View {
                         Button("Recording from \(clockText(take.offset))") { openTake(take) }
                             .buttonStyle(.borderless)
                         Spacer()
-                        ShareLink(item: take.url) { Image(systemName: "square.and.arrow.up") }
-                            .buttonStyle(.borderless)
-                            .accessibilityLabel("Export recording")
+                        if recordingExport?.take.id == take.id {
+                            ProgressView().accessibilityLabel("Exporting audio")
+                        } else {
+                            CreatorRecordingExportMenu(take: take, song: song, request: $recordingExport)
+                                .labelStyle(.iconOnly)
+                                .buttonStyle(.borderless)
+                        }
                         Button("Delete recording", systemImage: "trash", role: .destructive) { removingTake = take }
                             .labelStyle(.iconOnly)
                             .buttonStyle(.borderless)

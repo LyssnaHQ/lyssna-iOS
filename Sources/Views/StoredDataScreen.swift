@@ -5,6 +5,7 @@ struct StoredDataScreen: View {
     @State private var recordings = [Recording]()
     @State private var prompt: LyssnaPrompt?
     @State private var spectrogramExport: CreatorSpectrogramExport.Request?
+    @State private var audioExport: CreatorRecordingExport.Request?
 
     private struct Recording: Identifiable {
         var song: Song?
@@ -22,8 +23,10 @@ struct StoredDataScreen: View {
                         Text(recording.song?.displayName ?? "Spotify recording").font(.subheadline.weight(.semibold))
                         Text(recordingDetail(recording.take)).font(.caption).foregroundStyle(.secondary)
                         HStack {
-                            ShareLink(item: recording.take.url) {
-                                Label("Export audio", systemImage: "square.and.arrow.up")
+                            if audioExport?.take.id == recording.id {
+                                ProgressView("Exporting audio")
+                            } else {
+                                CreatorRecordingExportMenu(take: recording.take, song: recording.song, request: $audioExport)
                             }
                             Spacer()
                             Button("Delete", systemImage: "trash", role: .destructive) { confirmDelete([recording]) }
@@ -56,6 +59,7 @@ struct StoredDataScreen: View {
         .refreshable { refresh() }
         .lyssnaPrompt(prompt) { prompt = nil }
         .modifier(CreatorSpectrogramExport(request: $spectrogramExport))
+        .modifier(CreatorRecordingExport(request: $audioExport))
     }
 
     private func refresh() {
