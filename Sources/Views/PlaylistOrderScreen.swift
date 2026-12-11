@@ -2,6 +2,8 @@ import SwiftUI
 
 struct PlaylistOrderScreen: View {
     let playback: Playback
+    var initialPlaylist: String? = nil
+    var onClose: (() -> Void)? = nil
     @State private var address = ""
     @State private var source: String?
     @State private var original = [PlaylistTrack]()
@@ -65,7 +67,7 @@ struct PlaylistOrderScreen: View {
                 }
             }
         }
-        .lyssnaPage("Playlist order")
+        .lyssnaPage(initialPlaylist == nil ? "Playlist order" : "Random order", close: onClose)
         .sheet(isPresented: $askingDJ) {
             if let djPlaylist { DJPromptScreen(playback: playback, playlist: djPlaylist) }
         }
@@ -83,7 +85,13 @@ struct PlaylistOrderScreen: View {
             }
         }
         .onAppear {
-            if address.isEmpty, let current = playback.playlistURI { address = current }
+            guard address.isEmpty else { return }
+            if let initialPlaylist {
+                address = initialPlaylist
+                load(initialPlaylist)
+            } else if let current = playback.playlistURI {
+                address = current
+            }
         }
         .task(id: loadID) {
             guard let request = loadID else { return }

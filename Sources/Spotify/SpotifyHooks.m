@@ -20,6 +20,7 @@
 + (void)receiveArtwork:(UIImage *)image source:(NSString *)source;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
++ (void)openRandomPlaylist:(NSString *)uri inWindow:(UIWindow *)window;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
 + (void)receiveLyrics:(NSData *)data forURI:(NSString *)uri;
 + (void)invalidateLyricsForURI:(NSString *)uri;
@@ -1901,6 +1902,84 @@ static void hookRecordingSearch(void) {
     if (!installMethod(cls, selector, "v@:@", replacement, &original)) imp_removeBlock(replacement);
 }
 
+@interface LyssnaRandomSortRule : NSObject
+@property (nonatomic, copy) NSString *playlistURI;
+@end
+
+@implementation LyssnaRandomSortRule
+- (NSString *)title { return @"Random order"; }
+- (NSString *)identifier { return @"lyssna.random-playlist"; }
+- (BOOL)ascendingOrder { return YES; }
+- (NSString *)disabledMessage { return nil; }
+@end
+
+static NSString *visiblePlaylistURI(UIViewController *controller) {
+    for (NSUInteger depth = 0; controller && depth < 8; depth++) {
+        NSString *uri = stringValue(readObject(controller, NSSelectorFromString(@"spt_pageURI")));
+        if (validPlaylistURI(uri)) return uri;
+        if ([controller isKindOfClass:UINavigationController.class]) {
+            controller = ((UINavigationController *)controller).topViewController;
+        } else if ([controller isKindOfClass:UITabBarController.class]) {
+            controller = ((UITabBarController *)controller).selectedViewController;
+        } else {
+            NSArray<UIViewController *> *visibleChildren = [controller.childViewControllers filteredArrayUsingPredicate:
+                [NSPredicate predicateWithBlock:^BOOL(UIViewController *child, __unused NSDictionary *bindings) {
+                    return child.viewIfLoaded.window != nil && !child.viewIfLoaded.hidden;
+                }]];
+            controller = visibleChildren.count == 1 ? visibleChildren.firstObject : nil;
+        }
+    }
+    return nil;
+}
+
+static void hookRandomPlaylistSort(void) {
+    Class picker = NSClassFromString(@"SPTSortingFilteringPickerViewController");
+    Class presenter = NSClassFromString(@"_TtC38ListUXPlatform_SortingPresentationImpl37PlaylistSortOptionsSheetPresenterImpl");
+    Protocol *sortRule = NSProtocolFromString(@"SPTSortingFilteringSortRule");
+    if (!picker || !presenter || !sortRule) return;
+    class_addProtocol(LyssnaRandomSortRule.class, sortRule);
+
+    SEL select = NSSelectorFromString(@"sortingFilteringViewModel:selectedSortRule:atIndexPath:");
+    __block IMP originalSelect;
+    IMP selection = imp_implementationWithBlock(^(UIViewController *controller, id model, id rule, NSIndexPath *index) {
+        if (![rule isKindOfClass:LyssnaRandomSortRule.class]) {
+            ((void (*)(id, SEL, id, id, id))originalSelect)(controller, select, model, rule, index);
+            return;
+        }
+        UIWindow *window = controller.viewIfLoaded.window;
+        NSString *uri = ((LyssnaRandomSortRule *)rule).playlistURI;
+        [controller dismissViewControllerAnimated:YES completion:^{
+            [LyssnaSpotifyBridge openRandomPlaylist:uri inWindow:window];
+        }];
+    });
+    if (!installMethod(picker, select, "v@:@@@", selection, &originalSelect)) {
+        imp_removeBlock(selection);
+        return;
+    }
+
+    SEL appear = @selector(viewWillAppear:);
+    __block IMP originalAppear;
+    IMP afterAppear = imp_implementationWithBlock(^(UIViewController *controller, BOOL animated) {
+        ((void (*)(id, SEL, BOOL))originalAppear)(controller, appear, animated);
+        if (![readObject(controller, NSSelectorFromString(@"delegate")) isKindOfClass:presenter]) return;
+        NSString *uri = visiblePlaylistURI(controller.presentingViewController);
+        if (!uri) return;
+        id model = readObject(controller, NSSelectorFromString(@"viewModel"));
+        id rules = readObject(model, NSSelectorFromString(@"availableSortRules"));
+        if (![rules isKindOfClass:NSArray.class] || ![rules count] || [rules count] > 20) return;
+        for (id rule in rules) {
+            if ([rule isKindOfClass:LyssnaRandomSortRule.class]) return;
+        }
+        LyssnaRandomSortRule *random = [LyssnaRandomSortRule new];
+        random.playlistURI = uri;
+        if (writeObject(model, NSSelectorFromString(@"setAvailableSortRules:"), [rules arrayByAddingObject:random])) {
+            id table = readObject(controller, NSSelectorFromString(@"tableView"));
+            if ([table isKindOfClass:UITableView.class]) [table reloadData];
+        }
+    });
+    if (!installMethod(picker, appear, "v@:B", afterAppear, &originalAppear)) imp_removeBlock(afterAppear);
+}
+
 static void hookArtworkColors(void) {
     Class cls = NSClassFromString(@"SPTImageLoaderImplementation");
     SEL selector = NSSelectorFromString(@"dispatchSuccessCallbackWithImage:forURL:startTime:context:");
@@ -1934,6 +2013,7 @@ static void installLyssna(void) {
         if (usesStateRestrictions) hookArtworkColors();
         if (usesStateRestrictions) {
             hookRecordingSearch();
+            hookRandomPlaylistSort();
             hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
                 [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];
             });

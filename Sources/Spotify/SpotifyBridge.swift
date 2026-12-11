@@ -95,6 +95,26 @@ final class LyssnaSpotifyBridge: NSObject {
         }
     }
 
+    @objc(openRandomPlaylist:inWindow:)
+    static func openRandomPlaylist(_ uri: String, in window: UIWindow?) {
+        guard let window, let playlist = PlaylistTrack.playlistURI(uri),
+              window.windowScene?.activationState == .foregroundActive,
+              modals.object(forKey: window)?.presentingViewController == nil,
+              let presenter = visiblePresenter(in: window),
+              !presenter.isBeingDismissed, !presenter.isBeingPresented else { return }
+        let relay = DismissRelay()
+        let root = PlaylistOrderScreen(playback: session.playback, initialPlaylist: playlist, onClose: { relay.dismiss() })
+            .environment(\.lyssnaInterfaceFont, session.preferences.values.interfaceFont)
+        let controller = UIHostingController(rootView: root)
+        relay.controller = controller
+        controller.overrideUserInterfaceStyle = .dark
+        controller.modalPresentationStyle = window.traitCollection.horizontalSizeClass == .regular ? .formSheet : .pageSheet
+        controller.preferredContentSize = CGSize(width: 620, height: 720)
+        controller.sheetPresentationController?.prefersGrabberVisible = true
+        modals.setObject(controller, forKey: window)
+        presenter.present(controller, animated: true)
+    }
+
     @objc(replaceLyricsInView:container:fromController:compact:)
     static func replaceLyrics(in view: UIView, container: UIView, from controller: UIViewController, compact: Bool) {
         guard view.bounds.width > 0, view.bounds.height > 0 else { return }
