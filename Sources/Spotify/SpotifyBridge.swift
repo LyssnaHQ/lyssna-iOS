@@ -186,6 +186,11 @@ final class LyssnaSpotifyBridge: NSObject {
         session.invalidateNativeLyrics(for: uri)
     }
 
+    @objc(receiveLocalArtwork:source:)
+    static func receiveLocalArtwork(_ image: UIImage, source: String) {
+        LocalArtwork.shared.receive(image, source: source)
+    }
+
     private static func song(_ track: [String: Any]) -> Song? {
         guard let uri = track["uri"] as? String,
               uri.spotifyTrackURI != nil || uri.hasPrefix("spotify:local:") else { return nil }
@@ -207,7 +212,16 @@ final class LyssnaSpotifyBridge: NSObject {
                 return SongArtist(name: name, uri: entry["uri"])
             }
         }
-        song.artwork = artworkURL(track["artwork"])
+        let nativeArtwork = track["artwork"] as? String
+        if uri.hasPrefix("spotify:local:") {
+            song.localArtworkSource = LocalArtwork.source(nativeArtwork)
+            if song.localArtworkSource == nil {
+                song.artwork = artworkURL(nativeArtwork)
+                if song.artwork == nil { song.localArtworkSource = LocalArtwork.source(uri) }
+            }
+        } else {
+            song.artwork = artworkURL(nativeArtwork)
+        }
         song.canvas = webURL(track["canvas"])
         song.artistArtwork = artworkURL(track["artistArtwork"])
         return song

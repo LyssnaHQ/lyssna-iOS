@@ -9,6 +9,7 @@ struct Song: Codable, Equatable, Identifiable, Sendable {
     var isrc: String?
     var upc: String?
     var artwork: URL?
+    var localArtworkSource: String?
     var artistArtwork: URL?
     var canvas: URL?
     var motionCover: URL?

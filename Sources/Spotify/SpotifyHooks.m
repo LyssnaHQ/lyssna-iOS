@@ -16,6 +16,7 @@
 + (BOOL)isDJPlaylistURI:(NSString *)uri;
 + (void)receiveTrack:(NSDictionary *)track position:(double)position rate:(double)rate queue:(NSArray *)queue
              context:(NSDictionary *)context;
++ (void)receiveLocalArtwork:(UIImage *)image source:(NSString *)source;
 + (void)openSettings:(BOOL)settings from:(UIViewController *)controller;
 + (void)openPlaybackShortcut:(NSString *)shortcut from:(UIViewController *)controller;
 + (void)openMenuFrom:(UIViewController *)controller atBottom:(BOOL)bottom;
@@ -1820,6 +1821,21 @@ static void hookPlaylistReader(void) {
     if (!installMethod(cls, selector, "@@:", replacement, &original)) imp_removeBlock(replacement);
 }
 
+static void hookLocalArtwork(void) {
+    Class cls = NSClassFromString(@"SPTImageLoaderImplementation");
+    SEL selector = NSSelectorFromString(@"dispatchSuccessCallbackWithImage:forURL:startTime:context:");
+    __block IMP original;
+    IMP replacement = imp_implementationWithBlock(^(id object, UIImage *image, id url, id start, id context) {
+        ((void (*)(id, SEL, id, id, id, id))original)(object, selector, image, url, start, context);
+        NSString *source = stringValue(url);
+        if ([image isKindOfClass:UIImage.class] && ([source hasPrefix:@"spotify:localfileimage:"] ||
+            [source hasPrefix:@"https://open.spotify.com/localfileimage/"] || [source hasPrefix:@"spotify:local:"])) {
+            dispatch_async(dispatch_get_main_queue(), ^{ [LyssnaSpotifyBridge receiveLocalArtwork:image source:source]; });
+        }
+    });
+    if (!installMethod(cls, selector, "v@:@@@@", replacement, &original)) imp_removeBlock(replacement);
+}
+
 __attribute__((constructor))
 static void installLyssna(void) {
     @autoreleasepool {
@@ -1834,6 +1850,7 @@ static void installLyssna(void) {
         if (!previousHost && !usesStateRestrictions) return;
         hookStartupBranding();
         hookPlaylistReader();
+        if (usesStateRestrictions) hookLocalArtwork();
         if (usesStateRestrictions) {
             hookLayout(@"_TtC34PlaylistCuration_AddToPlaylistImpl17ATPViewController", ^(UIViewController *controller) {
                 [LyssnaSpotifyBridge installPlaylistPickerShortcuts:controller];

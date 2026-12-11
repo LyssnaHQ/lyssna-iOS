@@ -10,7 +10,9 @@ struct CoverArt: View {
 
     var body: some View {
         Group {
-            if let url = song?.artwork {
+            if let embedded = LocalArtwork.shared.image(for: song) {
+                Image(uiImage: embedded).resizable().scaledToFill()
+            } else if let url = song?.artwork {
                 AsyncImage(url: url) { phase in
                     if let image = phase.image { image.resizable().scaledToFill() }
                     else { placeholder }
@@ -57,6 +59,8 @@ struct StageBackdrop: View {
     @Environment(\.lyssnaReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.scenePhase) private var scenePhase
+    private var localArtwork: UIImage? { LocalArtwork.shared.image(for: song) }
+    private var hasArtwork: Bool { song?.artwork != nil || localArtwork != nil }
 
     var body: some View {
         GeometryReader { proxy in
@@ -73,7 +77,7 @@ struct StageBackdrop: View {
                                 .brightness(brightness - 1)
                         }
                     } else if background != .color {
-                        if background == .animated && !reduceMotion, song?.artwork != nil {
+                        if background == .animated && !reduceMotion, hasArtwork {
                             TimelineView(.animation(minimumInterval: 1 / 15, paused: scenePhase != .active)) { frame in
                                 let phase = frame.date.timeIntervalSinceReferenceDate * 0.13
                                 image(blur: 53, size: proxy.size, drift: phase)
@@ -83,7 +87,7 @@ struct StageBackdrop: View {
                         }
                     }
 
-                    if background == .animated && !reduceMotion && song?.artwork == nil {
+                    if background == .animated && !reduceMotion && !hasArtwork {
                         TimelineView(.animation(minimumInterval: 0.05, paused: scenePhase != .active)) { frame in
                             let phase = frame.date.timeIntervalSinceReferenceDate * 0.16
                             RadialGradient(colors: [Self.color(for: song).opacity(0.43 * min(brightness, 1.4)), .clear],
@@ -113,22 +117,29 @@ struct StageBackdrop: View {
     }
 
     @ViewBuilder private func image(blur: CGFloat, size: CGSize, drift: Double? = nil) -> some View {
-        if let art = (background == .artist ? song?.artistArtwork : nil) ?? song?.artwork {
+        let portrait = background == .artist ? song?.artistArtwork : nil
+        if portrait == nil, let localArtwork {
+            backdropImage(Image(uiImage: localArtwork), blur: blur, size: size, drift: drift)
+        } else if let art = portrait ?? song?.artwork {
             AsyncImage(url: art) { phase in
                 if let image = phase.image {
-                    image.resizable().scaledToFill()
-                        .frame(width: size.width, height: size.height)
-                        .clipped()
-                        .scaleEffect(drift == nil ? 1 : 1.43)
-                        .rotationEffect(.degrees(drift.map { sin($0) * 9 } ?? 0))
-                        .offset(x: drift.map { cos($0) * size.width * 0.055 } ?? 0,
-                                y: drift.map { sin($0 * 0.81) * size.height * 0.047 } ?? 0)
-                        .blur(radius: blur + extraBlur * 45)
-                        .brightness(brightness - 1)
-                        .opacity(blur == 0 ? 0.58 : 0.74)
+                    backdropImage(image, blur: blur, size: size, drift: drift)
                 }
             }
         }
+    }
+
+    private func backdropImage(_ image: Image, blur: CGFloat, size: CGSize, drift: Double?) -> some View {
+        image.resizable().scaledToFill()
+            .frame(width: size.width, height: size.height)
+            .clipped()
+            .scaleEffect(drift == nil ? 1 : 1.43)
+            .rotationEffect(.degrees(drift.map { sin($0) * 9 } ?? 0))
+            .offset(x: drift.map { cos($0) * size.width * 0.055 } ?? 0,
+                    y: drift.map { sin($0 * 0.81) * size.height * 0.047 } ?? 0)
+            .blur(radius: blur + extraBlur * 45)
+            .brightness(brightness - 1)
+            .opacity(blur == 0 ? 0.58 : 0.74)
     }
 
     static func color(for song: Song?) -> Color {
